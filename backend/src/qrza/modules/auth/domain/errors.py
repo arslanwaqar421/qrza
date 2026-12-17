@@ -24,3 +24,7 @@ class InvalidRefreshTokenError(AuthError):
 
 class NotAuthenticatedError(AuthError):
     """Missing or invalid access token, or its session or token version is no longer valid."""
+
+
+class PasswordHashingBusyError(AuthError):
+    """No password-hashing slot came free in time; the caller should retry shortly."""

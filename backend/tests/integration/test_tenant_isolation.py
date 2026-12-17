@@ -77,7 +77,8 @@ DEFINER_EXECUTE = {
         " because login needs it first. Never widen it to other columns or lookups."
     ),
     "app.auth_session_for_refresh": (
-        "Token refresh: finds a session only by the hash of a refresh token the caller holds."
+        "Token refresh: finds a session only by the hash of a refresh token the caller holds"
+        " (its current token, or one it already used)."
     ),
 }
 # Reports have no user and never sign anyone in.
@@ -107,6 +108,7 @@ OWNERSHIP = {
     "users": Ownership("id = ANY(:users)", own="id = :me"),
     "auth_identities": Ownership("user_id = ANY(:users)", own="user_id = :me"),
     "auth_sessions": Ownership("user_id = ANY(:users)", own="user_id = :me"),
+    "auth_refresh_tokens": Ownership("user_id = ANY(:users)", own="user_id = :me"),
     "auth_tokens": Ownership("user_id = ANY(:users)", own="user_id = :me"),
     "workspaces": Ownership("id = :ws", own="true"),  # "my workspaces" needs no context
     "workspace_members": Ownership("workspace_id = :ws", own="user_id = :me"),
@@ -309,6 +311,7 @@ class Tenant:
     ali: uuid.UUID
     sara: uuid.UUID
     dina: uuid.UUID  # a workspace member who is in no group
+    session: uuid.UUID  # the owner's sign-in, with a used refresh token
     expense: uuid.UUID  # partly settled
     debt: uuid.UUID  # Ali owes the owner 100.00 of it and paid 40.00
     outstanding: Decimal
@@ -334,7 +337,9 @@ OWN_ROWS = (
     "INSERT INTO qrza.auth_identities (id, user_id, provider, provider_subject)"
     " VALUES (gen_random_uuid(), :me, 'google', gen_random_uuid()::text)",
     "INSERT INTO qrza.auth_sessions (id, user_id, family_id, refresh_token_hash, expires_at)"
-    " VALUES (gen_random_uuid(), :me, gen_random_uuid(), :hash, now() + interval '1 day')",
+    " VALUES (:sid, :me, :sid, :hash, now() + interval '1 day')",
+    "INSERT INTO qrza.auth_refresh_tokens (token_hash, session_id, user_id, created_at)"
+    " VALUES (:used, :sid, :me, now())",
     "INSERT INTO qrza.auth_tokens (id, user_id, purpose, token_hash, expires_at) VALUES"
     " (gen_random_uuid(), :me, 'email_verification', :hash, now() + interval '1 day')",
 )
@@ -375,10 +380,11 @@ async def build_tenant(sessions: Sessions, seed: AsyncEngine) -> Tenant:
         await add_participant(sessions, owner, ws, group, who)
     team = Scope(ws, group)
 
-    for me in (owner, ali):
+    signed_in = {owner: uuid.uuid4(), ali: uuid.uuid4()}
+    for me, sid in signed_in.items():
         async with tenant_session(sessions, TenantContext(user_id=me)) as s:
             for sql in OWN_ROWS:
-                await exec_sql(s, sql, me=me, hash=token_bytes(32))
+                await exec_sql(s, sql, me=me, sid=sid, hash=token_bytes(32), used=token_bytes(32))
     async with tenant_session(sessions, TenantContext(user_id=owner, workspace_id=ws)) as s:
         for sql in OWNER_ROWS:
             await exec_sql(s, sql, ws=ws, me=owner, ali=ali, hash=token_bytes(32))
@@ -413,6 +419,7 @@ async def build_tenant(sessions: Sessions, seed: AsyncEngine) -> Tenant:
         ali=ali,
         sara=sara,
         dina=dina,
+        session=signed_in[owner],
         expense=expense,
         debt=debt.id,
         outstanding=Decimal("60.00"),
@@ -467,6 +474,7 @@ async def test_every_table_has_rows_for_each_tenant(
     assert set(await tenant_tables(seed)) - set(tables) <= {
         "auth_identities",
         "auth_sessions",
+        "auth_refresh_tokens",
         "auth_tokens",
     }
     for t in world.values():
@@ -680,6 +688,13 @@ INSERTS = {
         " now() + interval '1 day')",
         {"actor": DENIED, "parent": DENIED},
         lambda t: {"uid": t.owner},
+    ),
+    # The composite key also ties the row to a session of that same user.
+    "auth_refresh_tokens": InsertCase(
+        "INSERT INTO qrza.auth_refresh_tokens (token_hash, session_id, user_id, created_at)"
+        " VALUES (:hash, :sid, :uid, now())",
+        {"actor": DENIED, "parent": DENIED},
+        lambda t: {"uid": t.owner, "sid": t.session},
     ),
     "auth_tokens": InsertCase(
         "INSERT INTO qrza.auth_tokens (id, user_id, purpose, token_hash, expires_at) VALUES"

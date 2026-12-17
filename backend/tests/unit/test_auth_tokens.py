@@ -11,7 +11,12 @@ from typing import Any
 import jwt
 import pytest
 
-from qrza.core.signing_keys import SigningKeys, generate_signing_keys, public_key_pem
+from qrza.core.signing_keys import (
+    SigningKeyError,
+    SigningKeys,
+    generate_signing_keys,
+    public_key_pem,
+)
 from qrza.modules.auth.domain.errors import NotAuthenticatedError
 from qrza.modules.auth.service import tokens
 
@@ -81,7 +86,7 @@ def test_alg_none_is_rejected(keys: SigningKeys) -> None:
 
 
 def test_hs256_signed_with_the_public_key_is_rejected(keys: SigningKeys) -> None:
-    secret = public_key_pem(keys.verify_keys[0]).encode()
+    secret = public_key_pem(keys.public_key).encode()
     token = _unsigned({"alg": "HS256", "typ": "JWT"}, _claims(), secret)
     with pytest.raises(NotAuthenticatedError):
         tokens.verify_access_token(keys, token)
@@ -92,12 +97,32 @@ def test_token_from_another_key_is_rejected(keys: SigningKeys) -> None:
         tokens.verify_access_token(keys, _signed(generate_signing_keys()))
 
 
-def test_previous_key_still_verifies_during_rotation(keys: SigningKeys) -> None:
-    old = generate_signing_keys()
-    rotated = SigningKeys(
-        generate_signing_keys().private_key, (keys.verify_keys[0], *old.verify_keys)
+def _rotated(old: SigningKeys, expires_at: datetime) -> SigningKeys:
+    new = generate_signing_keys()
+    return SigningKeys(
+        new.private_key,
+        new.public_key,
+        previous_public_key=old.public_key,
+        previous_expires_at=expires_at,
     )
-    assert tokens.verify_access_token(rotated, _signed(old)).user_id == USER
+
+
+def test_previous_key_still_verifies_during_rotation(keys: SigningKeys) -> None:
+    rotated = _rotated(keys, datetime.now(UTC) + timedelta(minutes=20))
+    assert tokens.verify_access_token(rotated, _signed(keys)).user_id == USER
+    assert tokens.verify_access_token(rotated, _signed(rotated)).user_id == USER
+
+
+def test_previous_key_stops_verifying_when_it_expires(keys: SigningKeys) -> None:
+    rotated = _rotated(keys, datetime.now(UTC) - timedelta(seconds=1))
+    with pytest.raises(NotAuthenticatedError):
+        tokens.verify_access_token(rotated, _signed(keys))
+    assert tokens.verify_access_token(rotated, _signed(rotated)).user_id == USER
+
+
+def test_previous_key_needs_an_expiry(keys: SigningKeys) -> None:
+    with pytest.raises(SigningKeyError, match="together"):
+        SigningKeys(keys.private_key, keys.public_key, previous_public_key=keys.public_key)
 
 
 @pytest.mark.parametrize(

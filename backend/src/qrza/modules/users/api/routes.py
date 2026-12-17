@@ -8,8 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.errors import ApiError
-from qrza.modules.auth.public import CurrentUser
-from qrza.modules.users.service.profile import get_own_profile
+from qrza.modules.auth.public import CurrentUser, get_own_profile
 
 router = APIRouter(tags=["users"])
 

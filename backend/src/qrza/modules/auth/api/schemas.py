@@ -8,7 +8,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from qrza.modules.auth.service.passwords import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH
+from qrza.modules.auth.service.passwords import (
+    PASSWORD_MAX_LENGTH,
+    PASSWORD_MIN_LENGTH,
+    normalise_password,
+)
 
 EMAIL_MAX_LENGTH = 254
 DISPLAY_NAME_MAX_LENGTH = 60
@@ -24,6 +28,11 @@ def normalise_email(value: object) -> object:
     return value.strip().lower() if isinstance(value, str) else value
 
 
+def _normalise_password(value: object) -> object:
+    # Before the length rules, so they count the password as it is hashed.
+    return normalise_password(value) if isinstance(value, str) else value
+
+
 class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
 
@@ -34,6 +43,7 @@ class RegisterRequest(_Body):
     display_name: str = Field(min_length=1, max_length=DISPLAY_NAME_MAX_LENGTH)
 
     _normalise_email = field_validator("email", mode="before")(normalise_email)
+    _normalise_password = field_validator("password", mode="before")(_normalise_password)
 
     @field_validator("email")
     @classmethod
@@ -60,6 +70,7 @@ class LoginRequest(_Body):
     password: str = Field(min_length=1, max_length=PASSWORD_MAX_LENGTH)
 
     _normalise_email = field_validator("email", mode="before")(normalise_email)
+    _normalise_password = field_validator("password", mode="before")(_normalise_password)
 
 
 class RefreshRequest(_Body):

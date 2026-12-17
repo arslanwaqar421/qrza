@@ -1,9 +1,13 @@
-"""Refresh-token sessions (``auth_sessions``).
+"""Refresh-token sessions (``auth_sessions``) and their used tokens
+(``auth_refresh_tokens``).
 
-One row is one sign-in on one device. Its refresh token rotates in place on every
-use: the presented token's hash moves to ``previous_token_hash`` and a new hash
-takes its place, so the row id (the access token's ``sid``) and its family stay
-the same for the life of the sign-in. Only SHA-256 hashes of tokens are stored.
+One session row is one sign-in on one device. Its refresh token rotates in place
+on every use: a new hash replaces the current one, so the row id (the access
+token's ``sid``) and its family stay the same for the life of the sign-in, and
+the presented hash is kept in ``auth_refresh_tokens`` as used. Every token a
+session ever rotated away is kept there until the session is deleted, so any of
+them coming back, however many rotations later, is recognised as reuse. Only
+SHA-256 hashes of tokens are stored.
 
 Lookups by token hash run before any user is known, so they go through the
 definer function ``app.auth_session_for_refresh``; every write runs with the
@@ -82,22 +86,41 @@ async def rotate(
     new_hash: bytes,
     ip_address: str | None,
 ) -> bool:
-    """Swap in the new token if the presented one is still current and the session live.
+    """Swap in the new token if the presented one is still current and the session
+    live, and record the presented one as used. False if it was not current.
 
     The row lock makes two concurrent rotations of the same token serialise: the
     second re-checks the WHERE clause after the first commits and matches nothing.
     """
-    result = await session.execute(
+    issued = (
+        await session.execute(
+            text(
+                "SELECT last_used_at FROM auth_sessions"
+                " WHERE id = :id AND user_id = app.current_user_id()"
+                " AND refresh_token_hash = :presented"
+                " AND revoked_at IS NULL AND expires_at > now() FOR UPDATE"
+            ),
+            {"id": session_id, "presented": presented_hash},
+        )
+    ).scalar_one_or_none()
+    if issued is None:
+        return False
+    # last_used_at is when the presented token was issued (sign-in or last rotation).
+    await session.execute(
         text(
-            "UPDATE auth_sessions SET previous_token_hash = refresh_token_hash,"
-            " refresh_token_hash = :new, last_used_at = now(),"
-            " ip_address = coalesce(CAST(:ip AS inet), ip_address)"
-            " WHERE id = :id AND refresh_token_hash = :presented"
-            " AND revoked_at IS NULL AND expires_at > now() RETURNING id"
+            "INSERT INTO auth_refresh_tokens (token_hash, session_id, user_id, created_at)"
+            " VALUES (:presented, :id, app.current_user_id(), :issued)"
         ),
-        {"id": session_id, "new": new_hash, "presented": presented_hash, "ip": ip_address},
+        {"presented": presented_hash, "id": session_id, "issued": issued},
     )
-    return result.one_or_none() is not None
+    await session.execute(
+        text(
+            "UPDATE auth_sessions SET refresh_token_hash = :new, last_used_at = now(),"
+            " ip_address = coalesce(CAST(:ip AS inet), ip_address) WHERE id = :id"
+        ),
+        {"id": session_id, "new": new_hash, "ip": ip_address},
+    )
+    return True
 
 
 async def revoke_family(session: AsyncSession, family_id: uuid.UUID, reason: str) -> None:

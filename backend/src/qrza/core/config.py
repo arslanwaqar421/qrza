@@ -1,9 +1,13 @@
 """Twelve-factor configuration, validated at startup (SAD section 8.5).
 
-Every setting comes from an environment variable prefixed with QRZA_, or from a
-local .env file during development. Secrets never have real defaults here.
+Every setting comes from an environment variable prefixed with QRZA_, or during
+development from a .env file: the repository's (``../.env`` when run from
+backend/, copied from .env.example) and then backend/.env, which wins. Secrets
+never have real defaults here, and QRZA_ENVIRONMENT has no default at all.
 """
 
+import ipaddress
+from datetime import datetime
 from enum import StrEnum
 from functools import lru_cache
 from typing import Annotated
@@ -32,12 +36,14 @@ class Environment(StrEnum):
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="QRZA_",
-        env_file=".env",
+        env_file=("../.env", ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
 
-    environment: Environment = Environment.LOCAL
+    # No default: a deployment that forgets to say what it is must not start as
+    # "local", which relaxes several checks below.
+    environment: Environment
     app_name: str = "QRZA API"
     log_level: str = "INFO"
     log_json: bool = False
@@ -50,6 +56,8 @@ class Settings(BaseSettings):
     database_admin_url: str | None = None
     database_pool_size: int = Field(default=10, ge=1)
     database_max_overflow: int = Field(default=10, ge=0)
+    # Logs every statement with its parameters (passwords hashes, tokens), so it is
+    # refused outside local and test.
     database_echo: bool = False
     # Refuse to start if the connected role could bypass row-level security.
     # Cannot be turned off in production.
@@ -77,17 +85,51 @@ class Settings(BaseSettings):
     jwt_private_key: SecretStr | None = None
     jwt_public_key: str | None = None
     jwt_previous_public_key: str | None = None
+    # When the previous key stops verifying (ISO 8601 with a time zone). Required
+    # whenever jwt_previous_public_key is set: at least the access-token lifetime
+    # after the rotation, and not much more.
+    jwt_previous_public_key_expires_at: datetime | None = None
 
     # Comma-separated list of origins allowed to call the API from a browser.
     cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:3000"]
     )
 
-    @field_validator("cors_origins", mode="before")
+    # Comma-separated addresses or networks of the reverse proxies whose
+    # X-Forwarded-For gunicorn trusts (docker/gunicorn.conf.py). Empty: none, so
+    # the client address is the TCP peer. Never "*".
+    trusted_proxy_ips: Annotated[list[str], NoDecode] = Field(default_factory=list)
+
+    # Argon2 hashing runs in worker threads; at most this many at once per process.
+    # A request that cannot get a slot within password_hash_wait_seconds gets 503,
+    # so a burst of sign-ins cannot starve the thread pool everything else uses.
+    password_hash_concurrency: int = Field(default=4, ge=1, le=64)
+    password_hash_wait_seconds: float = Field(default=5.0, gt=0, le=60)
+
+    @field_validator("cors_origins", "trusted_proxy_ips", mode="before")
     @classmethod
-    def _split_origins(cls, value: object) -> object:
+    def _split_list(cls, value: object) -> object:
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
+    @field_validator("trusted_proxy_ips")
+    @classmethod
+    def _valid_proxies(cls, value: list[str]) -> list[str]:
+        for item in value:
+            if item == "*":
+                continue  # refused below where it matters, with a clearer message
+            try:
+                ipaddress.ip_network(item, strict=True)
+            except ValueError:
+                raise ValueError("trusted_proxy_ips must be IP addresses or networks") from None
+        return value
+
+    @field_validator("jwt_previous_public_key_expires_at")
+    @classmethod
+    def _aware_expiry(cls, value: datetime | None) -> datetime | None:
+        if value is not None and value.utcoffset() is None:
+            raise ValueError("jwt_previous_public_key_expires_at needs a time zone")
         return value
 
     @field_validator("database_url", "migrator_database_url", "database_admin_url")
@@ -99,11 +141,26 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _no_local_passwords_when_deployed(self) -> "Settings":
-        if self.environment in (Environment.STAGING, Environment.PRODUCTION):
+        if self.is_deployed:
             for name in ("database_url", "migrator_database_url", "database_admin_url"):
                 url = getattr(self, name)
                 if url is not None and make_url(url).password in LOCAL_DB_PASSWORDS:
                     raise ValueError(f"{name} uses a local default password in {self.environment}")
+        return self
+
+    @model_validator(mode="after")
+    def _no_wildcards_when_deployed(self) -> "Settings":
+        if self.is_deployed:
+            if "*" in self.cors_origins:
+                raise ValueError(f"cors_origins cannot be '*' in {self.environment}")
+            if "*" in self.trusted_proxy_ips:
+                raise ValueError(f"trusted_proxy_ips cannot be '*' in {self.environment}")
+        return self
+
+    @model_validator(mode="after")
+    def _no_statement_echo_when_deployed(self) -> "Settings":
+        if self.database_echo and self.environment not in (Environment.LOCAL, Environment.TEST):
+            raise ValueError(f"database_echo cannot be turned on in {self.environment}")
         return self
 
     @model_validator(mode="after")
@@ -116,10 +173,15 @@ class Settings(BaseSettings):
     def _signing_keys_are_valid(self) -> "Settings":
         private = self.jwt_private_key.get_secret_value() if self.jwt_private_key else None
         try:
-            keys = load_configured_keys(private, self.jwt_public_key, self.jwt_previous_public_key)
+            keys = load_configured_keys(
+                private,
+                self.jwt_public_key,
+                self.jwt_previous_public_key,
+                self.jwt_previous_public_key_expires_at,
+            )
         except SigningKeyError as error:
             raise ValueError(str(error)) from None
-        if keys is None and self.environment in (Environment.STAGING, Environment.PRODUCTION):
+        if keys is None and self.is_deployed:
             raise ValueError(
                 f"jwt_private_key and jwt_public_key are required in {self.environment}"
             )
@@ -128,6 +190,10 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment is Environment.PRODUCTION
+
+    @property
+    def is_deployed(self) -> bool:
+        return self.environment in (Environment.STAGING, Environment.PRODUCTION)
 
 
 @lru_cache

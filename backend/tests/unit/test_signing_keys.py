@@ -1,5 +1,7 @@
 """Signing key settings: deployed environments need a valid P-256 pair."""
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from pydantic import ValidationError
@@ -19,6 +21,7 @@ def _no_keys_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "QRZA_JWT_PRIVATE_KEY",
         "QRZA_JWT_PUBLIC_KEY",
         "QRZA_JWT_PREVIOUS_PUBLIC_KEY",
+        "QRZA_JWT_PREVIOUS_PUBLIC_KEY_EXPIRES_AT",
         "QRZA_MIGRATOR_DATABASE_URL",
         "QRZA_DATABASE_ADMIN_URL",
     ):
@@ -56,10 +59,48 @@ def test_configured_pair_is_used_and_previous_key_verifies() -> None:
             jwt_private_key=private,
             jwt_public_key=public,
             jwt_previous_public_key=previous,
+            jwt_previous_public_key_expires_at=datetime.now(UTC) + timedelta(minutes=20),
         )
     )
     assert not keys.ephemeral
-    assert len(keys.verify_keys) == 2
+    assert len(keys.verify_keys(datetime.now(UTC))) == 2
+    assert len(keys.verify_keys(datetime.now(UTC) + timedelta(minutes=21))) == 1
+
+
+def test_previous_key_without_an_expiry_is_refused_at_startup() -> None:
+    private, public = pem_pair()
+    with pytest.raises(ValidationError, match="expires_at must be set together"):
+        _settings(
+            Environment.PRODUCTION,
+            jwt_private_key=private,
+            jwt_public_key=public,
+            jwt_previous_public_key=pem_pair()[1],
+        )
+
+
+def test_previous_key_expiry_needs_a_time_zone() -> None:
+    private, public = pem_pair()
+    with pytest.raises(ValidationError, match="time zone"):
+        _settings(
+            Environment.PRODUCTION,
+            jwt_private_key=private,
+            jwt_public_key=public,
+            jwt_previous_public_key=pem_pair()[1],
+            jwt_previous_public_key_expires_at="2027-01-01T00:00:00",
+        )
+
+
+def test_previous_key_expiry_is_read_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    private, public = pem_pair()
+    monkeypatch.setenv("QRZA_JWT_PREVIOUS_PUBLIC_KEY", pem_pair()[1])
+    monkeypatch.setenv("QRZA_JWT_PREVIOUS_PUBLIC_KEY_EXPIRES_AT", "2020-01-01T00:00:00Z")
+    keys = signing_keys(
+        _settings(Environment.PRODUCTION, jwt_private_key=private, jwt_public_key=public)
+    )
+    # Long expired: only the current key verifies.
+    assert keys.verify_keys(datetime.now(UTC)) == (keys.public_key,)
 
 
 def test_pem_with_escaped_newlines_is_accepted() -> None:
@@ -79,7 +120,13 @@ def test_pem_with_escaped_newlines_is_accepted() -> None:
         ({"jwt_public_key": pem_pair()[1]}, "does not belong"),
         ({"jwt_private_key": pem_pair(ec.SECP384R1())[0]}, "P-256"),
         ({"jwt_public_key": None}, "set together"),
-        ({"jwt_previous_public_key": pem_pair(ec.SECP384R1())[1]}, "P-256"),
+        (
+            {
+                "jwt_previous_public_key": pem_pair(ec.SECP384R1())[1],
+                "jwt_previous_public_key_expires_at": datetime(2030, 1, 1, tzinfo=UTC),
+            },
+            "P-256",
+        ),
     ],
 )
 def test_invalid_keys_fail_at_startup(change: dict[str, object], message: str) -> None:

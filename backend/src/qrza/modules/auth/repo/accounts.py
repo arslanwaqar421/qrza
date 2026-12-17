@@ -26,13 +26,21 @@ class LoginRow:
 
 @dataclass(frozen=True, slots=True)
 class OwnProfile:
+    """The caller's own users row, every column but the password hash. The one
+    read path for it: sign-in, token checks and GET /me all use this."""
+
     id: uuid.UUID
     email: str | None
-    display_name: str
     email_verified_at: datetime | None
+    display_name: str
+    phone_e164: str | None
     status: str
     token_version: int
+    onboarding_completed_at: datetime | None
     last_active_workspace_id: uuid.UUID | None
+    locale: str
+    created_at: datetime
+    updated_at: datetime
 
 
 async def insert_user(
@@ -93,8 +101,9 @@ async def own_profile(session: AsyncSession) -> OwnProfile | None:
     row = (
         await session.execute(
             text(
-                "SELECT id, email, display_name, email_verified_at, status, token_version,"
-                " last_active_workspace_id FROM app.current_user_profile()"
+                "SELECT id, email, email_verified_at, display_name, phone_e164, status,"
+                " token_version, onboarding_completed_at, last_active_workspace_id, locale,"
+                " created_at, updated_at FROM app.current_user_profile()"
             )
         )
     ).one_or_none()
@@ -103,11 +112,16 @@ async def own_profile(session: AsyncSession) -> OwnProfile | None:
     return OwnProfile(
         id=row.id,
         email=row.email,
-        display_name=row.display_name,
         email_verified_at=row.email_verified_at,
+        display_name=row.display_name,
+        phone_e164=row.phone_e164,
         status=row.status,
         token_version=row.token_version,
+        onboarding_completed_at=row.onboarding_completed_at,
         last_active_workspace_id=row.last_active_workspace_id,
+        locale=row.locale,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
     )
 
 

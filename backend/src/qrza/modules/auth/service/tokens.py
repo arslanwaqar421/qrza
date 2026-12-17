@@ -1,10 +1,11 @@
 """Access tokens (ES256 JWTs) and opaque refresh tokens.
 
 Access tokens live 15 minutes and carry sub, sid (auth session), tv (the user's
-token_version), jti, iat, nbf, exp, iss and aud. Verification accepts ES256 only,
-requires every claim and allows a small clock skew; any failure is one
-``NotAuthenticatedError``. Refresh tokens are 32 random bytes in base64url; the
-database keeps only their SHA-256.
+token_version), jti, iat, nbf, exp, iss and aud. jti only makes each token
+unique; nothing looks it up, and revocation goes through sid and tv.
+Verification accepts ES256 only, requires every claim and allows a small clock
+skew; any failure is one ``NotAuthenticatedError``. Refresh tokens are 32 random
+bytes in base64url; the database keeps only their SHA-256.
 """
 
 import base64
@@ -68,7 +69,7 @@ def verify_access_token(keys: SigningKeys, token: str) -> AccessClaims:
     """Return the token's claims, or raise ``NotAuthenticatedError`` for any fault."""
     if not token or len(token) > MAX_ACCESS_TOKEN_LENGTH:
         raise NotAuthenticatedError
-    for key in keys.verify_keys:
+    for key in keys.verify_keys(datetime.now(UTC)):
         try:
             claims = jwt.decode(
                 token,

@@ -1,8 +1,10 @@
 """/api/v1/auth: sign-up, sign-in, token refresh and sign-out.
 
-Sign-up, sign-in and refresh are rate limited per client IP, and sign-in also
-per email, in fixed one-minute windows kept in Redis. Token responses are never
-cached. Every failed sign-in or refresh gets the same response whatever the cause.
+Sign-up, sign-in and refresh are rate limited per client IP (every attempt
+counts), and sign-in also per email (only failed attempts count, so a user's own
+successful sign-ins never use up the budget), in fixed one-minute windows kept in
+Redis. Token responses are never cached. Every failed sign-in or refresh gets the
+same response whatever the cause.
 """
 
 from typing import Annotated
@@ -12,12 +14,13 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.errors import ApiError
-from qrza.core.rate_limit import RateRule, enforce
+from qrza.core.rate_limit import RateRule, enforce, refund, reserve
 from qrza.core.signing_keys import SigningKeys
 from qrza.modules.auth.api.dependencies import (
     CurrentUser,
     client_info,
     client_ip,
+    password_work,
     session_factory,
     signing_keys,
 )
@@ -33,9 +36,11 @@ from qrza.modules.auth.domain.errors import (
     EmailTakenError,
     InvalidCredentialsError,
     InvalidRefreshTokenError,
+    PasswordHashingBusyError,
 )
 from qrza.modules.auth.domain.model import SignedIn, TokenPair
 from qrza.modules.auth.service import accounts
+from qrza.modules.auth.service.passwords import PasswordWork
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -48,6 +53,8 @@ REFRESH_PER_IP = 60
 Sessions = Annotated[async_sessionmaker[AsyncSession], Depends(session_factory)]
 Keys = Annotated[SigningKeys, Depends(signing_keys)]
 Client = Annotated[accounts.ClientInfo, Depends(client_info)]
+ClientIp = Annotated[str, Depends(client_ip)]
+Work = Annotated[PasswordWork, Depends(password_work)]
 
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 
@@ -88,6 +95,10 @@ def _invalid_refresh_token() -> ApiError:
     return ApiError(401, "invalid_refresh_token", "Sign in again.")
 
 
+def _busy() -> ApiError:
+    return ApiError(503, "service_unavailable", "Try again shortly.", headers={"Retry-After": "1"})
+
+
 @router.post("/register", status_code=status.HTTP_201_CREATED, response_model=SignInResponse)
 async def register(
     *,
@@ -96,22 +107,30 @@ async def register(
     response: Response,
     sessions: Sessions,
     keys: Keys,
+    work: Work,
     client: Client,
+    ip: ClientIp,
 ) -> SignInResponse:
-    await enforce(_redis(request), [RateRule("register:ip", client_ip(request), REGISTER_PER_IP)])
+    await enforce(_redis(request), [RateRule("register:ip", ip, REGISTER_PER_IP)])
     try:
         signed_in = await accounts.register(
             sessions,
             keys,
+            work,
             email=body.email,
             password=body.password,
             display_name=body.display_name,
             client=client,
         )
     except EmailTakenError:
+        # Known and accepted for now: a 409 tells the caller the email has an
+        # account (enumeration), limited by the per-IP sign-up rate limit. It goes
+        # away when sign-up confirms the email before creating the account.
         raise ApiError(
             409, "email_unavailable", "This email cannot be used to create an account."
         ) from None
+    except PasswordHashingBusyError:
+        raise _busy() from None
     response.headers.update(NO_STORE)
     return _sign_in_response(signed_in)
 
@@ -124,21 +143,28 @@ async def login(
     response: Response,
     sessions: Sessions,
     keys: Keys,
+    work: Work,
     client: Client,
+    ip: ClientIp,
 ) -> SignInResponse:
-    await enforce(
-        _redis(request),
-        [
-            RateRule("login:ip", client_ip(request), LOGIN_PER_IP),
-            RateRule("login:email", body.email, LOGIN_PER_EMAIL),
-        ],
-    )
+    redis = _redis(request)
+    await enforce(redis, [RateRule("login:ip", ip, LOGIN_PER_IP)])
+    # Reserved before the password check so parallel guesses cannot overshoot the
+    # limit, and given back unless the attempt fails.
+    email_slot = await reserve(redis, RateRule("login:email", body.email, LOGIN_PER_EMAIL))
+    failed = False
     try:
         signed_in = await accounts.login(
-            sessions, keys, email=body.email, password=body.password, client=client
+            sessions, keys, work, email=body.email, password=body.password, client=client
         )
     except InvalidCredentialsError:
+        failed = True
         raise _invalid_credentials() from None
+    except PasswordHashingBusyError:
+        raise _busy() from None
+    finally:
+        if not failed:
+            await refund(redis, email_slot)
     response.headers.update(NO_STORE)
     return _sign_in_response(signed_in)
 
@@ -152,8 +178,9 @@ async def refresh(
     sessions: Sessions,
     keys: Keys,
     client: Client,
+    ip: ClientIp,
 ) -> TokenResponse:
-    await enforce(_redis(request), [RateRule("refresh:ip", client_ip(request), REFRESH_PER_IP)])
+    await enforce(_redis(request), [RateRule("refresh:ip", ip, REFRESH_PER_IP)])
     try:
         pair = await accounts.refresh(sessions, keys, body.refresh_token, client)
     except InvalidRefreshTokenError:

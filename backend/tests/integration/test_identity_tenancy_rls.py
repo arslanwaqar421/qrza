@@ -569,37 +569,80 @@ async def test_the_recipient_cannot_update_a_transfer(
     assert rows == [("pending",)]
 
 
-async def test_refresh_lookup_finds_current_and_previous_tokens(app_sessions: Sessions) -> None:
-    alice = await make_user(app_sessions)
-    old, new = secrets.token_bytes(32), secrets.token_bytes(32)
+async def _session_with_used_tokens(
+    app_sessions: Sessions, user: uuid.UUID, used: list[bytes], current: bytes
+) -> uuid.UUID:
     session_id = uuid.uuid4()
     await run(
         app_sessions,
         "INSERT INTO auth_sessions (id, user_id, family_id, refresh_token_hash, expires_at)"
         " VALUES (:id, :user_id, :id, :hash, :expires)",
-        user=alice,
+        user=user,
         id=session_id,
-        user_id=alice,
-        hash=hashlib.sha256(old).digest(),
+        user_id=user,
+        hash=hashlib.sha256(current).digest(),
         expires=datetime.now(UTC) + timedelta(days=90),
     )
-    await run(
-        app_sessions,
-        "UPDATE auth_sessions SET previous_token_hash = refresh_token_hash,"
-        " refresh_token_hash = :new WHERE id = :id",
-        user=alice,
-        id=session_id,
-        new=hashlib.sha256(new).digest(),
-    )
+    for token in used:
+        await run(
+            app_sessions,
+            "INSERT INTO auth_refresh_tokens (token_hash, session_id, user_id, created_at)"
+            " VALUES (:hash, :sid, :user_id, now())",
+            user=user,
+            hash=hashlib.sha256(token).digest(),
+            sid=session_id,
+            user_id=user,
+        )
+    return session_id
+
+
+async def test_refresh_lookup_finds_current_and_every_used_token(app_sessions: Sessions) -> None:
+    alice = await make_user(app_sessions)
+    first, second, current = (secrets.token_bytes(32) for _ in range(3))
+    session_id = await _session_with_used_tokens(app_sessions, alice, [first, second], current)
     lookup = "SELECT id, user_id, is_current FROM app.auth_session_for_refresh(:hash)"
-    assert await run(app_sessions, lookup, hash=hashlib.sha256(new).digest()) == [
+    assert await run(app_sessions, lookup, hash=hashlib.sha256(current).digest()) == [
         (session_id, alice, True)
     ]
-    assert await run(app_sessions, lookup, hash=hashlib.sha256(old).digest()) == [
-        (session_id, alice, False)
-    ]
+    for used in (first, second):
+        assert await run(app_sessions, lookup, hash=hashlib.sha256(used).digest()) == [
+            (session_id, alice, False)
+        ]
+    assert await run(app_sessions, lookup, hash=secrets.token_bytes(32)) == []
     other = await make_user(app_sessions)
     assert await run(app_sessions, "SELECT id FROM auth_sessions", user=other) == []
+    assert await run(app_sessions, "SELECT token_hash FROM auth_refresh_tokens", user=other) == []
+    assert (
+        len(await run(app_sessions, "SELECT token_hash FROM auth_refresh_tokens", user=alice)) == 2
+    )
+
+
+async def test_used_refresh_tokens_cannot_be_changed_or_pinned_on_another_session(
+    app_sessions: Sessions,
+) -> None:
+    alice, mallory = await make_user(app_sessions), await make_user(app_sessions)
+    used = secrets.token_bytes(32)
+    session_id = await _session_with_used_tokens(
+        app_sessions, alice, [used], secrets.token_bytes(32)
+    )
+    for sql in (
+        "UPDATE auth_refresh_tokens SET used_at = now()",
+        "DELETE FROM auth_refresh_tokens",
+    ):
+        with pytest.raises(DBAPIError, match="permission denied"):
+            await run(app_sessions, sql, user=alice)
+    # Mallory's own user id on Alice's session: the composite key refuses it.
+    with pytest.raises(DBAPIError) as caught:
+        await run(
+            app_sessions,
+            "INSERT INTO auth_refresh_tokens (token_hash, session_id, user_id, created_at)"
+            " VALUES (:hash, :sid, :me, now())",
+            user=mallory,
+            hash=secrets.token_bytes(32),
+            sid=session_id,
+            me=mallory,
+        )
+    assert getattr(caught.value.orig, "sqlstate", None) == "23503"
 
 
 async def test_the_app_role_cannot_delete(app_sessions: Sessions) -> None:

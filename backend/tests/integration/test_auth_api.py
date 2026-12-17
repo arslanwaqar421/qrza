@@ -1,27 +1,35 @@
 """Sign-up, sign-in, refresh, sign-out and /me against the real database and Redis."""
 
 import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from secrets import randbelow, token_bytes
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
 import jwt
 import pytest
+import structlog
 from argon2 import PasswordHasher, Type
 from fastapi import FastAPI
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from structlog.testing import capture_logs
 
+from qrza.core import rate_limit
 from qrza.core.config import Settings
 from qrza.core.db import TenantContext, tenant_session
 from qrza.core.signing_keys import SigningKeys, generate_signing_keys
 from qrza.main import create_app
+from qrza.modules.auth.api.routes import LOGIN_PER_EMAIL, REFRESH_PER_IP
+from qrza.modules.auth.repo import accounts as accounts_repo
 from qrza.modules.auth.repo import sessions as sessions_repo
 from qrza.modules.auth.service import tokens
+from qrza.modules.auth.service.passwords import PasswordWork
 
 pytestmark = pytest.mark.integration
 
@@ -356,6 +364,72 @@ async def test_concurrent_refreshes_with_one_token_let_only_one_through(api: Api
     registered = await api.register()
     responses = await asyncio.gather(*(api.refresh(registered["refresh_token"]) for _ in range(2)))
     assert sorted(r.status_code for r in responses) == [200, 401]
+    # Two parties held the same token, so the family is gone, the winner's too.
+    [winner] = [r for r in responses if r.status_code == 200]
+    assert (await api.refresh(winner.json()["refresh_token"])).status_code == 401
+
+
+async def test_a_token_used_two_rotations_ago_still_revokes_the_family(
+    api: Api, seed: AsyncEngine
+) -> None:
+    """A thief rotates the stolen token twice; the victim's copy still trips reuse."""
+    registered = await api.register()
+    t1 = (await api.refresh(registered["refresh_token"])).json()
+    t2 = (await api.refresh(t1["refresh_token"])).json()
+
+    victim = await api.refresh(registered["refresh_token"])
+    assert victim.status_code == 401
+    assert victim.json()["code"] == "invalid_refresh_token"
+    assert (await api.refresh(t2["refresh_token"])).status_code == 401
+    assert (await api.me(t2["access_token"])).status_code == 401
+    user_id = registered["user"]["id"]
+    assert (
+        await scalar(
+            seed, "SELECT revoked_reason FROM qrza.auth_sessions WHERE user_id = :u", u=user_id
+        )
+        == "reuse_detected"
+    )
+    used = await scalar(
+        seed,
+        "SELECT array_agg(t.token_hash ORDER BY t.used_at) FROM qrza.auth_refresh_tokens t"
+        " JOIN qrza.auth_sessions s ON s.id = t.session_id WHERE s.user_id = :u",
+        u=user_id,
+    )
+    assert used == [
+        tokens.refresh_token_hash(registered["refresh_token"]),
+        tokens.refresh_token_hash(t1["refresh_token"]),
+    ]
+
+
+async def test_losing_a_rotation_race_revokes_the_family(
+    api: Api, seed: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request passes the lookup, then another use of the same token rotates it
+    before this one can: no grace window, both lose the session."""
+    registered = await api.register()
+    real_rotate = sessions_repo.rotate
+    competitor: list[httpx2.Response] = []
+
+    async def rotate_after_a_competitor(*args: Any, **kwargs: Any) -> bool:
+        monkeypatch.setattr(sessions_repo, "rotate", real_rotate)
+        competitor.append(await api.refresh(registered["refresh_token"]))
+        return await real_rotate(*args, **kwargs)
+
+    monkeypatch.setattr(sessions_repo, "rotate", rotate_after_a_competitor)
+    loser = await api.refresh(registered["refresh_token"])
+
+    assert [r.status_code for r in competitor] == [200]
+    assert loser.status_code == 401
+    assert (await api.refresh(competitor[0].json()["refresh_token"])).status_code == 401
+    assert (await api.me(competitor[0].json()["access_token"])).status_code == 401
+    assert (
+        await scalar(
+            seed,
+            "SELECT revoked_reason FROM qrza.auth_sessions WHERE user_id = :u",
+            u=registered["user"]["id"],
+        )
+        == "reuse_detected"
+    )
 
 
 @pytest.mark.parametrize("token", ["garbage", "A" * 43])
@@ -421,6 +495,15 @@ async def test_logout_needs_a_valid_access_token(api: Api) -> None:
 # ---------------------------------------------------------------- rate limits
 
 
+@pytest.fixture
+def one_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every hit of the test lands in the same rate-limit window, so a minute
+    boundary in the middle of it cannot reset the counts."""
+    frozen = time.time()
+    monkeypatch.setattr(rate_limit, "time", SimpleNamespace(time=lambda: frozen))
+
+
+@pytest.mark.usefixtures("one_window")
 async def test_login_is_limited_per_email(api: Api) -> None:
     email = new_email()
     await api.register(email)
@@ -432,6 +515,34 @@ async def test_login_is_limited_per_email(api: Api) -> None:
     assert 1 <= int(limited.headers["retry-after"]) <= 61
 
 
+@pytest.mark.usefixtures("one_window")
+async def test_successful_logins_do_not_use_up_the_email_budget(api: Api) -> None:
+    email = new_email()
+    await api.register(email)
+    for _ in range(LOGIN_PER_EMAIL + 2):
+        assert (await api.login(email)).status_code == 200
+    for _ in range(LOGIN_PER_EMAIL):
+        assert (await api.login(email, "wrong password")).status_code == 401
+    assert (await api.login(email)).status_code == 429
+
+
+@pytest.mark.usefixtures("one_window")
+async def test_ipv6_clients_are_limited_per_64(api: Api) -> None:
+    prefix = ":".join(f"{randbelow(0xFFFF):x}" for _ in range(3))
+
+    def client(suffix: str) -> httpx2.AsyncClient:
+        transport = httpx2.ASGITransport(app=api.app, client=(f"2001:{prefix}:{suffix}", 40000))
+        return httpx2.AsyncClient(transport=transport, base_url="http://test")
+
+    async with client("1:2:3:4") as first, client("ffff:0:0:9") as neighbour:
+        for _ in range(REFRESH_PER_IP):
+            response = await first.post("/api/v1/auth/refresh", json={"refresh_token": "x"})
+            assert response.status_code == 401
+        limited = await neighbour.post("/api/v1/auth/refresh", json={"refresh_token": "x"})
+        assert limited.status_code == 429
+
+
+@pytest.mark.usefixtures("one_window")
 async def test_refresh_is_limited_per_ip(api: Api) -> None:
     statuses = [(await api.refresh("not-a-token")).status_code for _ in range(61)]
     assert statuses[:60] == [401] * 60
@@ -462,3 +573,72 @@ async def test_rotation_race_is_decided_by_the_row_lock(api: Api) -> None:
         await asyncio.sleep(0.2)
         assert not waiting.done()  # blocked on the first transaction's row lock
     assert await waiting is False
+
+
+# ---------------------------------------------------------------- passwords
+
+
+async def test_passwords_match_whatever_unicode_form_they_are_typed_in(api: Api) -> None:
+    email = new_email()
+    await api.register(email, password="cafe\u0301 au lait!")  # noqa: S106 - decomposed accent
+    assert (await api.login(email, "caf\u00e9 au lait!")).status_code == 200  # composed
+
+
+async def test_password_length_counts_the_normalised_password(api: Api) -> None:
+    response = await api.http.post(
+        "/api/v1/auth/register",
+        # Ten code points, but five characters once the accents are composed.
+        json={"email": new_email(), "password": "e\u0301" * 5, "display_name": "Ayesha"},
+    )
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["pointer"] == "password"
+
+
+@pytest.mark.usefixtures("one_window")
+async def test_sign_in_gets_503_when_no_hashing_slot_frees_up(api: Api) -> None:
+    email = new_email()
+    await api.register(email)
+    busy = PasswordWork(slots=1, wait_seconds=0.05)
+    api.app.state.password_work = busy
+    async with busy.slot():
+        register = await api.http.post(
+            "/api/v1/auth/register",
+            json={"email": new_email(), "password": PASSWORD, "display_name": "Ayesha"},
+        )
+        statuses = [(await api.login(email)).status_code for _ in range(LOGIN_PER_EMAIL + 1)]
+    assert register.status_code == 503
+    assert register.json()["code"] == "service_unavailable"
+    assert register.headers["retry-after"] == "1"
+    assert statuses == [503] * (LOGIN_PER_EMAIL + 1)
+    # A refused attempt is not a failed one: the email budget is untouched.
+    assert (await api.login(email)).status_code == 200
+
+
+# ---------------------------------------------------------------- logs
+
+
+async def test_an_unexpected_database_error_logs_no_values(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret_hash = "$argon2id$v=19$m=65536,t=3,p=2$c2VjcmV0LXNhbHQ$bGVha2VkLWhhc2g"  # noqa: S105
+    password = "a password that must stay out of logs"  # noqa: S105
+    email = new_email()
+
+    async def broken_lookup(session: AsyncSession, address: str) -> None:
+        # The database echoes the value it cannot use in its error message.
+        await session.execute(text("SELECT CAST(:value AS integer)"), {"value": secret_hash})
+
+    monkeypatch.setattr(accounts_repo, "find_login", broken_lookup)
+    with capture_logs(processors=[structlog.processors.format_exc_info]) as entries:
+        response = await api.login(email, password)
+
+    assert response.status_code == 500
+    assert response.json()["code"] == "internal_error"
+    assert response.json()["request_id"] == response.headers["x-request-id"]
+    [error] = [e for e in entries if e["event"] == "unhandled_error"]
+    assert error["sqlstate"].startswith("22")  # a data exception
+    assert error["error_type"] == "DataError"
+    assert any("broken_lookup" in line for line in error["frames"])
+    logged = repr(entries)
+    for value in (secret_hash, "bGVha2VkLWhhc2g", password, email):
+        assert value not in logged
