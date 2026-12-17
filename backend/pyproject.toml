@@ -1,0 +1,105 @@
+[project]
+name = "qrza"
+version = "0.1.0"
+description = "QRZA backend: FastAPI modular monolith for multi-tenant expense sharing"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "gunicorn>=23.0",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncpg>=0.30",
+    "alembic>=1.14",
+    "redis>=5.2",
+    "celery[redis]>=5.4",
+    "structlog>=24.4",
+    "boto3>=1.35",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "httpx2>=2.18",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "import-linter>=2.1",
+    "celery-types>=0.22",
+    "boto3-stubs[s3]>=1.35",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/qrza"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "S", "ASYNC", "RUF", "SIM", "PL"]
+ignore = ["PLR0913"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR2004"]
+"migrations/**" = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+mypy_path = "src"
+packages = ["qrza"]
+
+[[tool.mypy.overrides]]
+module = ["celery.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: needs a running PostgreSQL and Redis (QRZA_DATABASE_URL, QRZA_REDIS_URL)",
+]
+
+[tool.importlinter]
+root_package = "qrza"
+
+[[tool.importlinter.contracts]]
+name = "The shared kernel never imports domain modules"
+type = "forbidden"
+source_modules = ["qrza.core"]
+forbidden_modules = ["qrza.modules"]
+
+[[tool.importlinter.contracts]]
+name = "Inside a module: api -> service -> (domain | repo)"
+type = "layers"
+containers = [
+    "qrza.modules.auth",
+    "qrza.modules.users",
+    "qrza.modules.tenancy",
+    "qrza.modules.membership",
+    "qrza.modules.rbac",
+    "qrza.modules.groups",
+    "qrza.modules.expenses",
+    "qrza.modules.debts",
+    "qrza.modules.settlements",
+    "qrza.modules.payment_accounts",
+    "qrza.modules.notifications",
+    "qrza.modules.attachments",
+    "qrza.modules.audit",
+    "qrza.modules.reporting",
+]
+layers = [
+    "api",
+    "service",
+    "domain | repo",
+]
