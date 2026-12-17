@@ -14,6 +14,7 @@ from enum import StrEnum
 from uuid import UUID, uuid4
 
 from sqlalchemy import MetaData, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -141,3 +142,9 @@ async def assert_role_respects_rls(engine: AsyncEngine) -> str:
             " row-level security; connect as qrza_app"
         )
     return str(role)
+
+
+def sqlstate(error: DBAPIError) -> str | None:
+    """The PostgreSQL SQLSTATE of a failed statement, e.g. ``'23514'``, if the driver gave one."""
+    code = getattr(error.orig, "sqlstate", None)
+    return code if isinstance(code, str) else None
