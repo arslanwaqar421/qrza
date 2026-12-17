@@ -1,5 +1,6 @@
 """The ledger tables: invariants L1-L9, settlements and RLS (DB design sections 5, 7, 9)."""
 
+import asyncio
 import uuid
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
@@ -10,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from qrza.core.db import TenantContext, tenant_session
+from qrza.core.db import TenantContext, create_session_factory, tenant_session
 
 from .helpers import (
     Sessions,
@@ -126,9 +127,9 @@ async def write_revision(
         await _exec(
             s,
             "INSERT INTO debts (id, workspace_id, group_id, expense_id, origin_revision_id,"
-            " origin, debtor_user_id, creditor_user_id, currency, original_amount,"
+            " debtor_user_id, creditor_user_id, currency, original_amount,"
             " current_amount, outstanding_amount)"
-            " VALUES (:id, :ws, :g, :e, :r, 'expense', :d, :c, :cur, :a, 0, 0)",
+            " VALUES (:id, :ws, :g, :e, :r, :d, :c, :cur, :a, 0, 0)",
             id=uuid.uuid4(),
             ws=team.ws,
             g=team.group,
@@ -160,6 +161,83 @@ async def post_expense(sessions: Sessions, team: Team, by: uuid.UUID, draft: Dra
         )
         await write_revision(s, team, by, draft, revision_no=1, kind="original")
     return draft.expense_id
+
+
+async def revise(
+    sessions: Sessions,
+    team: Team,
+    by: uuid.UUID,
+    draft: Draft,
+    *,
+    kind: str = "edit",
+    reason: str | None = None,
+    adjust: bool = True,
+    supersede: bool = True,
+) -> uuid.UUID:
+    """Write the next revision: supersede every live debt and post the new ones."""
+    async with tenant_session(sessions, TenantContext(user_id=by, workspace_id=team.ws)) as s:
+        current = (
+            await s.execute(
+                text(
+                    "SELECT r.id, r.revision_no FROM expense_revisions r"
+                    " JOIN expenses e ON e.id = r.expense_id"
+                    " AND r.revision_no = e.current_revision_no WHERE e.id = :e"
+                ),
+                {"e": draft.expense_id},
+            )
+        ).one()
+        new = await write_revision(
+            s, team, by, draft, revision_no=current.revision_no + 1, kind=kind, reason=reason
+        )
+        adjustment = uuid.uuid4()
+        if adjust:
+            await _exec(
+                s,
+                "INSERT INTO expense_adjustments (id, workspace_id, expense_id, from_revision_id,"
+                " to_revision_id, kind, reason, created_by)"
+                " VALUES (:id, :ws, :e, :f, :t, :kind, :reason, :me)",
+                id=adjustment,
+                ws=team.ws,
+                e=draft.expense_id,
+                f=current.id,
+                t=new,
+                kind=kind,
+                reason=reason,
+                me=by,
+            )
+        live = (
+            await s.execute(
+                text(
+                    "SELECT id, outstanding_amount FROM debts"
+                    " WHERE origin_revision_id = :r AND status <> 'superseded'"
+                ),
+                {"r": current.id},
+            )
+        ).all()
+        for debt in live if adjust and supersede else []:
+            await _exec(
+                s,
+                SUPERSEDE,
+                ws=team.ws,
+                d=debt.id,
+                a=-debt.outstanding_amount,
+                adj=adjustment,
+                me=by,
+            )
+        await _exec(
+            s,
+            "UPDATE expenses SET current_revision_no = :no WHERE id = :e",
+            no=current.revision_no + 1,
+            e=draft.expense_id,
+        )
+    return new
+
+
+SUPERSEDE = (
+    "INSERT INTO debt_ledger_entries (workspace_id, debt_id, entry_type, amount,"
+    " outstanding_after, expense_adjustment_id, actor_user_id)"
+    " VALUES (:ws, :d, 'supersede', :a, 0, :adj, :me)"
+)
 
 
 def dinner(team: Team) -> Draft:
@@ -345,7 +423,7 @@ async def test_currency_is_fixed_after_the_first_expense(
 async def test_viewers_and_non_participants_cannot_add_expenses(
     app_sessions: Sessions, team: Team, who: str
 ) -> None:
-    with pytest.raises(DBAPIError, match="row-level security"):
+    with pytest.raises(DBAPIError, match=r"row-level security|not found"):
         await post_expense(app_sessions, team, getattr(team, who), lunch(team))
 
 
@@ -425,16 +503,18 @@ async def test_debt_amounts_follow_the_ledger_only(app_sessions: Sessions, team:
         workspace=team.ws,
         d=debt.id,
     )
-    assert [(r.outstanding_amount, r.status) for r in rows] == [(Decimal("33.33"), "open")]
-    with pytest.raises(DBAPIError, match="identity cannot be changed"):
-        await run(
-            app_sessions,
-            "UPDATE debts SET creditor_user_id = :me WHERE id = :d",
-            user=team.sara,
-            workspace=team.ws,
-            d=debt.id,
-            me=team.sara,
-        )
+    assert rows == []
+    rows = await run(
+        app_sessions,
+        "UPDATE debts SET creditor_user_id = :me WHERE id = :d RETURNING id",
+        user=team.sara,
+        workspace=team.ws,
+        d=debt.id,
+        me=team.sara,
+    )
+    assert rows == []
+    [after] = [d for d in await debts_of(app_sessions, team, team.ali, expense) if d.id == debt.id]
+    assert (after.outstanding_amount, after.status) == (Decimal("33.33"), "open")
 
 
 async def test_ledger_entries_cannot_be_forged(app_sessions: Sessions, team: Team) -> None:
@@ -558,18 +638,8 @@ async def test_confirmation_policy_state_machine(app_sessions: Sessions, team: T
     with pytest.raises(DBAPIError, match="not allowed"):
         await respond(app_sessions, team, team.ali, pending.id, "cancelled")
     # Editing the expense waits for the pending settlement.
-    async with tenant_session(
-        app_sessions, TenantContext(user_id=team.ali, workspace_id=team.ws)
-    ) as s:
-        with pytest.raises(DBAPIError, match="pending_settlements_exist"):
-            await write_revision(
-                s,
-                team,
-                team.ali,
-                replace(dinner(team), expense_id=expense),
-                revision_no=2,
-                kind="edit",
-            )
+    with pytest.raises(DBAPIError, match="settlements_exist"):
+        await revise(app_sessions, team, team.ali, replace(dinner(team), expense_id=expense))
 
     confirmed = await respond(app_sessions, team, team.ali, pending.id, "completed")
     assert [r.status for r in confirmed] == ["completed"]
@@ -639,7 +709,6 @@ async def test_leaving_waits_for_zero_balance(app_sessions: Sessions, team: Team
 
 async def test_edit_supersedes_unsettled_debts(app_sessions: Sessions, team: Team) -> None:
     expense = await post_expense(app_sessions, team, team.ali, lunch(team))
-    old = await debts_of(app_sessions, team, team.ali, expense)
     revised = Draft(
         amount="90.00",
         payers={team.ali: "90.00"},
@@ -647,40 +716,7 @@ async def test_edit_supersedes_unsettled_debts(app_sessions: Sessions, team: Tea
         debts=[(team.sara, team.ali, "30.00"), (team.bilal, team.ali, "30.00")],
         expense_id=expense,
     )
-    async with tenant_session(
-        app_sessions, TenantContext(user_id=team.ali, workspace_id=team.ws)
-    ) as s:
-        rev1 = (
-            await s.execute(
-                text("SELECT id FROM expense_revisions WHERE expense_id = :e"), {"e": expense}
-            )
-        ).scalar_one()
-        rev2 = await write_revision(s, team, team.ali, revised, revision_no=2, kind="edit")
-        adjustment = uuid.uuid4()
-        await _exec(
-            s,
-            "INSERT INTO expense_adjustments (id, workspace_id, expense_id, from_revision_id,"
-            " to_revision_id, kind, created_by) VALUES (:id, :ws, :e, :f, :t, 'edit', :me)",
-            id=adjustment,
-            ws=team.ws,
-            e=expense,
-            f=rev1,
-            t=rev2,
-            me=team.ali,
-        )
-        for debt in old:
-            await _exec(
-                s,
-                "INSERT INTO debt_ledger_entries (workspace_id, debt_id, entry_type, amount,"
-                " outstanding_after, expense_adjustment_id, actor_user_id)"
-                " VALUES (:ws, :d, 'supersede', :a, 0, :adj, :me)",
-                ws=team.ws,
-                d=debt.id,
-                a=-debt.outstanding_amount,
-                adj=adjustment,
-                me=team.ali,
-            )
-        await _exec(s, "UPDATE expenses SET current_revision_no = 2 WHERE id = :e", e=expense)
+    await revise(app_sessions, team, team.ali, revised)
     rows = await run(
         app_sessions,
         "SELECT amount, version FROM expenses WHERE id = :e",
@@ -753,3 +789,312 @@ async def test_archived_group_takes_no_expenses_or_settlements(
         await post_expense(app_sessions, team, team.ali, lunch(team))
     with pytest.raises(DBAPIError, match="archived"):
         await settle(app_sessions, team, team.bilal, debt, "10.00")
+
+
+async def test_reversal_supersedes_every_debt(app_sessions: Sessions, team: Team) -> None:
+    expense = await post_expense(app_sessions, team, team.ali, lunch(team))
+    reversal = Draft(amount="0.00", payers={}, shares={}, debts=[], expense_id=expense)
+    await revise(app_sessions, team, team.ali, reversal, kind="reversal", reason="duplicate")
+    [row] = await run(
+        app_sessions,
+        "SELECT status, amount FROM expenses WHERE id = :e",
+        user=team.ali,
+        workspace=team.ws,
+        e=expense,
+    )
+    assert (row.status, row.amount) == ("reversed", Decimal("0.00"))
+    assert {d.status for d in await debts_of(app_sessions, team, team.ali, expense)} == {
+        "superseded"
+    }
+
+
+# ---------------------------------------------------------------- regressions
+
+
+async def test_debts_cannot_be_added_to_a_posted_revision(
+    app_sessions: Sessions, team: Team
+) -> None:
+    """Finding 1: a member could create a debt of any amount against anyone."""
+    expense = await post_expense(app_sessions, team, team.ali, lunch(team))
+    async with tenant_session(
+        app_sessions, TenantContext(user_id=team.ali, workspace_id=team.ws)
+    ) as s:
+        rev1 = (
+            await s.execute(
+                text("SELECT id FROM expense_revisions WHERE expense_id = :e"), {"e": expense}
+            )
+        ).scalar_one()
+    with pytest.raises(DBAPIError, match="written with their revision"):
+        await run(
+            app_sessions,
+            "INSERT INTO debts (id, workspace_id, group_id, expense_id, origin_revision_id,"
+            " debtor_user_id, creditor_user_id, currency, original_amount, current_amount,"
+            " outstanding_amount) VALUES (:id, :ws, :g, :e, :r, :d, :c, 'PKR', 500, 0, 0)",
+            user=team.ali,
+            workspace=team.ws,
+            id=uuid.uuid4(),
+            ws=team.ws,
+            g=team.group,
+            e=expense,
+            r=rev1,
+            d=team.sara,
+            c=team.ali,
+        )
+    assert len(await debts_of(app_sessions, team, team.ali, expense)) == 2
+
+
+@pytest.mark.parametrize("entry_type", ["adjustment_increase", "adjustment_decrease"])
+async def test_adjustment_entries_no_longer_exist(
+    app_sessions: Sessions, team: Team, entry_type: str
+) -> None:
+    """Finding 2: unbounded adjustment entries could wipe a debt you owe."""
+    expense = await post_expense(app_sessions, team, team.ali, dinner(team))
+    [debt] = await debts_of(app_sessions, team, team.bilal, expense)
+    with pytest.raises(DBAPIError):
+        await run(
+            app_sessions,
+            "INSERT INTO debt_ledger_entries (workspace_id, debt_id, entry_type, amount,"
+            " outstanding_after, actor_user_id) VALUES (:ws, :d, :t, :a, 0, :me)",
+            user=team.bilal,
+            workspace=team.ws,
+            ws=team.ws,
+            d=debt.id,
+            t=entry_type,
+            a=Decimal("2000.00") if entry_type == "adjustment_increase" else Decimal("-2000.00"),
+            me=team.bilal,
+        )
+    [after] = await debts_of(app_sessions, team, team.bilal, expense)
+    assert (after.outstanding_amount, after.status) == (Decimal("2000.00"), "open")
+
+
+async def test_matching_pairs_of_debts_are_refused(app_sessions: Sessions, team: Team) -> None:
+    """Finding 3: X owes V and V owes X passed the per-person net check."""
+    draft = Draft(
+        amount="100.00",
+        payers={team.ali: "100.00"},
+        shares={team.ali: "50.00", team.sara: "50.00"},
+        debts=[
+            (team.sara, team.ali, "50.00"),
+            (team.bilal, team.sara, "500.00"),
+            (team.sara, team.bilal, "500.00"),
+        ],
+    )
+    with pytest.raises(DBAPIError, match="L3"):
+        await post_expense(app_sessions, team, team.ali, draft)
+    assert await debts_of(app_sessions, team, team.ali, draft.expense_id) == []
+
+
+@pytest.mark.parametrize("where", ["payer", "split", "debt"])
+async def test_everyone_on_an_expense_is_in_the_group(
+    app_sessions: Sessions, team: Team, where: str
+) -> None:
+    """Finding 4: payer, split, debtor and creditor ids were never checked."""
+    draft = lunch(team)
+    if where == "payer":
+        draft.payers = {team.ali: "50.00", team.zoya: "50.00"}
+    if where == "split":
+        draft.shares = {team.ali: "33.34", team.sara: "33.33", team.zoya: "33.33"}
+    if where == "debt":
+        draft.debts = [(team.sara, team.ali, "33.33"), (team.zoya, team.ali, "33.33")]
+    with pytest.raises(DBAPIError, match="must be in its group"):
+        await post_expense(app_sessions, team, team.ali, draft)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"supersede": False}, "earlier revision are still live"),
+        ({"adjust": False}, "needs its adjustment"),
+    ],
+)
+async def test_an_edit_must_supersede_every_old_debt(
+    app_sessions: Sessions, team: Team, change: dict[str, bool], message: str
+) -> None:
+    """Finding 5: an edit could commit without superseding the old debts."""
+    expense = await post_expense(app_sessions, team, team.ali, lunch(team))
+    with pytest.raises(DBAPIError, match=message):
+        await revise(
+            app_sessions, team, team.ali, replace(dinner(team), expense_id=expense), **change
+        )
+    assert {d.status for d in await debts_of(app_sessions, team, team.ali, expense)} == {"open"}
+
+
+async def test_supersede_only_targets_the_replaced_revision(
+    app_sessions: Sessions, team: Team
+) -> None:
+    """Finding 5: the new revision's own debts could be superseded with its adjustment."""
+    expense = await post_expense(app_sessions, team, team.ali, lunch(team))
+    await revise(app_sessions, team, team.ali, replace(lunch(team), expense_id=expense))
+    async with tenant_session(
+        app_sessions, TenantContext(user_id=team.ali, workspace_id=team.ws)
+    ) as s:
+        adjustment = (
+            await s.execute(
+                text("SELECT id FROM expense_adjustments WHERE expense_id = :e"), {"e": expense}
+            )
+        ).scalar_one()
+        new_debt = (
+            await s.execute(
+                text(
+                    "SELECT id, outstanding_amount FROM debts"
+                    " WHERE expense_id = :e AND status = 'open' LIMIT 1"
+                ),
+                {"e": expense},
+            )
+        ).one()
+    with pytest.raises(DBAPIError, match="replaced revision"):
+        await run(
+            app_sessions,
+            SUPERSEDE,
+            user=team.ali,
+            workspace=team.ws,
+            ws=team.ws,
+            d=new_debt.id,
+            a=-new_debt.outstanding_amount,
+            adj=adjustment,
+            me=team.ali,
+        )
+
+
+@pytest.mark.parametrize("target", ["settlement", "write_off", "revision"])
+async def test_other_workspaces_get_a_generic_error(
+    app_sessions: Sessions, team: Team, target: str
+) -> None:
+    """Finding 6: guards ran before RLS and named amounts and states from elsewhere."""
+    expense = await post_expense(app_sessions, team, team.ali, dinner(team))
+    [debt] = await debts_of(app_sessions, team, team.ali, expense)
+    eve = await make_user(app_sessions)
+    eve_ws = await make_workspace(app_sessions, eve)
+    sql = {
+        "settlement": "INSERT INTO settlements (id, workspace_id, group_id, debt_id,"
+        " payer_user_id, recipient_user_id, recorded_by, amount, currency, method,"
+        " policy_applied, status, idempotency_key) VALUES (gen_random_uuid(), :ws, :g, :d,"
+        " :me, :c, :me, 999999, 'PKR', 'cash', 'automatic', 'completed', 'x')",
+        "write_off": "INSERT INTO debt_ledger_entries (workspace_id, debt_id, entry_type, amount,"
+        " outstanding_after, actor_user_id) VALUES (:ws, :d, 'write_off', -1, 0, :me)",
+        "revision": "INSERT INTO expense_revisions (id, workspace_id, expense_id, revision_no,"
+        " kind, title, amount, currency, category_id, expense_date, split_method, created_by)"
+        " VALUES (gen_random_uuid(), :ws, :e, 7, 'edit', 'x', 1, 'PKR', :cat, '2026-12-18',"
+        " 'exact', :me)",
+    }[target]
+    params = {"ws": eve_ws, "g": team.group, "d": debt.id, "c": team.ali, "e": expense}
+    with pytest.raises(DBAPIError) as caught:
+        await run(app_sessions, sql, user=eve, workspace=eve_ws, me=eve, cat=FOOD, **params)
+    message = str(caught.value.orig)
+    assert "not found" in message
+    assert "2000" not in message
+
+
+async def test_non_participants_get_a_generic_error(app_sessions: Sessions, team: Team) -> None:
+    """Finding 6, inside the workspace: Zoya is a member but not in the group."""
+    expense = await post_expense(app_sessions, team, team.ali, dinner(team))
+    [debt] = await debts_of(app_sessions, team, team.ali, expense)
+    with pytest.raises(DBAPIError, match="not found"):
+        await run(
+            app_sessions,
+            "INSERT INTO debt_ledger_entries (workspace_id, debt_id, entry_type, amount,"
+            " outstanding_after, actor_user_id) VALUES (:ws, :d, 'write_off', -1, 0, :me)",
+            user=team.zoya,
+            workspace=team.ws,
+            ws=team.ws,
+            d=debt.id,
+            me=team.zoya,
+        )
+
+
+async def test_an_expense_needs_a_revision(app_sessions: Sessions, team: Team) -> None:
+    """Finding 7: an expense could be inserted with no revision."""
+    expense = uuid.uuid4()
+    with pytest.raises(DBAPIError, match="no current revision"):
+        async with tenant_session(
+            app_sessions, TenantContext(user_id=team.ali, workspace_id=team.ws)
+        ) as s:
+            await _exec(
+                s,
+                "INSERT INTO expenses (id, workspace_id, group_id, title, amount, currency,"
+                " category_id, expense_date, split_method, created_by) VALUES (:id, :ws, :g,"
+                " 'Dinner', 10, 'PKR', :cat, '2026-12-18', 'exact', :me)",
+                id=expense,
+                ws=team.ws,
+                g=team.group,
+                cat=FOOD,
+                me=team.ali,
+            )
+
+
+async def test_currency_change_and_first_expense_are_serialised(
+    app_sessions: Sessions, team: Team
+) -> None:
+    """Finding 8: the currency read and the 'has an expense' check took no lock."""
+    async with tenant_session(
+        app_sessions, TenantContext(user_id=team.owner, workspace_id=team.ws)
+    ) as s:
+        await _exec(s, "UPDATE workspaces SET base_currency = 'USD' WHERE id = :ws", ws=team.ws)
+        posting = asyncio.create_task(post_expense(app_sessions, team, team.ali, lunch(team)))
+        await asyncio.sleep(0.5)
+        assert not posting.done()  # waits for the currency change to commit
+    with pytest.raises(DBAPIError, match="workspace currency"):
+        await posting
+
+
+@pytest.mark.parametrize("who", ["owner", "viewer"])
+async def test_only_the_ledger_updates_debts(app_sessions: Sessions, team: Team, who: str) -> None:
+    """Finding 9: overseers and viewers could run UPDATE debts."""
+    expense = await post_expense(app_sessions, team, team.ali, dinner(team))
+    rows = await run(
+        app_sessions,
+        "UPDATE debts SET updated_at = now() WHERE expense_id = :e RETURNING id",
+        user=getattr(team, who),
+        workspace=team.ws,
+        oversight=who == "owner",
+        e=expense,
+    )
+    assert rows == []
+
+
+async def test_pending_settlements_hold_their_amount(app_sessions: Sessions, team: Team) -> None:
+    """Finding 10: pending settlements could add up to more than is owed, and a
+    write-off ignored them."""
+    await set_policy(app_sessions, team, "recipient_confirmation")
+    expense = await post_expense(app_sessions, team, team.ali, dinner(team))
+    [debt] = await debts_of(app_sessions, team, team.bilal, expense)
+    assert (await settle(app_sessions, team, team.bilal, debt, "1500.00")).status == "pending"
+    with pytest.raises(DBAPIError, match="more than"):
+        await settle(app_sessions, team, team.bilal, debt, "500.01")
+    assert (await settle(app_sessions, team, team.bilal, debt, "500.00")).status == "pending"
+    with pytest.raises(DBAPIError, match="pending_settlements_exist"):
+        await run(
+            app_sessions,
+            "INSERT INTO debt_ledger_entries (workspace_id, debt_id, entry_type, amount,"
+            " outstanding_after, actor_user_id) VALUES (:ws, :d, 'write_off', -2000, 0, :me)",
+            user=team.owner,
+            workspace=team.ws,
+            oversight=True,
+            ws=team.ws,
+            d=debt.id,
+            me=team.owner,
+        )
+
+
+async def test_edit_after_a_completed_settlement_is_refused(
+    app_sessions: Sessions, team: Team
+) -> None:
+    """Finding 10: editing a settled expense is deferred, so it is refused."""
+    expense = await post_expense(app_sessions, team, team.ali, dinner(team))
+    [debt] = await debts_of(app_sessions, team, team.bilal, expense)
+    await settle(app_sessions, team, team.bilal, debt, "500.00")
+    with pytest.raises(DBAPIError, match="settlements_exist"):
+        await revise(app_sessions, team, team.ali, replace(dinner(team), expense_id=expense))
+
+
+async def test_ledger_writes_need_read_committed(
+    app_engine: AsyncEngine, app_sessions: Sessions, team: Team
+) -> None:
+    """Finding 11: the debt lock relies on each statement reading fresh rows."""
+    expense = await post_expense(app_sessions, team, team.ali, dinner(team))
+    [debt] = await debts_of(app_sessions, team, team.bilal, expense)
+    repeatable = create_session_factory(
+        app_engine.execution_options(isolation_level="REPEATABLE READ")
+    )
+    with pytest.raises(DBAPIError, match="read committed"):
+        await settle(repeatable, team, team.bilal, debt, "100.00")

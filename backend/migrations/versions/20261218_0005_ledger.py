@@ -7,21 +7,30 @@ Create Date: 2026-12-18
 Database Design Document sections 5 and 7. The ledger invariants are enforced
 here, not only in the service layer:
 
-- L1, L2, L3: a deferred check per revision (payers and splits add up to the
-  amount, the expense mirrors its current revision, and the debts of an original
-  or edit revision match each person's paid minus share).
+- L1, L2, L3: a deferred check per expense, at commit, against its current
+  revision: payers and splits add up to the amount, the expense mirrors the
+  revision, and the live (not superseded) debts all belong to that revision and
+  match each person's paid minus share, running from people who owe to people
+  who are owed. Everyone on an expense is an active participant of its group.
+- Edits, corrections and reversals: a new revision supersedes every debt of the
+  expense through an adjustment and writes new debts (none for a reversal). It
+  is refused while any debt has a completed or pending settlement or was written
+  off; editing a partly settled expense comes later.
 - L4, L5: a debt's outstanding and current amounts are always recomputed from
   its ledger entries; nothing else can set them.
 - L6: revisions, payers, splits, ledger entries, adjustments and settlement
   history are insert-only for the app and refuse UPDATE, DELETE and TRUNCATE.
-- L7: ledger entries for one debt are serialised and can never take the
-  outstanding amount below zero.
+- L7: ledger entries and settlements for one debt are serialised and can never
+  take the outstanding amount (less pending settlements) below zero.
 - L8: composite tenant keys tie every row of a chain to one workspace and group.
 - L9: the expense currency is the workspace's base currency, which cannot change
   once the workspace has an expense.
 
 Validation that must read rows the caller cannot see runs in trigger functions
-owned by qrza_policy (read-only). Writes made on the caller's behalf (the
+owned by qrza_policy (read-only). They answer 'not found' for anything outside
+the caller's workspace and groups before giving a detailed error, and no error
+names an amount. Ledger writes run at read committed, so the rows read after
+each advisory lock are current. Writes made on the caller's behalf (the
 origination entry, the settlement entry, settlement history, the debt
 recompute) run as the caller, so RLS still applies to them.
 """
@@ -162,7 +171,6 @@ CREATE TABLE qrza.debts (
     group_id uuid NOT NULL,
     expense_id uuid NOT NULL,
     origin_revision_id uuid NOT NULL,
-    origin text NOT NULL CHECK (origin IN ('expense', 'adjustment')),
     debtor_user_id uuid NOT NULL REFERENCES qrza.users (id),
     creditor_user_id uuid NOT NULL REFERENCES qrza.users (id),
     currency char(3) NOT NULL,
@@ -183,8 +191,8 @@ CREATE TABLE qrza.debts (
     CONSTRAINT ck_debts_parties CHECK (debtor_user_id <> creditor_user_id),
     CONSTRAINT ck_debts_outstanding CHECK (outstanding_amount <= current_amount)
 );
-CREATE UNIQUE INDEX uq_debts_expense_pair ON qrza.debts
-    (origin_revision_id, debtor_user_id, creditor_user_id) WHERE origin = 'expense';
+CREATE UNIQUE INDEX uq_debts_revision_pair ON qrza.debts
+    (origin_revision_id, debtor_user_id, creditor_user_id);
 CREATE INDEX ix_debts_group_debtor ON qrza.debts (workspace_id, group_id, debtor_user_id)
     WHERE status IN ('open', 'partially_settled');
 CREATE INDEX ix_debts_group_creditor ON qrza.debts (workspace_id, group_id, creditor_user_id)
@@ -230,10 +238,8 @@ CREATE TABLE qrza.debt_ledger_entries (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id uuid NOT NULL,
     debt_id uuid NOT NULL,
-    entry_type text NOT NULL CHECK (entry_type IN (
-        'origination', 'settlement', 'adjustment_increase', 'adjustment_decrease',
-        'supersede', 'write_off'
-    )),
+    entry_type text NOT NULL
+        CHECK (entry_type IN ('origination', 'settlement', 'supersede', 'write_off')),
     amount numeric(18, 2) NOT NULL,
     outstanding_after numeric(18, 2) NOT NULL CHECK (outstanding_after >= 0),
     settlement_id uuid,
@@ -246,17 +252,12 @@ CREATE TABLE qrza.debt_ledger_entries (
         REFERENCES qrza.settlements (workspace_id, id),
     CONSTRAINT fk_debt_ledger_entries_adjustment FOREIGN KEY (workspace_id, expense_adjustment_id)
         REFERENCES qrza.expense_adjustments (workspace_id, id),
-    CONSTRAINT ck_debt_ledger_entries_sign CHECK (
-        CASE WHEN entry_type IN ('origination', 'adjustment_increase') THEN amount > 0
-             WHEN entry_type = 'supersede' THEN amount <= 0
-             ELSE amount < 0 END
-    ),
+    CONSTRAINT ck_debt_ledger_entries_sign
+        CHECK ((entry_type = 'origination') = (amount > 0) AND amount <> 0),
     CONSTRAINT ck_debt_ledger_entries_settlement
         CHECK ((entry_type = 'settlement') = (settlement_id IS NOT NULL)),
-    CONSTRAINT ck_debt_ledger_entries_adjustment CHECK (
-        (entry_type IN ('adjustment_increase', 'adjustment_decrease', 'supersede'))
-        = (expense_adjustment_id IS NOT NULL)
-    )
+    CONSTRAINT ck_debt_ledger_entries_adjustment
+        CHECK ((entry_type = 'supersede') = (expense_adjustment_id IS NOT NULL))
 );
 CREATE UNIQUE INDEX uq_debt_ledger_entries_settlement ON qrza.debt_ledger_entries (settlement_id)
     WHERE settlement_id IS NOT NULL;
@@ -280,22 +281,54 @@ CREATE INDEX ix_settlement_status_history_settlement
     ON qrza.settlement_status_history (settlement_id, created_at);
 """
 
-# Read-only trigger functions owned by qrza_policy. A trigger function cannot be
-# called directly, so running them with RLS bypassed leaks nothing to callers.
+# Functions owned by qrza_policy (read-only). Trigger functions cannot be called
+# directly, and the two plain helpers are granted to no one, so running them with
+# RLS bypassed leaks nothing to callers. Every guard first checks that the row's
+# parents are in the caller's workspace and group, and answers 'not found' (the
+# same SQLSTATE whatever the reason) before any detailed error.
 DEFINER_SQL = """
+-- The checks that follow a lock read fresh rows only at read committed.
+CREATE FUNCTION app.ledger_lock(key text) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'ledger writes need read committed isolation'
+            USING ERRCODE = 'invalid_transaction_state';
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended(key, 0));
+END $$;
+
+CREATE FUNCTION app.is_active_participant(g uuid, who uuid) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM qrza.group_participants p
+        WHERE p.group_id = g AND p.user_id = who AND p.status = 'active'
+          AND (p.participant_type = 'external' OR EXISTS (
+              SELECT 1 FROM qrza.workspace_members m
+              WHERE m.workspace_id = p.workspace_id AND m.user_id = who AND m.status = 'active'
+          ))
+    )
+$$;
+
 CREATE FUNCTION app.guard_expense_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     base char(3);
     rev qrza.expense_revisions%ROWTYPE;
 BEGIN
+    IF NEW.workspace_id IS DISTINCT FROM app.current_workspace()
+       OR NOT app.can_access_group(NEW.group_id) THEN
+        RAISE EXCEPTION 'not found' USING ERRCODE = 'no_data_found';
+    END IF;
     IF NOT app.group_is_writable(NEW.group_id) THEN
         RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
     END IF;
     IF TG_OP = 'INSERT' THEN
+        -- L9: serialised with guard_workspace_currency.
+        PERFORM app.ledger_lock('workspace-currency:' || NEW.workspace_id::text);
         SELECT w.base_currency INTO base FROM qrza.workspaces w WHERE w.id = NEW.workspace_id;
         IF NEW.currency IS DISTINCT FROM base THEN
-            RAISE EXCEPTION 'expense currency must be the workspace currency %', base
+            RAISE EXCEPTION 'expense currency must be the workspace currency'
                 USING ERRCODE = 'check_violation';
         END IF;
         IF NOT EXISTS (
@@ -338,7 +371,7 @@ BEGIN
         SELECT * INTO rev FROM qrza.expense_revisions r
         WHERE r.expense_id = OLD.id AND r.revision_no = NEW.current_revision_no;
         IF NOT FOUND THEN
-            RAISE EXCEPTION 'revision % does not exist', NEW.current_revision_no
+            RAISE EXCEPTION 'the new revision does not exist'
                 USING ERRCODE = 'foreign_key_violation';
         END IF;
         NEW.title := rev.title;
@@ -357,11 +390,12 @@ CREATE FUNCTION app.guard_revision_insert() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     exp qrza.expenses%ROWTYPE;
+    lock_id uuid;
 BEGIN
-    SELECT * INTO exp FROM qrza.expenses e
-    WHERE e.id = NEW.expense_id AND e.workspace_id = NEW.workspace_id;
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'unknown expense' USING ERRCODE = 'foreign_key_violation';
+    SELECT * INTO exp FROM qrza.expenses e WHERE e.id = NEW.expense_id;
+    IF exp.id IS NULL OR NEW.workspace_id IS DISTINCT FROM app.current_workspace()
+       OR exp.workspace_id <> NEW.workspace_id OR NOT app.can_access_group(exp.group_id) THEN
+        RAISE EXCEPTION 'not found' USING ERRCODE = 'no_data_found';
     END IF;
     IF NOT app.group_is_writable(exp.group_id) THEN
         RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
@@ -374,13 +408,24 @@ BEGIN
             RAISE EXCEPTION 'the expense already has revision 1' USING ERRCODE = 'unique_violation';
         END IF;
     ELSIF NEW.revision_no <> exp.current_revision_no + 1 THEN
-        RAISE EXCEPTION 'the next revision is %', exp.current_revision_no + 1
-            USING ERRCODE = 'check_violation';
-    ELSIF EXISTS (
-        SELECT 1 FROM qrza.settlements s JOIN qrza.debts d ON d.id = s.debt_id
-        WHERE d.expense_id = exp.id AND s.status = 'pending'
-    ) THEN
-        RAISE EXCEPTION 'pending_settlements_exist' USING ERRCODE = 'check_violation';
+        RAISE EXCEPTION 'revisions advance one at a time' USING ERRCODE = 'check_violation';
+    ELSE
+        -- A new revision supersedes every debt of the expense, so no money may
+        -- have moved against any of them (partly settled edits come later).
+        FOR lock_id IN
+            SELECT d.id FROM qrza.debts d WHERE d.expense_id = exp.id ORDER BY d.id
+        LOOP
+            PERFORM app.ledger_lock('qrza.debt:' || lock_id::text);
+        END LOOP;
+        IF EXISTS (
+            SELECT 1 FROM qrza.debts d
+            WHERE d.expense_id = exp.id AND (d.status = 'written_off' OR EXISTS (
+                SELECT 1 FROM qrza.settlements s
+                WHERE s.debt_id = d.id AND s.status IN ('completed', 'pending')
+            ))
+        ) THEN
+            RAISE EXCEPTION 'settlements_exist' USING ERRCODE = 'check_violation';
+        END IF;
     END IF;
     IF NEW.currency IS DISTINCT FROM exp.currency THEN
         RAISE EXCEPTION 'a revision keeps the expense currency' USING ERRCODE = 'check_violation';
@@ -396,18 +441,47 @@ BEGIN
     RETURN NEW;
 END $$;
 
+-- Payers and splits: written with their revision, for people in the group.
+CREATE FUNCTION app.guard_revision_part() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    rev qrza.expense_revisions%ROWTYPE;
+    exp qrza.expenses%ROWTYPE;
+BEGIN
+    SELECT * INTO rev FROM qrza.expense_revisions r WHERE r.id = NEW.revision_id;
+    SELECT * INTO exp FROM qrza.expenses e WHERE e.id = rev.expense_id;
+    IF exp.id IS NULL OR NEW.workspace_id IS DISTINCT FROM app.current_workspace()
+       OR rev.workspace_id <> NEW.workspace_id OR NOT app.can_access_group(exp.group_id) THEN
+        RAISE EXCEPTION 'not found' USING ERRCODE = 'no_data_found';
+    END IF;
+    IF rev.created_at <> now() THEN
+        RAISE EXCEPTION 'payers and splits are written with their revision'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF NOT app.is_active_participant(exp.group_id, NEW.user_id) THEN
+        RAISE EXCEPTION 'everyone on an expense must be in its group'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END $$;
+
 CREATE FUNCTION app.guard_adjustment_insert() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
+    exp qrza.expenses%ROWTYPE;
     from_rev qrza.expense_revisions%ROWTYPE;
     to_rev qrza.expense_revisions%ROWTYPE;
 BEGIN
+    SELECT * INTO exp FROM qrza.expenses e WHERE e.id = NEW.expense_id;
     SELECT * INTO from_rev FROM qrza.expense_revisions r WHERE r.id = NEW.from_revision_id;
     SELECT * INTO to_rev FROM qrza.expense_revisions r WHERE r.id = NEW.to_revision_id;
-    IF from_rev.expense_id IS DISTINCT FROM NEW.expense_id
-       OR to_rev.expense_id IS DISTINCT FROM NEW.expense_id
-       OR to_rev.revision_no <> from_rev.revision_no + 1
-       OR to_rev.kind IS DISTINCT FROM NEW.kind THEN
+    IF exp.id IS NULL OR NEW.workspace_id IS DISTINCT FROM app.current_workspace()
+       OR exp.workspace_id <> NEW.workspace_id OR NOT app.can_access_group(exp.group_id)
+       OR from_rev.expense_id IS DISTINCT FROM exp.id
+       OR to_rev.expense_id IS DISTINCT FROM exp.id THEN
+        RAISE EXCEPTION 'not found' USING ERRCODE = 'no_data_found';
+    END IF;
+    IF to_rev.revision_no <> from_rev.revision_no + 1 OR to_rev.kind <> NEW.kind THEN
         RAISE EXCEPTION 'the adjustment does not match its revisions'
             USING ERRCODE = 'check_violation';
     END IF;
@@ -422,27 +496,33 @@ DECLARE
     rev qrza.expense_revisions%ROWTYPE;
     exp qrza.expenses%ROWTYPE;
     total numeric(18, 2);
-    adjustments numeric(18, 2);
     originated boolean;
     superseded boolean;
     written_off boolean;
 BEGIN
     IF TG_OP = 'INSERT' THEN
-        SELECT * INTO rev FROM qrza.expense_revisions r WHERE r.id = NEW.origin_revision_id;
         SELECT * INTO exp FROM qrza.expenses e WHERE e.id = NEW.expense_id;
-        IF rev.expense_id IS DISTINCT FROM NEW.expense_id THEN
-            RAISE EXCEPTION 'the debt does not belong to this revision'
-                USING ERRCODE = 'check_violation';
+        SELECT * INTO rev FROM qrza.expense_revisions r WHERE r.id = NEW.origin_revision_id;
+        IF exp.id IS NULL OR NEW.workspace_id IS DISTINCT FROM app.current_workspace()
+           OR exp.workspace_id <> NEW.workspace_id OR exp.group_id <> NEW.group_id
+           OR NOT app.can_access_group(exp.group_id)
+           OR rev.expense_id IS DISTINCT FROM exp.id THEN
+            RAISE EXCEPTION 'not found' USING ERRCODE = 'no_data_found';
         END IF;
-        IF (NEW.origin = 'expense') <> (rev.kind IN ('original', 'edit')) THEN
-            RAISE EXCEPTION 'debt origin does not match the revision kind'
+        IF NOT app.group_is_writable(NEW.group_id) THEN
+            RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
+        END IF;
+        IF rev.created_at <> now() THEN
+            RAISE EXCEPTION 'debts are written with their revision'
                 USING ERRCODE = 'check_violation';
         END IF;
         IF NEW.currency IS DISTINCT FROM exp.currency THEN
             RAISE EXCEPTION 'a debt keeps the expense currency' USING ERRCODE = 'check_violation';
         END IF;
-        IF NOT app.group_is_writable(NEW.group_id) THEN
-            RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
+        IF NOT app.is_active_participant(exp.group_id, NEW.debtor_user_id)
+           OR NOT app.is_active_participant(exp.group_id, NEW.creditor_user_id) THEN
+            RAISE EXCEPTION 'everyone on an expense must be in its group'
+                USING ERRCODE = 'check_violation';
         END IF;
         NEW.current_amount := NEW.original_amount;
         NEW.outstanding_amount := 0;
@@ -453,25 +533,27 @@ BEGIN
         RETURN NEW;
     END IF;
 
+    -- Only the ledger recompute below reaches here (see the debts_update policy).
+    IF NEW.workspace_id IS DISTINCT FROM app.current_workspace() THEN
+        RAISE EXCEPTION 'not found' USING ERRCODE = 'no_data_found';
+    END IF;
     IF (NEW.id, NEW.workspace_id, NEW.group_id, NEW.expense_id, NEW.origin_revision_id,
-        NEW.origin, NEW.debtor_user_id, NEW.creditor_user_id, NEW.currency,
-        NEW.original_amount, NEW.created_at)
+        NEW.debtor_user_id, NEW.creditor_user_id, NEW.currency, NEW.original_amount,
+        NEW.created_at)
        IS DISTINCT FROM
        (OLD.id, OLD.workspace_id, OLD.group_id, OLD.expense_id, OLD.origin_revision_id,
-        OLD.origin, OLD.debtor_user_id, OLD.creditor_user_id, OLD.currency,
-        OLD.original_amount, OLD.created_at) THEN
+        OLD.debtor_user_id, OLD.creditor_user_id, OLD.currency, OLD.original_amount,
+        OLD.created_at) THEN
         RAISE EXCEPTION 'debt identity cannot be changed' USING ERRCODE = 'insufficient_privilege';
     END IF;
     SELECT coalesce(sum(l.amount), 0),
-           coalesce(sum(l.amount) FILTER (
-               WHERE l.entry_type IN ('adjustment_increase', 'adjustment_decrease')), 0),
            bool_or(l.entry_type = 'origination'),
            bool_or(l.entry_type = 'supersede'),
            bool_or(l.entry_type = 'write_off')
-      INTO total, adjustments, originated, superseded, written_off
+      INTO total, originated, superseded, written_off
       FROM qrza.debt_ledger_entries l WHERE l.debt_id = OLD.id;
     NEW.outstanding_amount := total;
-    NEW.current_amount := OLD.original_amount + adjustments;
+    NEW.current_amount := OLD.original_amount;
     NEW.status := CASE
         WHEN superseded THEN 'superseded'
         WHEN written_off THEN 'written_off'
@@ -492,65 +574,72 @@ DECLARE
     settlement qrza.settlements%ROWTYPE;
     adjustment qrza.expense_adjustments%ROWTYPE;
     outstanding numeric(18, 2);
+    me uuid := app.current_user_id();
 BEGIN
-    PERFORM pg_advisory_xact_lock(hashtextextended('qrza.debt:' || NEW.debt_id::text, 0));
+    PERFORM app.ledger_lock('qrza.debt:' || NEW.debt_id::text);
     SELECT * INTO debt FROM qrza.debts d WHERE d.id = NEW.debt_id;
+    SELECT * INTO settlement FROM qrza.settlements s WHERE s.id = NEW.settlement_id;
+    SELECT * INTO adjustment FROM qrza.expense_adjustments a
+    WHERE a.id = NEW.expense_adjustment_id;
+    IF debt.id IS NULL OR NEW.workspace_id IS DISTINCT FROM app.current_workspace()
+       OR debt.workspace_id <> NEW.workspace_id
+       OR NOT (app.can_access_group(debt.group_id)
+               OR me IN (debt.debtor_user_id, debt.creditor_user_id))
+       OR (NEW.settlement_id IS NOT NULL AND settlement.debt_id IS DISTINCT FROM debt.id)
+       OR (NEW.expense_adjustment_id IS NOT NULL
+           AND adjustment.expense_id IS DISTINCT FROM debt.expense_id) THEN
+        RAISE EXCEPTION 'not found' USING ERRCODE = 'no_data_found';
+    END IF;
     IF debt.status IN ('superseded', 'written_off') THEN
         RAISE EXCEPTION 'the debt is closed' USING ERRCODE = 'check_violation';
     END IF;
     SELECT coalesce(sum(l.amount), 0) INTO outstanding
       FROM qrza.debt_ledger_entries l WHERE l.debt_id = NEW.debt_id;
 
-    CASE NEW.entry_type
-    WHEN 'origination' THEN
+    IF NEW.entry_type = 'origination' THEN
         IF pg_trigger_depth() < 2 OR NEW.amount <> debt.original_amount THEN
             RAISE EXCEPTION 'origination entries are written with the debt'
                 USING ERRCODE = 'insufficient_privilege';
         END IF;
-    WHEN 'settlement' THEN
-        SELECT * INTO settlement FROM qrza.settlements s WHERE s.id = NEW.settlement_id;
-        IF pg_trigger_depth() < 2 OR settlement.status <> 'completed'
-           OR settlement.debt_id <> NEW.debt_id OR NEW.amount <> -settlement.amount THEN
+    ELSIF NEW.entry_type = 'settlement' THEN
+        IF pg_trigger_depth() < 2 OR settlement.status IS DISTINCT FROM 'completed'
+           OR NEW.amount <> -settlement.amount THEN
             RAISE EXCEPTION 'settlement entries are written by the settlement'
                 USING ERRCODE = 'insufficient_privilege';
         END IF;
-    WHEN 'write_off' THEN
+    ELSIF NEW.entry_type = 'write_off' THEN
         IF app.member_role(debt.workspace_id) IS DISTINCT FROM 'owner'
            OR NEW.amount <> -outstanding THEN
             RAISE EXCEPTION 'only the owner writes off, and only the whole balance'
                 USING ERRCODE = 'insufficient_privilege';
         END IF;
+        IF EXISTS (
+            SELECT 1 FROM qrza.settlements s WHERE s.debt_id = debt.id AND s.status = 'pending'
+        ) THEN
+            RAISE EXCEPTION 'pending_settlements_exist' USING ERRCODE = 'check_violation';
+        END IF;
     ELSE
-        SELECT * INTO adjustment FROM qrza.expense_adjustments a
-        WHERE a.id = NEW.expense_adjustment_id;
-        IF adjustment.expense_id IS DISTINCT FROM debt.expense_id THEN
-            RAISE EXCEPTION 'the adjustment belongs to another expense'
+        IF debt.origin_revision_id IS DISTINCT FROM adjustment.from_revision_id THEN
+            RAISE EXCEPTION 'only debts of the replaced revision are superseded'
                 USING ERRCODE = 'check_violation';
         END IF;
-        IF NEW.entry_type = 'supersede' AND (
-            adjustment.kind <> 'edit' OR NEW.amount <> -outstanding OR EXISTS (
-                SELECT 1 FROM qrza.settlements s
-                WHERE s.debt_id = NEW.debt_id AND s.status IN ('completed', 'pending')
-            )
+        IF NEW.amount <> -outstanding OR EXISTS (
+            SELECT 1 FROM qrza.settlements s
+            WHERE s.debt_id = debt.id AND s.status IN ('completed', 'pending')
         ) THEN
             RAISE EXCEPTION 'only an unsettled debt is superseded, in full'
                 USING ERRCODE = 'check_violation';
         END IF;
-        IF NEW.entry_type <> 'supersede' AND adjustment.kind = 'edit' THEN
-            RAISE EXCEPTION 'an edit supersedes debts; corrections adjust them'
-                USING ERRCODE = 'check_violation';
-        END IF;
-    END CASE;
+    END IF;
 
     IF NEW.entry_type <> 'origination' AND NOT app.group_is_writable(debt.group_id) THEN
         RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
     END IF;
     IF outstanding + NEW.amount < 0 THEN
-        RAISE EXCEPTION 'that is more than the % still owed', outstanding
-            USING ERRCODE = 'check_violation';
+        RAISE EXCEPTION 'that is more than is still owed' USING ERRCODE = 'check_violation';
     END IF;
     NEW.outstanding_after := outstanding + NEW.amount;
-    NEW.actor_user_id := app.current_user_id();
+    NEW.actor_user_id := me;
     NEW.created_at := now();
     RETURN NEW;
 END $$;
@@ -559,14 +648,22 @@ CREATE FUNCTION app.guard_settlement_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     debt qrza.debts%ROWTYPE;
+    pending numeric(18, 2);
     policy text;
     me uuid := app.current_user_id();
 BEGIN
+    PERFORM app.ledger_lock('qrza.debt:' || NEW.debt_id::text);
+    SELECT * INTO debt FROM qrza.debts d WHERE d.id = NEW.debt_id;
+    IF debt.id IS NULL OR NEW.workspace_id IS DISTINCT FROM app.current_workspace()
+       OR debt.workspace_id <> NEW.workspace_id OR debt.group_id <> NEW.group_id
+       OR NOT (app.can_access_group(debt.group_id)
+               OR me IN (debt.debtor_user_id, debt.creditor_user_id)) THEN
+        RAISE EXCEPTION 'not found' USING ERRCODE = 'no_data_found';
+    END IF;
     IF NOT app.group_is_writable(NEW.group_id) THEN
         RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
     END IF;
     IF TG_OP = 'INSERT' THEN
-        SELECT * INTO debt FROM qrza.debts d WHERE d.id = NEW.debt_id;
         IF NEW.payer_user_id <> debt.debtor_user_id
            OR NEW.recipient_user_id <> debt.creditor_user_id
            OR NEW.currency IS DISTINCT FROM debt.currency THEN
@@ -576,9 +673,11 @@ BEGIN
         IF debt.status NOT IN ('open', 'partially_settled') THEN
             RAISE EXCEPTION 'the debt is not open' USING ERRCODE = 'check_violation';
         END IF;
-        IF NEW.amount > debt.outstanding_amount THEN
-            RAISE EXCEPTION 'that is more than the % still owed', debt.outstanding_amount
-                USING ERRCODE = 'check_violation';
+        -- Pending settlements hold their amount until they are answered.
+        SELECT coalesce(sum(s.amount), 0) INTO pending
+          FROM qrza.settlements s WHERE s.debt_id = debt.id AND s.status = 'pending';
+        IF NEW.amount > debt.outstanding_amount - pending THEN
+            RAISE EXCEPTION 'that is more than is still owed' USING ERRCODE = 'check_violation';
         END IF;
         SELECT w.settlement_policy INTO policy FROM qrza.workspaces w WHERE w.id = NEW.workspace_id;
         NEW.recorded_by := me;
@@ -607,7 +706,7 @@ BEGIN
         (NEW.status IN ('completed', 'rejected') AND me = OLD.recipient_user_id)
         OR (NEW.status = 'cancelled' AND me = OLD.recorded_by)
     ) THEN
-        RAISE EXCEPTION 'not allowed to move this settlement from % to %', OLD.status, NEW.status
+        RAISE EXCEPTION 'not allowed to move this settlement'
             USING ERRCODE = 'insufficient_privilege';
     END IF;
     NEW.responded_by := me;
@@ -636,40 +735,70 @@ END $$;
 CREATE FUNCTION app.guard_workspace_currency() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    IF NEW.base_currency IS DISTINCT FROM OLD.base_currency
-       AND EXISTS (SELECT 1 FROM qrza.expenses e WHERE e.workspace_id = OLD.id) THEN
-        RAISE EXCEPTION 'the currency is fixed once the workspace has an expense'
-            USING ERRCODE = 'check_violation';
+    IF NEW.base_currency IS DISTINCT FROM OLD.base_currency THEN
+        PERFORM app.ledger_lock('workspace-currency:' || OLD.id::text);
+        IF EXISTS (SELECT 1 FROM qrza.expenses e WHERE e.workspace_id = OLD.id) THEN
+            RAISE EXCEPTION 'the currency is fixed once the workspace has an expense'
+                USING ERRCODE = 'check_violation';
+        END IF;
     END IF;
     RETURN NEW;
 END $$;
 
--- L1, L2, L3 and the expense mirror, checked at commit for each touched revision.
-CREATE FUNCTION app.check_revision() RETURNS trigger
+-- Checked at commit for every expense a transaction touched, against its
+-- current revision: the revision exists and is mirrored, L1, L2, and L3 (the
+-- live debts are the current revision's and match each person's paid minus
+-- share, from those who owe to those who are owed).
+CREATE FUNCTION app.check_expense() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    rev_id uuid;
-    rev qrza.expense_revisions%ROWTYPE;
+    eid uuid;
     exp qrza.expenses%ROWTYPE;
+    rev qrza.expense_revisions%ROWTYPE;
     paid numeric(18, 2);
     shared numeric(18, 2);
     percent numeric;
     bad_inputs integer;
 BEGIN
-    -- Each table names the revision differently; plpgsql resolves a field only
+    -- Each table names the expense differently; plpgsql resolves a field only
     -- on the branch that runs.
-    IF TG_TABLE_NAME = 'expense_revisions' THEN
-        rev_id := NEW.id;
-    ELSIF TG_TABLE_NAME = 'debts' THEN
-        rev_id := NEW.origin_revision_id;
+    IF TG_TABLE_NAME = 'expenses' THEN
+        eid := NEW.id;
+    ELSIF TG_TABLE_NAME IN ('expense_revisions', 'debts') THEN
+        eid := NEW.expense_id;
+    ELSIF TG_TABLE_NAME = 'debt_ledger_entries' THEN
+        SELECT d.expense_id INTO eid FROM qrza.debts d WHERE d.id = NEW.debt_id;
     ELSE
-        rev_id := NEW.revision_id;
+        SELECT r.expense_id INTO eid FROM qrza.expense_revisions r WHERE r.id = NEW.revision_id;
     END IF;
-    SELECT * INTO rev FROM qrza.expense_revisions r WHERE r.id = rev_id;
-    SELECT * INTO exp FROM qrza.expenses e WHERE e.id = rev.expense_id;
+    SELECT * INTO exp FROM qrza.expenses e WHERE e.id = eid;
+    SELECT * INTO rev FROM qrza.expense_revisions r
+    WHERE r.expense_id = eid AND r.revision_no = exp.current_revision_no;
+    IF rev.id IS NULL THEN
+        RAISE EXCEPTION 'the expense has no current revision' USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM qrza.expense_revisions r
+        WHERE r.expense_id = eid AND r.revision_no > exp.current_revision_no
+    ) THEN
+        RAISE EXCEPTION 'a new revision was not made current' USING ERRCODE = 'check_violation';
+    END IF;
+    IF rev.revision_no > 1 AND NOT EXISTS (
+        SELECT 1 FROM qrza.expense_adjustments a WHERE a.to_revision_id = rev.id
+    ) THEN
+        RAISE EXCEPTION 'a new revision needs its adjustment' USING ERRCODE = 'check_violation';
+    END IF;
+    IF (rev.title, rev.amount, rev.category_id, rev.expense_date, rev.split_method,
+        CASE WHEN rev.kind = 'reversal' THEN 'reversed' ELSE 'active' END)
+       IS DISTINCT FROM
+       (exp.title, exp.amount, exp.category_id, exp.expense_date, exp.split_method, exp.status)
+    THEN
+        RAISE EXCEPTION 'the expense does not match its current revision'
+            USING ERRCODE = 'check_violation';
+    END IF;
 
     SELECT coalesce(sum(p.amount), 0) INTO paid
-      FROM qrza.expense_payers p WHERE p.revision_id = rev_id;
+      FROM qrza.expense_payers p WHERE p.revision_id = rev.id;
     SELECT coalesce(sum(s.share_amount), 0), sum(s.input_percent),
            count(*) FILTER (WHERE
                (s.input_exact IS NOT NULL) <> (rev.split_method = 'exact')
@@ -677,18 +806,17 @@ BEGIN
             OR (s.input_shares IS NOT NULL) <> (rev.split_method = 'shares')
             OR (rev.split_method = 'exact' AND s.input_exact <> s.share_amount))
       INTO shared, percent, bad_inputs
-      FROM qrza.expense_splits s WHERE s.revision_id = rev_id;
-
+      FROM qrza.expense_splits s WHERE s.revision_id = rev.id;
     IF paid <> rev.amount THEN
-        RAISE EXCEPTION 'L1: payers add up to %, the expense is %', paid, rev.amount
+        RAISE EXCEPTION 'L1: the payers do not add up to the expense'
             USING ERRCODE = 'check_violation';
     END IF;
     IF shared <> rev.amount THEN
-        RAISE EXCEPTION 'L2: shares add up to %, the expense is %', shared, rev.amount
+        RAISE EXCEPTION 'L2: the shares do not add up to the expense'
             USING ERRCODE = 'check_violation';
     END IF;
     IF rev.kind <> 'reversal' AND NOT EXISTS (
-        SELECT 1 FROM qrza.expense_splits s WHERE s.revision_id = rev_id
+        SELECT 1 FROM qrza.expense_splits s WHERE s.revision_id = rev.id
     ) THEN
         RAISE EXCEPTION 'L2: an expense needs at least one split' USING ERRCODE = 'check_violation';
     END IF;
@@ -697,36 +825,39 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
-    IF rev.revision_no = exp.current_revision_no AND (
-        (rev.title, rev.amount, rev.category_id, rev.expense_date, rev.split_method)
-        IS DISTINCT FROM
-        (exp.title, exp.amount, exp.category_id, exp.expense_date, exp.split_method)
+    IF EXISTS (
+        SELECT 1 FROM qrza.debts d
+        WHERE d.expense_id = eid AND d.status <> 'superseded' AND d.origin_revision_id <> rev.id
     ) THEN
-        RAISE EXCEPTION 'the expense does not match its current revision'
+        RAISE EXCEPTION 'L3: debts of an earlier revision are still live'
             USING ERRCODE = 'check_violation';
     END IF;
-    IF rev.revision_no > exp.current_revision_no THEN
-        RAISE EXCEPTION 'revision % was not made current', rev.revision_no
-            USING ERRCODE = 'check_violation';
-    END IF;
-
-    -- L3: each person's net (paid minus share) equals what the revision's
-    -- debts say they are owed minus what they owe.
-    IF rev.kind IN ('original', 'edit') AND EXISTS (
+    IF EXISTS (
         WITH net AS (
-            SELECT p.user_id, p.amount AS delta FROM qrza.expense_payers p
-             WHERE p.revision_id = rev_id
-            UNION ALL
-            SELECT s.user_id, -s.share_amount FROM qrza.expense_splits s
-             WHERE s.revision_id = rev_id
-            UNION ALL
-            SELECT d.creditor_user_id, -d.original_amount FROM qrza.debts d
-             WHERE d.origin_revision_id = rev_id AND d.origin = 'expense'
-            UNION ALL
-            SELECT d.debtor_user_id, d.original_amount FROM qrza.debts d
-             WHERE d.origin_revision_id = rev_id AND d.origin = 'expense'
+            SELECT x.user_id, sum(x.delta) AS amount FROM (
+                SELECT p.user_id, p.amount AS delta FROM qrza.expense_payers p
+                 WHERE p.revision_id = rev.id
+                UNION ALL
+                SELECT s.user_id, -s.share_amount FROM qrza.expense_splits s
+                 WHERE s.revision_id = rev.id
+            ) x GROUP BY x.user_id
+        ), live AS (
+            SELECT d.debtor_user_id, d.creditor_user_id, d.current_amount FROM qrza.debts d
+             WHERE d.expense_id = eid AND d.status <> 'superseded'
+        ), owed AS (
+            SELECT y.user_id, sum(y.delta) AS amount FROM (
+                SELECT l.creditor_user_id AS user_id, l.current_amount AS delta FROM live l
+                UNION ALL
+                SELECT l.debtor_user_id, -l.current_amount FROM live l
+            ) y GROUP BY y.user_id
         )
-        SELECT 1 FROM net GROUP BY user_id HAVING sum(delta) <> 0
+        SELECT 1 FROM net FULL JOIN owed ON owed.user_id = net.user_id
+         WHERE coalesce(net.amount, 0) <> coalesce(owed.amount, 0)
+        UNION ALL
+        SELECT 1 FROM live l
+          LEFT JOIN net debtor ON debtor.user_id = l.debtor_user_id
+          LEFT JOIN net creditor ON creditor.user_id = l.creditor_user_id
+         WHERE coalesce(debtor.amount, 0) >= 0 OR coalesce(creditor.amount, 0) <= 0
     ) THEN
         RAISE EXCEPTION 'L3: the debts do not match what each person paid and owes'
             USING ERRCODE = 'check_violation';
@@ -736,15 +867,18 @@ END $$;
 """
 
 DEFINER_FUNCTIONS = (
+    "app.ledger_lock(text)",
+    "app.is_active_participant(uuid, uuid)",
     "app.guard_expense_write()",
     "app.guard_revision_insert()",
+    "app.guard_revision_part()",
     "app.guard_adjustment_insert()",
     "app.guard_debt_write()",
     "app.guard_ledger_entry()",
     "app.guard_settlement_write()",
     "app.guard_participant_balance()",
     "app.guard_workspace_currency()",
-    "app.check_revision()",
+    "app.check_expense()",
 )
 
 # Writes made for the caller, as the caller, so RLS still applies.
@@ -821,6 +955,10 @@ CREATE TRIGGER guard_expense_write BEFORE INSERT OR UPDATE ON qrza.expenses
     FOR EACH ROW EXECUTE FUNCTION app.guard_expense_write();
 CREATE TRIGGER guard_revision_insert BEFORE INSERT ON qrza.expense_revisions
     FOR EACH ROW EXECUTE FUNCTION app.guard_revision_insert();
+CREATE TRIGGER guard_revision_part BEFORE INSERT ON qrza.expense_payers
+    FOR EACH ROW EXECUTE FUNCTION app.guard_revision_part();
+CREATE TRIGGER guard_revision_part BEFORE INSERT ON qrza.expense_splits
+    FOR EACH ROW EXECUTE FUNCTION app.guard_revision_part();
 CREATE TRIGGER guard_adjustment_insert BEFORE INSERT ON qrza.expense_adjustments
     FOR EACH ROW EXECUTE FUNCTION app.guard_adjustment_insert();
 CREATE TRIGGER guard_debt_write BEFORE INSERT OR UPDATE ON qrza.debts
@@ -840,14 +978,18 @@ CREATE TRIGGER guard_participant_balance BEFORE UPDATE ON qrza.group_participant
 CREATE TRIGGER guard_workspace_currency BEFORE UPDATE ON qrza.workspaces
     FOR EACH ROW EXECUTE FUNCTION app.guard_workspace_currency();
 
-CREATE CONSTRAINT TRIGGER check_revision AFTER INSERT ON qrza.expense_revisions
-    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_revision();
-CREATE CONSTRAINT TRIGGER check_revision AFTER INSERT ON qrza.expense_payers
-    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_revision();
-CREATE CONSTRAINT TRIGGER check_revision AFTER INSERT ON qrza.expense_splits
-    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_revision();
-CREATE CONSTRAINT TRIGGER check_revision AFTER INSERT ON qrza.debts
-    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_revision();
+CREATE CONSTRAINT TRIGGER check_expense AFTER INSERT OR UPDATE ON qrza.expenses
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_expense();
+CREATE CONSTRAINT TRIGGER check_expense AFTER INSERT ON qrza.expense_revisions
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_expense();
+CREATE CONSTRAINT TRIGGER check_expense AFTER INSERT ON qrza.expense_payers
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_expense();
+CREATE CONSTRAINT TRIGGER check_expense AFTER INSERT ON qrza.expense_splits
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_expense();
+CREATE CONSTRAINT TRIGGER check_expense AFTER INSERT ON qrza.debts
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_expense();
+CREATE CONSTRAINT TRIGGER check_expense AFTER INSERT ON qrza.debt_ledger_entries
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_expense();
 """
 
 POLICIES_SQL = """
@@ -949,11 +1091,12 @@ CREATE POLICY debts_insert ON qrza.debts FOR INSERT
             WHERE r.id = origin_revision_id AND r.created_by = app.current_user_id()
         )
     );
--- Only the ledger recompute updates a debt; guard_debt_write derives every
--- changeable column from the ledger, so a direct update changes nothing.
+-- Only the ledger recompute (a trigger) updates a debt, and guard_debt_write
+-- derives every changeable column from the ledger.
 CREATE POLICY debts_update ON qrza.debts FOR UPDATE
     USING (
         workspace_id = app.current_workspace()
+        AND pg_trigger_depth() > 0
         AND (app.can_access_group(group_id)
              OR app.current_user_id() IN (debtor_user_id, creditor_user_id))
     );
@@ -971,7 +1114,7 @@ CREATE POLICY debt_ledger_entries_insert ON qrza.debt_ledger_entries FOR INSERT
         AND (
             (entry_type IN ('origination', 'settlement') AND pg_trigger_depth() > 0)
             OR (entry_type = 'write_off' AND app.has_role(ARRAY['owner']))
-            OR (entry_type IN ('adjustment_increase', 'adjustment_decrease', 'supersede')
+            OR (entry_type = 'supersede'
                 AND EXISTS (
                     SELECT 1 FROM qrza.expense_adjustments a
                     WHERE a.id = expense_adjustment_id
