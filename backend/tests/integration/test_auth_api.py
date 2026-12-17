@@ -1,0 +1,464 @@
+"""Sign-up, sign-in, refresh, sign-out and /me against the real database and Redis."""
+
+import asyncio
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from secrets import randbelow, token_bytes
+from typing import Any
+
+import httpx2
+import jwt
+import pytest
+from argon2 import PasswordHasher, Type
+from fastapi import FastAPI
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from qrza.core.config import Settings
+from qrza.core.db import TenantContext, tenant_session
+from qrza.core.signing_keys import SigningKeys, generate_signing_keys
+from qrza.main import create_app
+from qrza.modules.auth.repo import sessions as sessions_repo
+from qrza.modules.auth.service import tokens
+
+pytestmark = pytest.mark.integration
+
+PASSWORD = "correct horse battery"  # noqa: S105 - a test password
+
+
+@dataclass
+class Api:
+    app: FastAPI
+    http: httpx2.AsyncClient
+
+    @property
+    def keys(self) -> SigningKeys:
+        keys: SigningKeys = self.app.state.signing_keys
+        return keys
+
+    async def register(self, email: str | None = None, password: str = PASSWORD) -> Any:
+        response = await self.http.post(
+            "/api/v1/auth/register",
+            json={
+                "email": email or new_email(),
+                "password": password,
+                "display_name": "Ayesha",
+            },
+        )
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    async def login(self, email: str, password: str = PASSWORD) -> httpx2.Response:
+        return await self.http.post(
+            "/api/v1/auth/login", json={"email": email, "password": password}
+        )
+
+    async def refresh(self, token: str) -> httpx2.Response:
+        return await self.http.post("/api/v1/auth/refresh", json={"refresh_token": token})
+
+    async def me(self, access_token: str) -> httpx2.Response:
+        return await self.http.get(
+            "/api/v1/me", headers={"Authorization": f"Bearer {access_token}"}
+        )
+
+    async def post_authed(self, path: str, access_token: str) -> httpx2.Response:
+        return await self.http.post(path, headers={"Authorization": f"Bearer {access_token}"})
+
+
+def new_email() -> str:
+    return f"user-{uuid.uuid4().hex[:12]}@example.test"
+
+
+def random_ip() -> str:
+    # A client address of its own per test, so rate-limit windows never overlap.
+    return f"10.{randbelow(256)}.{randbelow(256)}.{randbelow(254) + 1}"
+
+
+@pytest.fixture
+async def api(db_settings: Settings) -> AsyncIterator[Api]:
+    app = create_app(db_settings)
+    async with app.router.lifespan_context(app):
+        transport = httpx2.ASGITransport(app=app, client=(random_ip(), 40000))
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as http:
+            yield Api(app=app, http=http)
+
+
+async def scalar(seed: AsyncEngine, sql: str, **params: Any) -> Any:
+    async with seed.begin() as conn:
+        return (await conn.execute(text(sql), params)).scalar_one()
+
+
+async def execute(seed: AsyncEngine, sql: str, **params: Any) -> None:
+    async with seed.begin() as conn:
+        await conn.execute(text(sql), params)
+
+
+def comparable(response: httpx2.Response) -> dict[str, Any]:
+    body = dict(response.json())
+    body.pop("request_id")
+    return body
+
+
+# ---------------------------------------------------------------- register
+
+
+async def test_register_creates_user_personal_workspace_and_session(
+    api: Api, seed: AsyncEngine
+) -> None:
+    email = new_email()
+    response = await api.http.post(
+        "/api/v1/auth/register",
+        json={"email": f"  {email.upper()} ", "password": PASSWORD, "display_name": " Ayesha "},
+    )
+    assert response.status_code == 201
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert body["token_type"] == "Bearer"  # noqa: S105
+    assert body["expires_in"] == 900
+    user = body["user"]
+    assert user["email"] == email
+    assert user["display_name"] == "Ayesha"
+    user_id = uuid.UUID(user["id"])
+    workspace = uuid.UUID(user["last_active_workspace_id"])
+
+    async with seed.begin() as conn:
+        ws = (
+            await conn.execute(
+                text(
+                    "SELECT type, base_currency, owner_user_id, personal_owner_id"
+                    " FROM qrza.workspaces WHERE id = :id"
+                ),
+                {"id": workspace},
+            )
+        ).one()
+        member = (
+            await conn.execute(
+                text(
+                    "SELECT role, status, joined_via FROM qrza.workspace_members"
+                    " WHERE workspace_id = :ws AND user_id = :u"
+                ),
+                {"ws": workspace, "u": user_id},
+            )
+        ).one()
+        stored = (
+            await conn.execute(
+                text("SELECT password_hash FROM qrza.users WHERE id = :id"), {"id": user_id}
+            )
+        ).scalar_one()
+        session = (
+            await conn.execute(
+                text(
+                    "SELECT refresh_token_hash, family_id = id AS own_family,"
+                    " expires_at - created_at AS lifetime"
+                    " FROM qrza.auth_sessions WHERE user_id = :u"
+                ),
+                {"u": user_id},
+            )
+        ).one()
+    assert tuple(ws) == ("personal", "PKR", user_id, user_id)
+    assert tuple(member) == ("owner", "active", "created")
+    assert stored.startswith("$argon2id$v=19$m=65536,t=3,p=2$")
+    assert session.refresh_token_hash == tokens.refresh_token_hash(body["refresh_token"])
+    assert session.own_family
+    assert abs(session.lifetime - timedelta(days=30)) < timedelta(minutes=1)
+
+    me = await api.me(body["access_token"])
+    assert me.status_code == 200
+    assert me.json()["id"] == str(user_id)
+
+
+@pytest.mark.parametrize("length", [10, 128])
+async def test_password_length_bounds_are_inclusive(api: Api, length: int) -> None:
+    email = new_email()
+    await api.register(email, password="p" * length)
+    assert (await api.login(email, "p" * length)).status_code == 200
+
+
+async def test_duplicate_email_is_a_generic_conflict(api: Api, seed: AsyncEngine) -> None:
+    email = new_email()
+    await api.register(email)
+    response = await api.http.post(
+        "/api/v1/auth/register",
+        json={"email": email.upper(), "password": "another password", "display_name": "Other"},
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "email_unavailable"
+    assert email not in response.text
+    assert await scalar(seed, "SELECT count(*) FROM qrza.users WHERE email = :e", e=email) == 1
+
+
+# ---------------------------------------------------------------- login
+
+
+async def test_login_returns_tokens_for_the_right_password(api: Api) -> None:
+    email = new_email()
+    registered = await api.register(email)
+    response = await api.login(f" {email.upper()}")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["user"]["id"] == registered["user"]["id"]
+    assert body["refresh_token"] != registered["refresh_token"]
+    assert (await api.me(body["access_token"])).status_code == 200
+
+
+async def test_wrong_password_and_unknown_email_look_the_same(api: Api) -> None:
+    email = new_email()
+    await api.register(email)
+    wrong = await api.login(email, "not the password")
+    unknown = await api.login(new_email(), "not the password")
+    assert wrong.status_code == unknown.status_code == 401
+    assert comparable(wrong) == comparable(unknown)
+    assert comparable(wrong)["code"] == "invalid_credentials"
+
+
+@pytest.mark.parametrize("status", ["deactivated", "deletion_requested", "anonymized"])
+async def test_inactive_users_cannot_log_in_or_use_tokens(
+    api: Api, seed: AsyncEngine, status: str
+) -> None:
+    email = new_email()
+    registered = await api.register(email)
+    await execute(
+        seed,
+        "UPDATE qrza.users SET status = :s WHERE id = :id",
+        s=status,
+        id=registered["user"]["id"],
+    )
+    refused = await api.login(email)
+    assert refused.status_code == 401
+    assert comparable(refused) == comparable(await api.login(new_email()))
+    assert (await api.me(registered["access_token"])).status_code == 401
+    assert (await api.refresh(registered["refresh_token"])).status_code == 401
+
+
+async def test_login_rehashes_a_password_hashed_with_old_parameters(
+    api: Api, seed: AsyncEngine
+) -> None:
+    email = new_email()
+    registered = await api.register(email)
+    weak = PasswordHasher(time_cost=1, memory_cost=8192, parallelism=1, type=Type.ID)
+    await execute(
+        seed,
+        "UPDATE qrza.users SET password_hash = :h WHERE id = :id",
+        h=weak.hash(PASSWORD),
+        id=registered["user"]["id"],
+    )
+    assert (await api.login(email)).status_code == 200
+    stored = await scalar(
+        seed, "SELECT password_hash FROM qrza.users WHERE id = :id", id=registered["user"]["id"]
+    )
+    assert stored.startswith("$argon2id$v=19$m=65536,t=3,p=2$")
+    assert (await api.login(email)).status_code == 200
+
+
+# ---------------------------------------------------------------- access tokens
+
+
+def _forged(api: Api, registered: Any, keys: SigningKeys | None = None, **changes: Any) -> str:
+    now = datetime.now(UTC)
+    claims: dict[str, Any] = {
+        "sub": registered["user"]["id"],
+        "sid": jwt.decode(registered["access_token"], options={"verify_signature": False})["sid"],
+        "tv": 1,
+        "jti": str(uuid.uuid4()),
+        "iat": now,
+        "nbf": now,
+        "exp": now + timedelta(minutes=15),
+        "iss": "qrza",
+        "aud": "qrza-api",
+    }
+    claims.update(changes)
+    return jwt.encode(claims, (keys or api.keys).private_key, algorithm="ES256")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"exp": datetime.now(UTC) - timedelta(minutes=2)},
+        {"aud": "qrza-admin"},
+        {"iss": "evil"},
+        {"tv": 2},
+        {"sid": str(uuid.uuid4())},
+    ],
+)
+async def test_bad_access_tokens_are_refused(api: Api, changes: dict[str, Any]) -> None:
+    registered = await api.register()
+    assert (await api.me(_forged(api, registered))).status_code == 200  # control
+    response = await api.me(_forged(api, registered, **changes))
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == 'Bearer error="invalid_token"'
+    assert response.json()["code"] == "unauthenticated"
+
+
+async def test_tampered_and_foreign_tokens_are_refused(api: Api) -> None:
+    registered = await api.register()
+    header, payload, signature = registered["access_token"].split(".")
+    tampered = f"{header}.{payload[:-2]}{'AA' if payload[-2:] != 'AA' else 'BB'}.{signature}"
+    foreign = _forged(api, registered, keys=generate_signing_keys())
+    for token in (tampered, foreign, f"{header}.{payload}."):
+        assert (await api.me(token)).status_code == 401
+
+
+async def test_me_returns_only_the_callers_own_profile(api: Api) -> None:
+    alice = await api.register()
+    bob = await api.register()
+    response = await api.me(alice["access_token"])
+    profile = response.json()
+    assert profile["id"] == alice["user"]["id"]
+    assert profile["email"] == alice["user"]["email"]
+    assert bob["user"]["id"] not in response.text
+    assert bob["user"]["email"] not in response.text
+    for hidden in ("password_hash", "token_version", "status"):
+        assert hidden not in profile
+    assert "argon2" not in response.text
+
+
+# ---------------------------------------------------------------- refresh
+
+
+async def test_refresh_rotates_the_token_and_keeps_the_session(api: Api) -> None:
+    registered = await api.register()
+    first = await api.refresh(registered["refresh_token"])
+    assert first.status_code == 200
+    rotated = first.json()
+    assert rotated["refresh_token"] != registered["refresh_token"]
+    assert rotated["refresh_expires_at"] == registered["refresh_expires_at"]
+
+    def sid(token: str) -> str:
+        return str(jwt.decode(token, options={"verify_signature": False})["sid"])
+
+    assert sid(rotated["access_token"]) == sid(registered["access_token"])
+    assert (await api.me(rotated["access_token"])).status_code == 200
+    second = await api.refresh(rotated["refresh_token"])
+    assert second.status_code == 200
+
+
+async def test_reusing_a_rotated_token_revokes_the_family(api: Api, seed: AsyncEngine) -> None:
+    registered = await api.register()
+    rotated = (await api.refresh(registered["refresh_token"])).json()
+
+    reused = await api.refresh(registered["refresh_token"])
+    assert reused.status_code == 401
+    assert reused.json()["code"] == "invalid_refresh_token"
+    # The thief's or the owner's newer token is dead too, and so is the session.
+    assert (await api.refresh(rotated["refresh_token"])).status_code == 401
+    assert (await api.me(rotated["access_token"])).status_code == 401
+    reason = await scalar(
+        seed,
+        "SELECT revoked_reason FROM qrza.auth_sessions WHERE user_id = :u",
+        u=registered["user"]["id"],
+    )
+    assert reason == "reuse_detected"
+
+
+async def test_concurrent_refreshes_with_one_token_let_only_one_through(api: Api) -> None:
+    registered = await api.register()
+    responses = await asyncio.gather(*(api.refresh(registered["refresh_token"]) for _ in range(2)))
+    assert sorted(r.status_code for r in responses) == [200, 401]
+
+
+@pytest.mark.parametrize("token", ["garbage", "A" * 43])
+async def test_unknown_refresh_tokens_are_refused(api: Api, token: str) -> None:
+    response = await api.refresh(token)
+    assert response.status_code == 401
+    assert response.json()["code"] == "invalid_refresh_token"
+
+
+async def test_expired_session_cannot_refresh_or_authenticate(api: Api, seed: AsyncEngine) -> None:
+    registered = await api.register()
+    await execute(
+        seed,
+        "UPDATE qrza.auth_sessions SET expires_at = created_at WHERE user_id = :u",
+        u=registered["user"]["id"],
+    )
+    assert (await api.refresh(registered["refresh_token"])).status_code == 401
+    assert (await api.me(registered["access_token"])).status_code == 401
+
+
+# ---------------------------------------------------------------- logout
+
+
+async def test_logout_ends_only_the_current_session(api: Api) -> None:
+    email = new_email()
+    phone = await api.register(email)
+    laptop = (await api.login(email)).json()
+
+    response = await api.post_authed("/api/v1/auth/logout", phone["access_token"])
+    assert response.status_code == 204
+    assert (await api.me(phone["access_token"])).status_code == 401
+    assert (await api.refresh(phone["refresh_token"])).status_code == 401
+    assert (await api.me(laptop["access_token"])).status_code == 200
+    assert (await api.refresh(laptop["refresh_token"])).status_code == 200
+
+
+async def test_logout_all_invalidates_every_token(api: Api, seed: AsyncEngine) -> None:
+    email = new_email()
+    phone = await api.register(email)
+    laptop = (await api.login(email)).json()
+
+    response = await api.post_authed("/api/v1/auth/logout-all", laptop["access_token"])
+    assert response.status_code == 204
+    for device in (phone, laptop):
+        assert (await api.me(device["access_token"])).status_code == 401
+        assert (await api.refresh(device["refresh_token"])).status_code == 401
+    assert (
+        await scalar(
+            seed, "SELECT token_version FROM qrza.users WHERE id = :id", id=phone["user"]["id"]
+        )
+        == 2
+    )
+    again = await api.login(email)
+    assert again.status_code == 200
+    assert (await api.me(again.json()["access_token"])).status_code == 200
+
+
+async def test_logout_needs_a_valid_access_token(api: Api) -> None:
+    assert (await api.http.post("/api/v1/auth/logout")).status_code == 401
+    assert (await api.post_authed("/api/v1/auth/logout-all", "nope")).status_code == 401
+
+
+# ---------------------------------------------------------------- rate limits
+
+
+async def test_login_is_limited_per_email(api: Api) -> None:
+    email = new_email()
+    await api.register(email)
+    for _ in range(10):
+        assert (await api.login(email, "wrong password")).status_code == 401
+    limited = await api.login(email)
+    assert limited.status_code == 429
+    assert limited.json()["code"] == "rate_limited"
+    assert 1 <= int(limited.headers["retry-after"]) <= 61
+
+
+async def test_refresh_is_limited_per_ip(api: Api) -> None:
+    statuses = [(await api.refresh("not-a-token")).status_code for _ in range(61)]
+    assert statuses[:60] == [401] * 60
+    assert statuses[60] == 429
+
+
+async def test_rotation_race_is_decided_by_the_row_lock(api: Api) -> None:
+    """Both callers pass the lookup; the second rotation waits for the first, then misses."""
+    registered = await api.register()
+    user_id = uuid.UUID(registered["user"]["id"])
+    session_id = uuid.UUID(
+        jwt.decode(registered["access_token"], options={"verify_signature": False})["sid"]
+    )
+    presented = tokens.refresh_token_hash(registered["refresh_token"])
+    assert presented is not None
+    factory = api.app.state.session_factory
+    context = TenantContext(user_id=user_id)
+    async with tenant_session(factory, context) as first:
+        assert await sessions_repo.rotate(first, session_id, presented, token_bytes(32), None)
+
+        async def second() -> bool:
+            async with tenant_session(factory, context) as other:
+                return await sessions_repo.rotate(
+                    other, session_id, presented, token_bytes(32), None
+                )
+
+        waiting = asyncio.create_task(second())
+        await asyncio.sleep(0.2)
+        assert not waiting.done()  # blocked on the first transaction's row lock
+    assert await waiting is False

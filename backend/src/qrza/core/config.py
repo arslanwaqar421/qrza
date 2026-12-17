@@ -12,6 +12,8 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
+from qrza.core.signing_keys import SigningKeyError, load_configured_keys
+
 LOCAL_APP_DB_PASSWORD = "qrza-app-local"  # noqa: S105 - local placeholder, rejected in production
 LOCAL_MIGRATOR_DB_PASSWORD = "qrza-migrator-local"  # noqa: S105
 LOCAL_READONLY_DB_PASSWORD = "qrza-readonly-local"  # noqa: S105
@@ -68,6 +70,14 @@ class Settings(BaseSettings):
     s3_bucket: str = "qrza-local"
     s3_region: str = "us-east-1"
 
+    # ES256 key pair for access tokens, as PEM (P-256). Required in staging and
+    # production; local and test runs generate an ephemeral pair when unset. During a
+    # rotation, put the old public key in jwt_previous_public_key so tokens it signed
+    # stay valid until they expire (15 minutes).
+    jwt_private_key: SecretStr | None = None
+    jwt_public_key: str | None = None
+    jwt_previous_public_key: str | None = None
+
     # Comma-separated list of origins allowed to call the API from a browser.
     cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:3000"]
@@ -100,6 +110,19 @@ class Settings(BaseSettings):
     def _startup_check_on_in_production(self) -> "Settings":
         if self.is_production and not self.database_startup_check:
             raise ValueError("database_startup_check cannot be turned off in production")
+        return self
+
+    @model_validator(mode="after")
+    def _signing_keys_are_valid(self) -> "Settings":
+        private = self.jwt_private_key.get_secret_value() if self.jwt_private_key else None
+        try:
+            keys = load_configured_keys(private, self.jwt_public_key, self.jwt_previous_public_key)
+        except SigningKeyError as error:
+            raise ValueError(str(error)) from None
+        if keys is None and self.environment in (Environment.STAGING, Environment.PRODUCTION):
+            raise ValueError(
+                f"jwt_private_key and jwt_public_key are required in {self.environment}"
+            )
         return self
 
     @property

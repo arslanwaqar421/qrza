@@ -1,0 +1,86 @@
+"""Request and response bodies for /api/v1/auth."""
+
+import re
+import unicodedata
+import uuid
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from qrza.modules.auth.service.passwords import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH
+
+EMAIL_MAX_LENGTH = 254
+DISPLAY_NAME_MAX_LENGTH = 60
+REFRESH_TOKEN_MAX_LENGTH = 128
+
+# Deliberately plain: one @, no spaces or control characters, a dotted domain.
+_EMAIL = re.compile(
+    r"^[^@\s\x00-\x1f\x7f]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$"
+)
+
+
+def normalise_email(value: object) -> object:
+    return value.strip().lower() if isinstance(value, str) else value
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+
+
+class RegisterRequest(_Body):
+    email: str = Field(max_length=EMAIL_MAX_LENGTH)
+    password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
+    display_name: str = Field(min_length=1, max_length=DISPLAY_NAME_MAX_LENGTH)
+
+    _normalise_email = field_validator("email", mode="before")(normalise_email)
+
+    @field_validator("email")
+    @classmethod
+    def _valid_email(cls, value: str) -> str:
+        if not _EMAIL.match(value):
+            raise ValueError("must be a valid email address")
+        return value
+
+    @field_validator("display_name", mode="before")
+    @classmethod
+    def _strip_name(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("display_name")
+    @classmethod
+    def _printable_name(cls, value: str) -> str:
+        if any(unicodedata.category(ch).startswith("C") for ch in value):
+            raise ValueError("must not contain control characters")
+        return value
+
+
+class LoginRequest(_Body):
+    email: str = Field(min_length=1, max_length=EMAIL_MAX_LENGTH)
+    password: str = Field(min_length=1, max_length=PASSWORD_MAX_LENGTH)
+
+    _normalise_email = field_validator("email", mode="before")(normalise_email)
+
+
+class RefreshRequest(_Body):
+    refresh_token: str = Field(min_length=1, max_length=REFRESH_TOKEN_MAX_LENGTH)
+
+
+class TokenResponse(BaseModel):
+    token_type: Literal["Bearer"] = "Bearer"  # noqa: S105 - OAuth token type, not a secret
+    access_token: str
+    expires_in: int
+    refresh_token: str
+    refresh_expires_at: datetime
+
+
+class AccountResponse(BaseModel):
+    id: uuid.UUID
+    email: str | None
+    display_name: str
+    email_verified_at: datetime | None
+    last_active_workspace_id: uuid.UUID | None
+
+
+class SignInResponse(TokenResponse):
+    user: AccountResponse

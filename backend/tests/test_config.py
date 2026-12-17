@@ -6,6 +6,8 @@ from qrza.core.config import Environment, Settings
 from qrza.core.db_bootstrap import bootstrap_database
 from qrza.main import create_app
 
+from .signing import pem_pair
+
 DEPLOYED_DATABASE_URL = "postgresql+asyncpg://qrza_app:app-secret-from-env@pgbouncer:6432/qrza"
 
 
@@ -20,6 +22,9 @@ def test_reads_prefixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QRZA_ENVIRONMENT", "staging")
     monkeypatch.setenv("QRZA_DATABASE_URL", DEPLOYED_DATABASE_URL)
     monkeypatch.setenv("QRZA_CORS_ORIGINS", "https://admin.example, http://localhost:3000")
+    private, public = pem_pair()
+    monkeypatch.setenv("QRZA_JWT_PRIVATE_KEY", private)
+    monkeypatch.setenv("QRZA_JWT_PUBLIC_KEY", public)
     settings = Settings(_env_file=None)  # type: ignore[call-arg]
     assert settings.environment is Environment.STAGING
     assert settings.cors_origins == ["https://admin.example", "http://localhost:3000"]
@@ -35,10 +40,16 @@ def test_secret_is_not_printed() -> None:
     assert "change-me" not in repr(settings)
 
 
+def _keys() -> dict[str, str]:
+    private, public = pem_pair()
+    return {"jwt_private_key": private, "jwt_public_key": public}
+
+
 def test_openapi_hidden_in_production() -> None:
     settings = Settings(
         environment=Environment.PRODUCTION,
         database_url=DEPLOYED_DATABASE_URL,
+        **_keys(),  # type: ignore[arg-type]
         _env_file=None,  # type: ignore[call-arg]
     )
     # No `with`: the lifespan (and its database role check) is not entered.
@@ -77,6 +88,7 @@ async def test_bootstrap_refuses_local_role_passwords_when_deployed() -> None:
         database_url=DEPLOYED_DATABASE_URL,
         database_admin_url="postgresql+asyncpg://postgres:admin-secret@db:5432/qrza",
         database_app_password="app-secret-from-env",  # type: ignore[arg-type]  # noqa: S106
+        **_keys(),  # type: ignore[arg-type]
         _env_file=None,  # type: ignore[call-arg]
     )
     with pytest.raises(ValueError, match="local defaults"):

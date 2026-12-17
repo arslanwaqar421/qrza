@@ -30,6 +30,7 @@ class ApiError(Exception):
         *,
         title: str | None = None,
         errors: list[dict[str, str]] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(detail or code)
         self.status = status
@@ -37,6 +38,7 @@ class ApiError(Exception):
         self.detail = detail
         self.title = title or HTTPStatus(status).phrase
         self.errors = errors
+        self.headers = headers
 
 
 _DEFAULT_CODES = {
@@ -90,7 +92,13 @@ async def _api_error_handler(request: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, ApiError):  # pragma: no cover - registration guarantees the type
         raise exc
     return problem_response(
-        request, exc.status, exc.code, title=exc.title, detail=exc.detail, errors=exc.errors
+        request,
+        exc.status,
+        exc.code,
+        title=exc.title,
+        detail=exc.detail,
+        errors=exc.errors,
+        headers=exc.headers,
     )
 
 

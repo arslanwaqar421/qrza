@@ -11,20 +11,43 @@ from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
-from qrza.core.config import Settings, get_settings
+from qrza.core.config import Environment, Settings, get_settings
 from qrza.core.db import assert_role_respects_rls, create_engine, create_session_factory
 from qrza.core.errors import register_error_handlers
 from qrza.core.logging import configure_logging, get_logger
 from qrza.core.request_id import RequestIdMiddleware
+from qrza.core.signing_keys import SigningKeys, generate_signing_keys, load_configured_keys
 from qrza.health.api import router as health_router
+from qrza.modules.auth.public import router as auth_router
+from qrza.modules.users.public import router as users_router
 
 API_PREFIX = "/api/v1"
+
+
+def signing_keys(settings: Settings) -> SigningKeys:
+    """The configured ES256 pair; local and test runs without one get an ephemeral pair.
+
+    ``Settings`` has already refused missing or invalid keys in staging and production.
+    """
+    private = settings.jwt_private_key.get_secret_value() if settings.jwt_private_key else None
+    keys = load_configured_keys(private, settings.jwt_public_key, settings.jwt_previous_public_key)
+    if keys is not None:
+        return keys
+    if settings.environment not in (Environment.LOCAL, Environment.TEST):  # pragma: no cover
+        raise RuntimeError("signing keys are required outside local and test")
+    return generate_signing_keys()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings)
     log = get_logger("qrza")
+    keys = signing_keys(settings)
+    if keys.ephemeral and settings.environment is Environment.LOCAL:
+        log.warning(
+            "jwt_ephemeral_keys",
+            hint="set QRZA_JWT_PRIVATE_KEY and QRZA_JWT_PUBLIC_KEY to keep tokens across restarts",
+        )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -63,10 +86,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.add_middleware(RequestIdMiddleware)
     register_error_handlers(app)
+    app.state.signing_keys = keys
 
     app.include_router(health_router)
     # Domain module routers are mounted under /api/v1 as they are built.
     api_v1 = APIRouter(prefix=API_PREFIX)
+    api_v1.include_router(auth_router)
+    api_v1.include_router(users_router)
     app.include_router(api_v1)
 
     return app
