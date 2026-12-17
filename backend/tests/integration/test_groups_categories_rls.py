@@ -70,10 +70,9 @@ async def set_participant(
     *,
     status: str,
 ) -> list[str]:
-    removed = "NULL" if status == "active" else "now()"
     rows = await run(
         sessions,
-        f"UPDATE group_participants SET status = :status, removed_at = {removed}"  # noqa: S608
+        "UPDATE group_participants SET status = :status"
         " WHERE group_id = :g AND user_id = :who RETURNING status",
         user=by,
         workspace=workspace,
@@ -98,6 +97,10 @@ async def add_external(
 ) -> None:
     """Stand-in for group invitation acceptance, which comes with its own feature."""
     async with seed.begin() as conn:
+        # The guard trigger only writes inside the current workspace.
+        await conn.execute(
+            text("SELECT set_config('app.workspace_id', :ws, true)"), {"ws": str(workspace)}
+        )
         await conn.execute(
             text(
                 "INSERT INTO qrza.group_participants (workspace_id, group_id, user_id,"
@@ -357,6 +360,45 @@ async def test_manager_cannot_reactivate_someone_who_left_the_workspace(
         await set_participant(app_sessions, creator, ws, group, team["other"], status="active")
 
 
+async def test_removed_workspace_member_loses_the_group(
+    app_sessions: Sessions, team: dict[str, uuid.UUID]
+) -> None:
+    ws, creator = team["ws"], team["member"]
+    group = await make_group(app_sessions, ws, creator)
+    await add_participant(app_sessions, creator, ws, group, team["other"])
+    for who in ("member", "other"):
+        await run(
+            app_sessions,
+            "UPDATE workspace_members SET status = 'removed', left_at = now()"
+            " WHERE workspace_id = :ws AND user_id = :u",
+            user=team["owner"],
+            workspace=ws,
+            ws=ws,
+            u=team[who],
+        )
+    for who in ("member", "other"):
+        assert group not in await visible_groups(app_sessions, team[who], ws), who
+        participants = await run(
+            app_sessions,
+            "SELECT 1 FROM group_participants WHERE group_id = :g",
+            user=team[who],
+            workspace=ws,
+            g=group,
+        )
+        assert participants == [], who
+    # The creator no longer manages the group.
+    renamed = await run(
+        app_sessions,
+        "UPDATE groups SET name = 'still mine' WHERE id = :g RETURNING id",
+        user=creator,
+        workspace=ws,
+        g=group,
+    )
+    assert renamed == []
+    with pytest.raises(DBAPIError, match="row-level security"):
+        await add_participant(app_sessions, creator, ws, group, team["viewer"])
+
+
 async def test_archived_group_is_read_only(
     app_sessions: Sessions, team: dict[str, uuid.UUID]
 ) -> None:
@@ -364,12 +406,10 @@ async def test_archived_group_is_read_only(
     group = await make_group(app_sessions, ws, creator)
     await run(
         app_sessions,
-        "UPDATE groups SET status = 'archived', archived_at = now(), archived_by = :me"
-        " WHERE id = :g",
+        "UPDATE groups SET status = 'archived' WHERE id = :g",
         user=creator,
         workspace=ws,
         g=group,
-        me=creator,
     )
     with pytest.raises(DBAPIError, match="archived"):
         await add_participant(app_sessions, creator, ws, group, team["other"])
@@ -383,13 +423,84 @@ async def test_archived_group_is_read_only(
         )
     restored = await run(
         app_sessions,
-        "UPDATE groups SET status = 'active', archived_at = NULL, archived_by = NULL"
-        " WHERE id = :g RETURNING status",
+        "UPDATE groups SET status = 'active' WHERE id = :g RETURNING status",
         user=creator,
         workspace=ws,
         g=group,
     )
     assert [r.status for r in restored] == ["active"]
+
+
+async def test_manager_cannot_forge_group_metadata(
+    app_sessions: Sessions, team: dict[str, uuid.UUID]
+) -> None:
+    ws, creator = team["ws"], team["member"]
+    group = uuid.uuid4()
+    await run(
+        app_sessions,
+        "INSERT INTO groups (id, workspace_id, name, created_by, version, created_at)"
+        " VALUES (:id, :ws, 'Trip', :me, 50, '2000-01-01')",
+        user=creator,
+        workspace=ws,
+        id=group,
+        ws=ws,
+        me=creator,
+    )
+    await run(
+        app_sessions,
+        "INSERT INTO group_participants (workspace_id, group_id, user_id, participant_type,"
+        " added_by, joined_via) VALUES (:ws, :g, :me, 'member', :me, 'creator')",
+        user=creator,
+        workspace=ws,
+        ws=ws,
+        g=group,
+        me=creator,
+    )
+    created = await run(
+        app_sessions,
+        "SELECT version, created_at FROM groups WHERE id = :g",
+        user=creator,
+        workspace=ws,
+        g=group,
+    )
+    assert created[0].version == 1
+    assert created[0].created_at > datetime.now(UTC) - timedelta(minutes=5)
+    archived = await run(
+        app_sessions,
+        "UPDATE groups SET status = 'archived', archived_at = '2000-01-01',"
+        " archived_by = :other, version = 99 WHERE id = :g"
+        " RETURNING archived_at, archived_by, version",
+        user=creator,
+        workspace=ws,
+        g=group,
+        other=team["other"],
+    )
+    assert archived[0].archived_by == creator
+    assert archived[0].archived_at > datetime.now(UTC) - timedelta(minutes=5)
+    assert archived[0].version == 2
+    restored = await run(
+        app_sessions,
+        "UPDATE groups SET status = 'active', archived_by = :other WHERE id = :g"
+        " RETURNING archived_at, archived_by, version",
+        user=creator,
+        workspace=ws,
+        g=group,
+        other=team["other"],
+    )
+    assert (restored[0].archived_at, restored[0].archived_by) == (None, None)
+    assert restored[0].version == 3
+    # Nor a participant's removal time.
+    await add_participant(app_sessions, creator, ws, group, team["other"])
+    forged = await run(
+        app_sessions,
+        "UPDATE group_participants SET removed_at = '2000-01-01'"
+        " WHERE group_id = :g AND user_id = :who RETURNING removed_at",
+        user=creator,
+        workspace=ws,
+        g=group,
+        who=team["other"],
+    )
+    assert [r.removed_at for r in forged] == [None]
 
 
 async def test_group_identity_is_immutable(
@@ -421,48 +532,47 @@ async def test_archived_workspace_takes_no_new_groups(
         await make_group(app_sessions, team["ws"], team["member"])
 
 
-async def test_group_invitations_are_for_managers(
-    app_sessions: Sessions, team: dict[str, uuid.UUID]
+async def test_group_invitations_are_read_only_for_managers(
+    app_sessions: Sessions, seed: AsyncEngine, team: dict[str, uuid.UUID]
 ) -> None:
     ws, creator = team["ws"], team["member"]
     group = await make_group(app_sessions, ws, creator)
     await add_participant(app_sessions, creator, ws, group, team["other"])
     invite = (
-        "INSERT INTO group_invitations (id, workspace_id, group_id, invitee_email, token_hash,"
+        "INSERT INTO {table} (id, workspace_id, group_id, invitee_email, token_hash,"
         " expires_at, created_by) VALUES (:id, :ws, :g, 'friend@example.test', :hash, :exp, :me)"
-        " RETURNING id"
     )
-    params = {
-        "ws": ws,
-        "g": group,
-        "exp": datetime.now(UTC) + timedelta(days=7),
-    }
-    created = await run(
-        app_sessions,
-        invite,
-        user=creator,
-        workspace=ws,
-        id=uuid.uuid4(),
-        hash=hashlib.sha256(secrets.token_bytes(32)).digest(),
-        me=creator,
-        **params,
-    )
-    assert len(created) == 1
-    with pytest.raises(DBAPIError, match="row-level security"):
+    params = {"ws": ws, "g": group, "exp": datetime.now(UTC) + timedelta(days=7)}
+    invitation = uuid.uuid4()
+    async with seed.begin() as conn:
+        await conn.execute(
+            text(invite.format(table="qrza.group_invitations")),
+            {
+                "id": invitation,
+                "hash": hashlib.sha256(secrets.token_bytes(32)).digest(),
+                "me": creator,
+                **params,
+            },
+        )
+    seen = await run(app_sessions, "SELECT id FROM group_invitations", user=creator, workspace=ws)
+    assert [r.id for r in seen] == [invitation]
+    for who in ("other", "viewer", "owner"):
+        seen = await run(
+            app_sessions, "SELECT id FROM group_invitations", user=team[who], workspace=ws
+        )
+        assert seen == [], who
+    # The invitation flow isn't built yet: the app role cannot write invitations.
+    with pytest.raises(DBAPIError, match="permission denied"):
         await run(
             app_sessions,
-            invite,
-            user=team["other"],
+            invite.format(table="group_invitations"),
+            user=creator,
             workspace=ws,
             id=uuid.uuid4(),
             hash=hashlib.sha256(secrets.token_bytes(32)).digest(),
-            me=team["other"],
+            me=creator,
             **params,
         )
-    seen = await run(
-        app_sessions, "SELECT id FROM group_invitations", user=team["other"], workspace=ws
-    )
-    assert seen == []
 
 
 async def test_external_participant_sees_co_participants_and_categories(
@@ -472,18 +582,33 @@ async def test_external_participant_sees_co_participants_and_categories(
     group = await make_group(app_sessions, ws, creator)
     await add_external(seed, ws, group, creator, guest)
     profiles = await run(
-        app_sessions, "SELECT id FROM users WHERE id = :c", user=guest, workspace=ws, c=creator
-    )
-    assert [r.id for r in profiles] == [creator]
-    # Not everyone in the workspace, only people in a shared group.
-    hidden = await run(
         app_sessions,
-        "SELECT id FROM users WHERE id = :o",
+        "SELECT * FROM app.group_profiles(:g)",
         user=guest,
         workspace=ws,
-        o=team["owner"],
+        g=group,
+    )
+    assert {(r.user_id, r.display_name) for r in profiles} == {
+        (creator, "Test User"),
+        (guest, "Test User"),
+    }
+    # Only names and ids of co-participants, never the users row itself.
+    hidden = await run(
+        app_sessions, "SELECT id FROM users WHERE id = :c", user=guest, workspace=ws, c=creator
     )
     assert hidden == []
+    # Nothing for a group the guest is not in.
+    other_group = await make_group(app_sessions, ws, team["other"])
+    assert (
+        await run(
+            app_sessions,
+            "SELECT * FROM app.group_profiles(:g)",
+            user=guest,
+            workspace=ws,
+            g=other_group,
+        )
+        == []
+    )
     await run(
         app_sessions,
         "INSERT INTO categories (id, workspace_id, name, icon, color, created_by)"
@@ -596,3 +721,40 @@ async def test_custom_categories_follow_roles_and_workspaces(
             workspace=ws,
             other=elsewhere,
         )
+
+
+async def test_categories_are_read_only_in_an_archived_workspace(
+    app_sessions: Sessions, team: dict[str, uuid.UUID]
+) -> None:
+    ws, owner = team["ws"], team["owner"]
+    await run(
+        app_sessions,
+        "INSERT INTO categories (id, workspace_id, name, icon, color, created_by)"
+        " VALUES (:id, :ws, 'Office', 'tag', '#123ABC', :me)",
+        user=owner,
+        workspace=ws,
+        id=uuid.uuid4(),
+        ws=ws,
+        me=owner,
+    )
+    renamed = await run(
+        app_sessions,
+        "UPDATE categories SET name = 'Desk' WHERE name = 'Office' RETURNING version",
+        user=owner,
+        workspace=ws,
+    )
+    assert [r.version for r in renamed] == [2]
+    await run(
+        app_sessions,
+        "UPDATE workspaces SET status = 'archived', archived_at = now() WHERE id = :ws",
+        user=owner,
+        workspace=ws,
+        ws=ws,
+    )
+    renamed = await run(
+        app_sessions,
+        "UPDATE categories SET name = 'Archive' WHERE name = 'Desk' RETURNING id",
+        user=owner,
+        workspace=ws,
+    )
+    assert renamed == []

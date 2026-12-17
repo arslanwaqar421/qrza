@@ -78,6 +78,8 @@ CREATE TABLE qrza.group_participants (
         CHECK ((status = 'active') = (removed_at IS NULL))
 );
 CREATE INDEX ix_group_participants_user ON qrza.group_participants (workspace_id, user_id, status);
+CREATE INDEX ix_group_participants_active_user ON qrza.group_participants (user_id)
+    WHERE status = 'active';
 
 CREATE TABLE qrza.group_invitations (
     id uuid PRIMARY KEY,
@@ -127,6 +129,8 @@ CREATE TRIGGER touch_updated_at BEFORE UPDATE ON qrza.categories
 # Read-only, RLS-bypassing helpers owned by qrza_policy. Each answers only for
 # the caller and only inside the current workspace.
 HELPERS_SQL = """
+-- A member participant counts only while still an active workspace member;
+-- external participants have no membership to lose.
 CREATE FUNCTION app.is_group_participant(g uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT EXISTS (
@@ -135,6 +139,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
           AND p.workspace_id = app.current_workspace()
           AND p.user_id = app.current_user_id()
           AND p.status = 'active'
+          AND (p.participant_type = 'external' OR app.member_role(p.workspace_id) IS NOT NULL)
     )
 $$;
 
@@ -143,7 +148,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT app.is_group_participant(g) AND EXISTS (
         SELECT 1 FROM qrza.groups gr
         WHERE gr.id = g
-          AND (gr.created_by = app.current_user_id()
+          AND ((gr.created_by = app.current_user_id()
+                AND app.member_role(gr.workspace_id) IS NOT NULL)
                OR app.member_role(gr.workspace_id) IN ('owner', 'admin'))
     )
 $$;
@@ -172,29 +178,40 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     )
 $$;
 
-CREATE FUNCTION app.shares_group_with(other uuid) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT EXISTS (
-        SELECT 1
-        FROM qrza.group_participants mine
-        JOIN qrza.group_participants theirs ON theirs.group_id = mine.group_id
-        WHERE mine.user_id = app.current_user_id() AND mine.status = 'active'
-          AND theirs.user_id = other AND theirs.status = 'active'
-    )
-$$;
-
--- Archived groups and workspaces are read-only (PRD 6.6, 19).
+-- Archived groups and workspaces are read-only (PRD 6.6, 19). Both answer
+-- only for the current workspace.
 CREATE FUNCTION app.group_is_writable(g uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT EXISTS (
         SELECT 1 FROM qrza.groups gr JOIN qrza.workspaces w ON w.id = gr.workspace_id
-        WHERE gr.id = g AND gr.status = 'active' AND w.status = 'active'
+        WHERE gr.id = g
+          AND gr.workspace_id = app.current_workspace()
+          AND gr.status = 'active' AND w.status = 'active'
     )
 $$;
 
 CREATE FUNCTION app.workspace_is_writable(ws uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT EXISTS (SELECT 1 FROM qrza.workspaces w WHERE w.id = ws AND w.status = 'active')
+    SELECT EXISTS (
+        SELECT 1 FROM qrza.workspaces w
+        WHERE w.id = ws AND w.id = app.current_workspace() AND w.status = 'active'
+    )
+$$;
+"""
+
+# Co-participants' names, for external participants who share no workspace
+# membership. Created after WRAPPERS_SQL because it calls app.can_access_group.
+PROFILES_SQL = """
+CREATE FUNCTION app.group_profiles(g uuid) RETURNS TABLE (user_id uuid, display_name text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT u.id, u.display_name
+    FROM qrza.group_participants p
+    JOIN qrza.groups gr ON gr.id = p.group_id
+    JOIN qrza.users u ON u.id = p.user_id
+    WHERE p.group_id = g
+      AND p.status = 'active'
+      AND gr.workspace_id = app.current_workspace()
+      AND app.can_access_group(g)
 $$;
 """
 
@@ -203,9 +220,9 @@ POLICY_HELPERS = (
     "app.is_group_manager(uuid)",
     "app.group_is_unclaimed(uuid)",
     "app.participates_in_workspace()",
-    "app.shares_group_with(uuid)",
     "app.group_is_writable(uuid)",
     "app.workspace_is_writable(uuid)",
+    "app.group_profiles(uuid)",
 )
 
 # Run as the caller.
@@ -223,6 +240,12 @@ BEGIN
         IF NOT app.workspace_is_writable(NEW.workspace_id) THEN
             RAISE EXCEPTION 'the workspace is archived' USING ERRCODE = 'check_violation';
         END IF;
+        -- Server-owned metadata.
+        NEW.created_at := now();
+        NEW.updated_at := now();
+        NEW.version := 1;
+        NEW.archived_at := NULL;
+        NEW.archived_by := NULL;
         RETURN NEW;
     END IF;
     IF NEW.id <> OLD.id OR NEW.workspace_id <> OLD.workspace_id
@@ -236,6 +259,17 @@ BEGIN
     -- An archived group only changes by being restored.
     IF OLD.status = 'archived' AND NEW.status = 'archived' THEN
         RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.version := OLD.version + 1;
+    IF NEW.status = OLD.status THEN
+        NEW.archived_at := OLD.archived_at;
+        NEW.archived_by := OLD.archived_by;
+    ELSIF NEW.status = 'archived' THEN
+        NEW.archived_at := now();
+        NEW.archived_by := app.current_user_id();
+    ELSE
+        NEW.archived_at := NULL;
+        NEW.archived_by := NULL;
     END IF;
     RETURN NEW;
 END $$;
@@ -251,6 +285,8 @@ BEGIN
         IF NOT app.group_is_writable(NEW.group_id) THEN
             RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
         END IF;
+        NEW.joined_at := now();
+        NEW.removed_at := NULL;
         RETURN NEW;
     END IF;
     IF NEW.workspace_id <> OLD.workspace_id OR NEW.group_id <> OLD.group_id
@@ -263,12 +299,14 @@ BEGIN
     IF NOT app.group_is_writable(OLD.group_id) THEN
         RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
     END IF;
+    -- removed_at is server-owned: it follows status.
     IF NEW.status = OLD.status THEN
-        IF NEW.removed_at IS DISTINCT FROM OLD.removed_at THEN
-            RAISE EXCEPTION 'participant history cannot be changed'
-                USING ERRCODE = 'insufficient_privilege';
-        END IF;
+        NEW.removed_at := OLD.removed_at;
         RETURN NEW;
+    ELSIF NEW.status = 'active' THEN
+        NEW.removed_at := NULL;
+    ELSE
+        NEW.removed_at := now();
     END IF;
     manager := app.is_group_manager(OLD.group_id);
     IF NEW.status = 'left' AND OLD.status = 'active'
@@ -290,12 +328,19 @@ END $$;
 CREATE FUNCTION app.guard_category_write() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
+    IF TG_OP = 'INSERT' THEN
+        NEW.created_at := now();
+        NEW.updated_at := now();
+        NEW.version := 1;
+        RETURN NEW;
+    END IF;
     IF NEW.id <> OLD.id OR NEW.workspace_id IS DISTINCT FROM OLD.workspace_id
        OR NEW.created_by IS DISTINCT FROM OLD.created_by
        OR NEW.created_at <> OLD.created_at THEN
         RAISE EXCEPTION 'category identity cannot be changed'
             USING ERRCODE = 'insufficient_privilege';
     END IF;
+    NEW.version := OLD.version + 1;
     RETURN NEW;
 END $$;
 """
@@ -312,7 +357,7 @@ CREATE TRIGGER guard_group_write BEFORE INSERT OR UPDATE ON qrza.groups
     FOR EACH ROW EXECUTE FUNCTION app.guard_group_write();
 CREATE TRIGGER guard_participant_write BEFORE INSERT OR UPDATE ON qrza.group_participants
     FOR EACH ROW EXECUTE FUNCTION app.guard_participant_write();
-CREATE TRIGGER guard_category_write BEFORE UPDATE ON qrza.categories
+CREATE TRIGGER guard_category_write BEFORE INSERT OR UPDATE ON qrza.categories
     FOR EACH ROW EXECUTE FUNCTION app.guard_category_write();
 """
 
@@ -343,6 +388,7 @@ CREATE POLICY participants_insert ON qrza.group_participants FOR INSERT
         AND participant_type = 'member'
         AND (
             (joined_via = 'creator' AND user_id = app.current_user_id()
+                AND app.has_role(ARRAY['owner', 'admin', 'member'])
                 AND app.group_is_unclaimed(group_id))
             OR (joined_via = 'direct' AND app.is_group_manager(group_id)
                 AND app.is_active_member(workspace_id, user_id))
@@ -358,12 +404,9 @@ CREATE POLICY participants_update ON qrza.group_participants FOR UPDATE
         AND (app.is_group_manager(group_id) OR user_id = app.current_user_id())
     );
 
-CREATE POLICY group_invitations_managers ON qrza.group_invitations FOR ALL
-    USING (workspace_id = app.current_workspace() AND app.is_group_manager(group_id))
-    WITH CHECK (
-        workspace_id = app.current_workspace() AND app.is_group_manager(group_id)
-        AND created_by = app.current_user_id()
-    );
+-- Read-only until the invitation flow is built; qrza_app gets SELECT only.
+CREATE POLICY group_invitations_select ON qrza.group_invitations FOR SELECT
+    USING (workspace_id = app.current_workspace() AND app.is_group_manager(group_id));
 
 CREATE POLICY categories_select ON qrza.categories FOR SELECT
     USING (
@@ -379,18 +422,12 @@ CREATE POLICY categories_insert ON qrza.categories FOR INSERT
         AND app.workspace_is_writable(workspace_id)
     );
 CREATE POLICY categories_update ON qrza.categories FOR UPDATE
-    USING (workspace_id = app.current_workspace() AND app.has_role(ARRAY['owner', 'admin']))
+    USING (
+        workspace_id = app.current_workspace() AND app.has_role(ARRAY['owner', 'admin'])
+        AND app.workspace_is_writable(workspace_id)
+    )
     WITH CHECK (
         workspace_id = app.current_workspace() AND app.has_role(ARRAY['owner', 'admin'])
-    );
-
--- Profiles: also visible to people you share a group with (external participants).
-DROP POLICY users_select ON qrza.users;
-CREATE POLICY users_select ON qrza.users FOR SELECT
-    USING (
-        id = app.current_user_id()
-        OR app.shares_workspace_with(id)
-        OR app.shares_group_with(id)
     );
 """
 
@@ -418,12 +455,26 @@ def upgrade() -> None:
     op.execute("GRANT SELECT ON qrza.groups, qrza.group_participants TO qrza_policy")
     _run(HELPERS_SQL)
     _run(WRAPPERS_SQL)
+    _run(PROFILES_SQL)
     for fn in (*POLICY_HELPERS, *WRAPPER_FUNCTIONS):
         op.execute(f"REVOKE ALL ON FUNCTION {fn} FROM PUBLIC")
     for fn in (*POLICY_HELPERS, "app.can_access_group(uuid)"):
         op.execute(f"GRANT EXECUTE ON FUNCTION {fn} TO qrza_app, qrza_readonly")
+    # app.group_profiles runs as qrza_policy and checks access through the wrapper.
+    op.execute(
+        "GRANT EXECUTE ON FUNCTION app.can_access_group(uuid), app.has_role(text[]) TO qrza_policy"
+    )
+    # Grants above survive the owner change, with qrza_policy as the grantor.
     for fn in POLICY_HELPERS:
         op.execute(f"ALTER FUNCTION {fn} OWNER TO qrza_policy")
+    # The guard triggers run as the caller, so data migrations running as the
+    # owner need these too. qrza_owner doesn't inherit qrza_policy's rights, and a
+    # grant made to it before the owner change would be rewritten to qrza_policy,
+    # so grant as qrza_policy.
+    op.execute("SET LOCAL ROLE qrza_policy")
+    for fn in POLICY_HELPERS:
+        op.execute(f"GRANT EXECUTE ON FUNCTION {fn} TO qrza_owner")
+    op.execute("SET LOCAL ROLE qrza_owner")
     op.execute("REVOKE CREATE ON SCHEMA app FROM qrza_policy")
     _run(TRIGGERS_SQL)
 
@@ -433,17 +484,16 @@ def upgrade() -> None:
     _run(POLICIES_SQL)
 
     tables = ", ".join(f"qrza.{t}" for t in TABLES)
-    op.execute(f"GRANT SELECT, INSERT, UPDATE ON {tables} TO qrza_app")
+    writable = ", ".join(f"qrza.{t}" for t in TABLES if t != "group_invitations")
+    # The invitation flow isn't built yet, so the app may only read invitations.
+    op.execute(f"GRANT SELECT, INSERT, UPDATE ON {writable} TO qrza_app")
+    op.execute("GRANT SELECT ON qrza.group_invitations TO qrza_app")
     op.execute(f"GRANT SELECT ON {tables} TO qrza_readonly")
 
 
 def downgrade() -> None:
-    op.execute("DROP POLICY users_select ON qrza.users")
-    op.execute(
-        "CREATE POLICY users_select ON qrza.users FOR SELECT"
-        " USING (id = app.current_user_id() OR app.shares_workspace_with(id))"
-    )
     for table in reversed(TABLES):
         op.execute(f"DROP TABLE qrza.{table}")
     for fn in (*WRAPPER_FUNCTIONS, *POLICY_HELPERS):
         op.execute(f"DROP FUNCTION {fn}")
+    op.execute("REVOKE EXECUTE ON FUNCTION app.has_role(text[]) FROM qrza_policy")
