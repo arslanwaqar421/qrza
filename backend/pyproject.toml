@@ -29,6 +29,7 @@ dev = [
     "import-linter>=2.1",
     "celery-types>=0.22",
     "boto3-stubs[s3]>=1.35",
+    "hypothesis>=6.177.1",
 ]
 
 [build-system]
