@@ -10,6 +10,8 @@ section 9. The helper functions that policies call are owned by ``qrza_policy``
 policy. They only read, pin their search_path and are executable by the app roles
 only. ``qrza_app`` gets SELECT, INSERT and UPDATE, never DELETE, and cannot read
 ``users.password_hash``: sign-in reads it through ``app.auth_user_for_login``.
+BEFORE UPDATE triggers, which run as the caller, enforce the API spec's role
+matrix where a policy cannot compare the old row with the new one.
 """
 
 from collections.abc import Sequence
@@ -39,6 +41,16 @@ USER_COLUMNS = (
     "id, email, email_verified_at, display_name, phone_e164, status, token_version,"
     " onboarding_completed_at, last_active_workspace_id, locale, created_at, updated_at"
 )
+
+# email, email_verified_at and status change only through dedicated flows (later).
+USER_INSERT_COLUMNS = "id, email, password_hash, display_name, phone_e164, locale"
+USER_UPDATE_COLUMNS = (
+    "display_name, phone_e164, locale, onboarding_completed_at, last_active_workspace_id,"
+    " password_hash, token_version, updated_at"
+)
+
+# Credentials and sessions stay out of reports.
+NO_REPORT_TABLES = ("users", "auth_identities", "auth_sessions", "auth_tokens")
 
 TABLES_SQL = """
 CREATE FUNCTION app.touch_updated_at() RETURNS trigger
@@ -152,10 +164,11 @@ CREATE TABLE qrza.workspace_members (
     joined_at timestamptz NOT NULL DEFAULT now(),
     left_at timestamptz,
     PRIMARY KEY (workspace_id, user_id),
-    CHECK ((status = 'active') = (left_at IS NULL))
+    CHECK ((status = 'active') = (left_at IS NULL)),
+    -- Deferred so a future ownership transfer can swap two rows in one transaction.
+    CONSTRAINT one_owner_per_workspace EXCLUDE (workspace_id WITH =)
+        WHERE (role = 'owner' AND status = 'active') DEFERRABLE INITIALLY DEFERRED
 );
-CREATE UNIQUE INDEX one_owner_per_workspace ON qrza.workspace_members (workspace_id)
-    WHERE role = 'owner' AND status = 'active';
 CREATE INDEX ix_workspace_members_user_id ON qrza.workspace_members (user_id)
     WHERE status = 'active';
 
@@ -182,6 +195,8 @@ CREATE TABLE qrza.workspace_invitations (
 );
 CREATE INDEX ix_workspace_invitations_workspace_id
     ON qrza.workspace_invitations (workspace_id, status);
+CREATE INDEX ix_workspace_invitations_email
+    ON qrza.workspace_invitations (email) WHERE email IS NOT NULL;
 
 CREATE TABLE qrza.ownership_transfers (
     id uuid PRIMARY KEY,
@@ -197,6 +212,7 @@ CREATE TABLE qrza.ownership_transfers (
 );
 CREATE UNIQUE INDEX one_pending_transfer_per_workspace ON qrza.ownership_transfers (workspace_id)
     WHERE status = 'pending';
+CREATE INDEX ix_ownership_transfers_to_user_id ON qrza.ownership_transfers (to_user_id);
 
 CREATE TRIGGER touch_updated_at BEFORE UPDATE ON qrza.users
     FOR EACH ROW EXECUTE FUNCTION app.touch_updated_at();
@@ -237,6 +253,15 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     )
 $$;
 
+-- Answers only for a workspace the caller is an active member of.
+CREATE FUNCTION app.is_active_member(ws uuid, member uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT app.member_role(ws) IS NOT NULL AND EXISTS (
+        SELECT 1 FROM qrza.workspace_members m
+        WHERE m.workspace_id = ws AND m.user_id = member AND m.status = 'active'
+    )
+$$;
+
 CREATE FUNCTION app.auth_user_for_login(p_email public.citext)
 RETURNS TABLE (id uuid, password_hash text, status text, email_verified_at timestamptz)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -259,13 +284,12 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     LIMIT 1
 $$;
 
--- Deferred check: every active workspace has exactly one active Owner, and
--- workspaces.owner_user_id names that Owner.
+-- Deferred check: every workspace, archived ones too, has exactly one active
+-- Owner, and workspaces.owner_user_id names that Owner.
 CREATE FUNCTION app.check_workspace_owner() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     ws uuid;
-    ws_status text;
     ws_owner uuid;
     owners uuid[];
 BEGIN
@@ -274,11 +298,7 @@ BEGIN
     ELSE
         ws := NEW.workspace_id;
     END IF;
-    SELECT w.status, w.owner_user_id INTO ws_status, ws_owner
-    FROM qrza.workspaces w WHERE w.id = ws;
-    IF ws_status IS DISTINCT FROM 'active' THEN
-        RETURN NULL;
-    END IF;
+    SELECT w.owner_user_id INTO ws_owner FROM qrza.workspaces w WHERE w.id = ws;
     SELECT array_agg(m.user_id) INTO owners
     FROM qrza.workspace_members m
     WHERE m.workspace_id = ws AND m.role = 'owner' AND m.status = 'active';
@@ -294,6 +314,7 @@ POLICY_HELPERS = (
     "app.member_role(uuid)",
     "app.workspace_is_unclaimed(uuid)",
     "app.shares_workspace_with(uuid)",
+    "app.is_active_member(uuid, uuid)",
     "app.auth_user_for_login(public.citext)",
     "app.auth_session_for_refresh(bytea)",
     "app.check_workspace_owner()",
@@ -311,32 +332,110 @@ LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
     SELECT coalesce(app.member_role(app.current_workspace()) = ANY (roles), false)
 $$;
 
--- workspace_members rows are never re-keyed, and only an Owner or Admin of the
--- workspace may change a role; only the Owner may grant or take away 'owner'.
+-- The role matrix for workspace_members (API spec). Fires on plain UPDATE and on
+-- the UPDATE arm of INSERT ... ON CONFLICT. 'owner' only moves through an
+-- ownership transfer, which this function does not allow yet.
 CREATE FUNCTION app.guard_member_update() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 DECLARE
     caller_role text := app.member_role(OLD.workspace_id);
+    manages_target boolean := caller_role = 'owner'
+        OR (caller_role = 'admin' AND OLD.role IN ('member', 'viewer'));
 BEGIN
-    IF NEW.workspace_id <> OLD.workspace_id OR NEW.user_id <> OLD.user_id THEN
-        RAISE EXCEPTION 'workspace membership cannot be moved'
+    IF (NEW.workspace_id, NEW.user_id, NEW.joined_via, NEW.invited_by, NEW.joined_at)
+       IS DISTINCT FROM
+       (OLD.workspace_id, OLD.user_id, OLD.joined_via, OLD.invited_by, OLD.joined_at) THEN
+        RAISE EXCEPTION 'membership history cannot be changed'
             USING ERRCODE = 'insufficient_privilege';
     END IF;
-    IF NEW.role IS DISTINCT FROM OLD.role THEN
-        IF caller_role IS NULL OR caller_role NOT IN ('owner', 'admin')
-           OR ((NEW.role = 'owner' OR OLD.role = 'owner') AND caller_role <> 'owner') THEN
-            RAISE EXCEPTION 'not allowed to change this member''s role'
+    -- Rejoining comes with invitations; until then an ended membership is final.
+    IF OLD.status <> 'active' THEN
+        IF NEW IS DISTINCT FROM OLD THEN
+            RAISE EXCEPTION 'an ended membership cannot be changed'
+                USING ERRCODE = 'insufficient_privilege';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NEW.role IS DISTINCT FROM OLD.role
+       AND ('owner' IN (OLD.role, NEW.role) OR NOT coalesce(manages_target, false)
+            OR (caller_role = 'admin' AND NEW.role NOT IN ('member', 'viewer'))) THEN
+        RAISE EXCEPTION 'not allowed to change this member''s role'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NEW.status IS DISTINCT FROM OLD.status THEN
+        IF OLD.role = 'owner' THEN
+            RAISE EXCEPTION 'the owner cannot leave or be removed'
+                USING ERRCODE = 'insufficient_privilege';
+        ELSIF NEW.status = 'left' AND NEW.user_id IS DISTINCT FROM app.current_user_id() THEN
+            RAISE EXCEPTION 'only the member can leave'
+                USING ERRCODE = 'insufficient_privilege';
+        ELSIF NEW.status = 'removed' AND NOT coalesce(manages_target, false) THEN
+            RAISE EXCEPTION 'not allowed to remove this member'
                 USING ERRCODE = 'insufficient_privilege';
         END IF;
     END IF;
     RETURN NEW;
 END $$;
 
+-- Only the Owner archives, restores or (later, by transfer) changes owner_user_id;
+-- an Admin may edit the workspace's details. Identity columns never change.
+CREATE FUNCTION app.guard_workspace_update() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF (NEW.id, NEW.type, NEW.personal_owner_id, NEW.created_by, NEW.created_at)
+       IS DISTINCT FROM
+       (OLD.id, OLD.type, OLD.personal_owner_id, OLD.created_by, OLD.created_at) THEN
+        RAISE EXCEPTION 'workspace identity cannot be changed'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF (NEW.status, NEW.archived_at, NEW.archived_by, NEW.owner_user_id, NEW.currency_locked_at)
+       IS DISTINCT FROM
+       (OLD.status, OLD.archived_at, OLD.archived_by, OLD.owner_user_id, OLD.currency_locked_at)
+       AND app.member_role(OLD.id) IS DISTINCT FROM 'owner' THEN
+        RAISE EXCEPTION 'only the owner can archive, restore or hand over a workspace'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN NEW;
+END $$;
+
+-- A lower token_version would revive access tokens that were revoked.
+CREATE FUNCTION app.guard_user_update() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF NEW.token_version < OLD.token_version THEN
+        RAISE EXCEPTION 'token_version can only increase'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN NEW;
+END $$;
+
+-- For now the only change is the Owner cancelling a pending transfer; accepting
+-- and declining come with the transfer feature.
+CREATE FUNCTION app.guard_transfer_update() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF OLD.status <> 'pending' OR NEW.status <> 'cancelled'
+       OR (NEW.id, NEW.workspace_id, NEW.from_user_id, NEW.to_user_id,
+           NEW.expires_at, NEW.created_at)
+          IS DISTINCT FROM
+          (OLD.id, OLD.workspace_id, OLD.from_user_id, OLD.to_user_id,
+           OLD.expires_at, OLD.created_at) THEN
+        RAISE EXCEPTION 'only cancelling a pending transfer is allowed'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN NEW;
+END $$;
 """
 
 TRIGGERS_SQL = """
 CREATE TRIGGER guard_member_update BEFORE UPDATE ON qrza.workspace_members
     FOR EACH ROW EXECUTE FUNCTION app.guard_member_update();
+CREATE TRIGGER guard_workspace_update BEFORE UPDATE ON qrza.workspaces
+    FOR EACH ROW EXECUTE FUNCTION app.guard_workspace_update();
+CREATE TRIGGER guard_user_update BEFORE UPDATE ON qrza.users
+    FOR EACH ROW EXECUTE FUNCTION app.guard_user_update();
+CREATE TRIGGER guard_transfer_update BEFORE UPDATE ON qrza.ownership_transfers
+    FOR EACH ROW EXECUTE FUNCTION app.guard_transfer_update();
 
 CREATE CONSTRAINT TRIGGER check_workspace_owner
     AFTER INSERT OR UPDATE ON qrza.workspaces
@@ -353,6 +452,9 @@ WRAPPER_FUNCTIONS = (
     "app.has_role(text[])",
     "app.touch_updated_at()",
     "app.guard_member_update()",
+    "app.guard_workspace_update()",
+    "app.guard_user_update()",
+    "app.guard_transfer_update()",
 )
 
 POLICIES_SQL = """
@@ -391,13 +493,14 @@ CREATE POLICY members_select ON qrza.workspace_members FOR SELECT
         (workspace_id = app.current_workspace() AND app.is_member())
         OR user_id = app.current_user_id()
     );
+-- The only way in for now is creating the workspace: invitations and transfers
+-- will add their own paths, so one user can never insert another's membership.
 CREATE POLICY members_insert ON qrza.workspace_members FOR INSERT
     WITH CHECK (
-        (workspace_id = app.current_workspace()
-            AND app.has_role(ARRAY['owner', 'admin']) AND role <> 'owner')
-        OR (user_id = app.current_user_id() AND role = 'owner'
-            AND joined_via = 'created' AND app.workspace_is_unclaimed(workspace_id))
+        user_id = app.current_user_id() AND role = 'owner'
+        AND joined_via = 'created' AND app.workspace_is_unclaimed(workspace_id)
     );
+-- Who may touch which row; guard_member_update enforces what may change.
 CREATE POLICY members_update ON qrza.workspace_members FOR UPDATE
     USING (
         workspace_id = app.current_workspace()
@@ -427,12 +530,12 @@ CREATE POLICY transfers_insert ON qrza.ownership_transfers FOR INSERT
     WITH CHECK (
         workspace_id = app.current_workspace() AND app.has_role(ARRAY['owner'])
         AND from_user_id = app.current_user_id()
+        AND app.is_active_member(workspace_id, to_user_id)
+        AND status = 'pending' AND responded_at IS NULL
     );
 CREATE POLICY transfers_update ON qrza.ownership_transfers FOR UPDATE
-    USING (
-        workspace_id = app.current_workspace()
-        AND (app.has_role(ARRAY['owner']) OR to_user_id = app.current_user_id())
-    );
+    USING (workspace_id = app.current_workspace() AND app.has_role(ARRAY['owner']))
+    WITH CHECK (workspace_id = app.current_workspace() AND app.has_role(ARRAY['owner']));
 """
 
 
@@ -453,14 +556,18 @@ def upgrade() -> None:
     _run(HELPERS_SQL)
     _run(WRAPPERS_SQL_FUNCTIONS)
     app_functions = (*POLICY_HELPERS[:-1], "app.is_member()", "app.has_role(text[])")
+    # Reports read through the same policies, so they need the same helpers, but
+    # never the sign-in lookups or the INSERT-only membership check.
+    not_for_reports = (
+        "app.auth_user_for_login(public.citext)",
+        "app.auth_session_for_refresh(bytea)",
+        "app.is_active_member(uuid, uuid)",
+    )
     for fn in (*POLICY_HELPERS, *WRAPPER_FUNCTIONS):
         op.execute(f"REVOKE ALL ON FUNCTION {fn} FROM PUBLIC")
     for fn in app_functions:
         op.execute(f"GRANT EXECUTE ON FUNCTION {fn} TO qrza_app")
-    # Reports read through the same policies, so they need the same helpers,
-    # but never the sign-in lookups.
-    for fn in app_functions:
-        if not fn.startswith("app.auth_"):
+        if fn not in not_for_reports:
             op.execute(f"GRANT EXECUTE ON FUNCTION {fn} TO qrza_readonly")
     # Grants above survive the owner change, with qrza_policy as the grantor.
     for fn in POLICY_HELPERS:
@@ -470,6 +577,8 @@ def upgrade() -> None:
     op.execute("SET LOCAL ROLE qrza_policy")
     op.execute("GRANT EXECUTE ON FUNCTION app.check_workspace_owner() TO qrza_owner")
     op.execute("SET LOCAL ROLE qrza_owner")
+    # qrza_policy only needed CREATE to take ownership; it never creates anything.
+    op.execute("REVOKE CREATE ON SCHEMA app FROM qrza_policy")
     _run(TRIGGERS_SQL)
 
     for table in TABLES:
@@ -479,9 +588,11 @@ def upgrade() -> None:
 
     others = ", ".join(f"qrza.{t}" for t in TABLES if t != "users")
     op.execute(f"GRANT SELECT, INSERT, UPDATE ON {others} TO qrza_app")
-    op.execute(f"GRANT SELECT ON {others} TO qrza_readonly")
+    reports = ", ".join(f"qrza.{t}" for t in TABLES if t not in NO_REPORT_TABLES)
+    op.execute(f"GRANT SELECT ON {reports} TO qrza_readonly")
     op.execute(f"GRANT SELECT ({USER_COLUMNS}) ON qrza.users TO qrza_app, qrza_readonly")
-    op.execute("GRANT INSERT, UPDATE ON qrza.users TO qrza_app")
+    op.execute(f"GRANT INSERT ({USER_INSERT_COLUMNS}) ON qrza.users TO qrza_app")
+    op.execute(f"GRANT UPDATE ({USER_UPDATE_COLUMNS}) ON qrza.users TO qrza_app")
 
 
 def downgrade() -> None:
@@ -493,6 +604,9 @@ def downgrade() -> None:
             )
         op.execute(f"DROP TABLE qrza.{table}")
     for fn in (
+        "app.guard_transfer_update()",
+        "app.guard_user_update()",
+        "app.guard_workspace_update()",
         "app.guard_member_update()",
         "app.has_role(text[])",
         "app.is_member()",
@@ -500,4 +614,3 @@ def downgrade() -> None:
         "app.touch_updated_at()",
     ):
         op.execute(f"DROP FUNCTION {fn}")
-    op.execute("REVOKE CREATE ON SCHEMA app FROM qrza_policy")
