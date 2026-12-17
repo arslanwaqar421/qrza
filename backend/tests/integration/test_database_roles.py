@@ -61,6 +61,58 @@ async def test_superuser_fails_the_startup_check(db_settings: Settings) -> None:
         await admin.dispose()
 
 
+async def test_migrator_fails_the_startup_check(db_settings: Settings) -> None:
+    assert db_settings.migrator_database_url, "QRZA_MIGRATOR_DATABASE_URL is needed for this test"
+    migrator = create_engine(
+        db_settings.model_copy(update={"database_url": db_settings.migrator_database_url})
+    )
+    try:
+        with pytest.raises(UnsafeDatabaseRoleError, match="qrza_owner"):
+            await assert_role_respects_rls(migrator)
+    finally:
+        await migrator.dispose()
+
+
+async def test_public_cannot_execute_helper_functions(app_engine: AsyncEngine) -> None:
+    async with app_engine.connect() as conn:
+        functions = (
+            await conn.execute(
+                text(
+                    "SELECT p.oid::regprocedure::text AS name,"
+                    " has_function_privilege('public', p.oid, 'EXECUTE') AS public_execute"
+                    " FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
+                    " WHERE n.nspname = 'app'"
+                )
+            )
+        ).all()
+        default_grants = (
+            await conn.execute(
+                text(
+                    "SELECT d.defaclrole::regrole::text AS role,"
+                    " bool_or(a.grantee = 0) AS public_execute"
+                    " FROM pg_default_acl d, aclexplode(d.defaclacl) a"
+                    " WHERE d.defaclobjtype = 'f' AND d.defaclnamespace = 0"
+                    " GROUP BY d.defaclrole"
+                )
+            )
+        ).all()
+    assert functions, "migrations should have created app.* functions"
+    assert [row.name for row in functions if row.public_execute] == []
+    assert {row.role: row.public_execute for row in default_grants} == {
+        "qrza_owner": False,
+        "qrza_policy": False,
+    }
+
+
+@pytest.mark.parametrize("role", ["qrza_owner", "qrza_policy"])
+async def test_app_role_cannot_become_a_privileged_role(
+    app_sessions: async_sessionmaker[AsyncSession], role: str
+) -> None:
+    async with app_sessions() as session:
+        with pytest.raises(DBAPIError, match="permission denied"):
+            await session.execute(text(f"SET ROLE {role}"))
+
+
 async def test_migrations_are_owned_by_the_owner_role(app_engine: AsyncEngine) -> None:
     async with app_engine.connect() as conn:
         owner = await conn.scalar(
@@ -106,18 +158,24 @@ async def test_context_is_visible_inside_the_transaction(
 async def test_context_does_not_leak_to_the_next_transaction(
     db_settings: Settings, fail: bool
 ) -> None:
-    # One pooled connection, so the second transaction reuses the first one's connection.
-    engine = create_engine(db_settings.model_copy(update={"database_pool_size": 1}))
+    # Exactly one connection, so the second transaction reuses the first one's connection.
+    engine = create_engine(
+        db_settings.model_copy(update={"database_pool_size": 1, "database_max_overflow": 0})
+    )
     sessions = create_session_factory(engine)
     context = TenantContext(user_id=uuid.uuid4(), workspace_id=uuid.uuid4())
+    pids = []
     try:
         with pytest.raises(RuntimeError) if fail else nullcontext():
             async with tenant_session(sessions, context) as session:
+                pids.append(await session.scalar(text("SELECT pg_backend_pid()")))
                 await session.execute(CONTEXT_SQL)
                 if fail:
                     raise RuntimeError("boom")
         async with sessions() as session:
+            pids.append(await session.scalar(text("SELECT pg_backend_pid()")))
             row = (await session.execute(CONTEXT_SQL)).one()
+        assert pids[0] == pids[1]
         assert row[0] is None
         assert row[1] is None
     finally:

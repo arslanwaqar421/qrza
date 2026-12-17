@@ -6,6 +6,8 @@ connection: ``python -m qrza.cli bootstrap-db``. Every statement is idempotent.
 Roles:
   qrza_owner     NOLOGIN. Owns every table, so FORCE ROW LEVEL SECURITY applies to it.
   qrza_migrator  LOGIN, member of qrza_owner. Alembic runs as it and SET ROLEs to the owner.
+                 Its credential is equivalent to the schema owner (an owner can always
+                 disable RLS on its tables), so only the one-off migrate job may have it.
   qrza_app       LOGIN, NOBYPASSRLS. The API and the workers.
   qrza_policy    NOLOGIN, BYPASSRLS. Owns the RLS helper functions only.
   qrza_readonly  LOGIN, NOBYPASSRLS. Reporting and the nightly ledger checks.
@@ -15,7 +17,7 @@ from dataclasses import dataclass
 
 import asyncpg
 
-from qrza.core.config import Settings
+from qrza.core.config import LOCAL_DB_PASSWORDS, Environment, Settings
 
 APP_SCHEMA = "qrza"
 HELPER_SCHEMA = "app"
@@ -51,8 +53,16 @@ _ROLE_ATTRIBUTES = (
     "ALTER ROLE qrza_readonly LOGIN NOSUPERUSER NOBYPASSRLS",
     # The migrator becomes the owner; the owner may hand helper functions to qrza_policy.
     "GRANT qrza_owner TO qrza_migrator",
-    "GRANT qrza_policy TO qrza_owner",
+    # INHERIT FALSE: the owner can SET ROLE qrza_policy (to ALTER FUNCTION ... OWNER TO
+    # qrza_policy) but does not hold its privileges implicitly. On PostgreSQL 16 this
+    # also updates a grant an earlier bootstrap made with INHERIT TRUE.
+    "GRANT qrza_policy TO qrza_owner WITH INHERIT FALSE",
+    # Functions the owner or the policy role create are not executable by PUBLIC.
+    "ALTER DEFAULT PRIVILEGES FOR ROLE qrza_owner REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC",
+    "ALTER DEFAULT PRIVILEGES FOR ROLE qrza_policy REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC",
 )
+
+LOGIN_ROLES = ("qrza_app", "qrza_migrator", "qrza_readonly")
 
 
 @dataclass(frozen=True)
@@ -76,29 +86,42 @@ async def _set_password(conn: asyncpg.Connection, role: str, password: str) -> N
 async def bootstrap_database(settings: Settings) -> BootstrapResult:
     if not settings.database_admin_url:
         raise ValueError("QRZA_DATABASE_ADMIN_URL must be set to bootstrap the database")
+    passwords = {
+        "qrza_app": settings.database_app_password.get_secret_value(),
+        "qrza_migrator": settings.database_migrator_password.get_secret_value(),
+        "qrza_readonly": settings.database_readonly_password.get_secret_value(),
+    }
+    if settings.environment not in (Environment.LOCAL, Environment.TEST) and any(
+        password in LOCAL_DB_PASSWORDS for password in passwords.values()
+    ):
+        raise ValueError(
+            f"database role passwords are still the local defaults in {settings.environment}; "
+            "set QRZA_DATABASE_APP_PASSWORD, QRZA_DATABASE_MIGRATOR_PASSWORD "
+            "and QRZA_DATABASE_READONLY_PASSWORD"
+        )
 
     conn = await asyncpg.connect(_asyncpg_dsn(settings.database_admin_url))
     try:
         database = await conn.fetchval("SELECT current_database()")
         quoted_db = await conn.fetchval("SELECT quote_ident($1)", database)
         async with conn.transaction():
+            # Keep role passwords out of the server log for this transaction, which is
+            # the one that sets them.
+            await conn.execute("SET LOCAL log_statement = 'none'")
+            await conn.execute("SET LOCAL log_min_error_statement = 'panic'")
+            await conn.execute("SET LOCAL log_min_duration_statement = -1")
+
             await conn.execute(_CREATE_ROLES)
             for statement in _ROLE_ATTRIBUTES:
                 await conn.execute(statement)
 
-            await _set_password(conn, "qrza_app", settings.database_app_password.get_secret_value())
-            await _set_password(
-                conn, "qrza_migrator", settings.database_migrator_password.get_secret_value()
-            )
-            await _set_password(
-                conn, "qrza_readonly", settings.database_readonly_password.get_secret_value()
-            )
+            for role, password in passwords.items():
+                await _set_password(conn, role, password)
 
             await conn.execute(f"REVOKE ALL ON DATABASE {quoted_db} FROM PUBLIC")
             await conn.execute(
                 f"GRANT CONNECT ON DATABASE {quoted_db} TO qrza_app, qrza_migrator, qrza_readonly"
             )
-            await conn.execute(f"GRANT CREATE ON DATABASE {quoted_db} TO qrza_owner")
             # Nobody but the owner creates objects in public.
             await conn.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
 
@@ -114,7 +137,7 @@ async def bootstrap_database(settings: Settings) -> BootstrapResult:
                     f"GRANT USAGE ON SCHEMA {schema} TO qrza_app, qrza_policy, qrza_readonly"
                 )
 
-            for role in ("qrza_owner", "qrza_migrator", "qrza_app", "qrza_readonly", "qrza_policy"):
+            for role in LOGIN_ROLES:
                 await conn.execute(
                     f"ALTER ROLE {role} IN DATABASE {quoted_db} "
                     f"SET search_path = {APP_SCHEMA}, public"

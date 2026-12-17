@@ -10,10 +10,14 @@ from typing import Annotated
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 LOCAL_APP_DB_PASSWORD = "qrza-app-local"  # noqa: S105 - local placeholder, rejected in production
 LOCAL_MIGRATOR_DB_PASSWORD = "qrza-migrator-local"  # noqa: S105
 LOCAL_READONLY_DB_PASSWORD = "qrza-readonly-local"  # noqa: S105
+LOCAL_DB_PASSWORDS = frozenset(
+    {LOCAL_APP_DB_PASSWORD, LOCAL_MIGRATOR_DB_PASSWORD, LOCAL_READONLY_DB_PASSWORD}
+)
 
 
 class Environment(StrEnum):
@@ -43,8 +47,10 @@ class Settings(BaseSettings):
     migrator_database_url: str | None = None
     database_admin_url: str | None = None
     database_pool_size: int = Field(default=10, ge=1)
+    database_max_overflow: int = Field(default=10, ge=0)
     database_echo: bool = False
     # Refuse to start if the connected role could bypass row-level security.
+    # Cannot be turned off in production.
     database_startup_check: bool = True
 
     # Passwords that bootstrap-db gives the login roles. Local defaults only.
@@ -82,16 +88,18 @@ class Settings(BaseSettings):
         return value
 
     @model_validator(mode="after")
-    def _no_local_passwords_in_production(self) -> "Settings":
-        if self.environment is Environment.PRODUCTION:
-            local = {LOCAL_APP_DB_PASSWORD, LOCAL_MIGRATOR_DB_PASSWORD, LOCAL_READONLY_DB_PASSWORD}
-            for secret in (
-                self.database_app_password,
-                self.database_migrator_password,
-                self.database_readonly_password,
-            ):
-                if secret.get_secret_value() in local:
-                    raise ValueError("database role passwords must be set in production")
+    def _no_local_passwords_when_deployed(self) -> "Settings":
+        if self.environment in (Environment.STAGING, Environment.PRODUCTION):
+            for name in ("database_url", "migrator_database_url", "database_admin_url"):
+                url = getattr(self, name)
+                if url is not None and make_url(url).password in LOCAL_DB_PASSWORDS:
+                    raise ValueError(f"{name} uses a local default password in {self.environment}")
+        return self
+
+    @model_validator(mode="after")
+    def _startup_check_on_in_production(self) -> "Settings":
+        if self.is_production and not self.database_startup_check:
+            raise ValueError("database_startup_check cannot be turned off in production")
         return self
 
     @property

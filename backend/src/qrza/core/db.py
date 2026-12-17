@@ -45,6 +45,7 @@ def create_engine(settings: Settings) -> AsyncEngine:
     return create_async_engine(
         settings.database_url,
         pool_size=settings.database_pool_size,
+        max_overflow=settings.database_max_overflow,
         pool_pre_ping=True,
         echo=settings.database_echo,
         # PgBouncer runs in transaction mode: asyncpg's statement cache is off and
@@ -105,7 +106,12 @@ async def apply_tenant_context(session: AsyncSession, context: TenantContext) ->
 async def tenant_session(
     factory: async_sessionmaker[AsyncSession], context: TenantContext
 ) -> AsyncIterator[AsyncSession]:
-    """One transaction with the tenant context set; commit on success, roll back on error."""
+    """One transaction with the tenant context set; commit on success, roll back on error.
+
+    Do not call ``session.commit()`` inside the block: it ends the transaction, and the
+    tenant context with it, so the rest of the block runs with no identity and RLS
+    returns nothing (fails closed).
+    """
     async with factory() as session, session.begin():
         await apply_tenant_context(session, context)
         yield session
@@ -116,19 +122,22 @@ class UnsafeDatabaseRoleError(RuntimeError):
 
 
 async def assert_role_respects_rls(engine: AsyncEngine) -> str:
-    """Refuse to run as a superuser or a role with BYPASSRLS (SAD section 4.3)."""
+    """Refuse to run as a role that is, or can become, a superuser, a BYPASSRLS role or
+    the table owner qrza_owner (SAD section 4.3)."""
     async with engine.connect() as conn:
         row = (
             await conn.execute(
                 text(
-                    "SELECT current_user, rolsuper, rolbypassrls"
-                    " FROM pg_roles WHERE rolname = current_user"
+                    "SELECT current_user, array_agg(r.rolname ORDER BY r.rolname)"
+                    " FILTER (WHERE r.rolsuper OR r.rolbypassrls OR r.rolname = 'qrza_owner')"
+                    " FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'MEMBER')"
                 )
             )
         ).one()
-    role, is_superuser, bypasses_rls = row
-    if is_superuser or bypasses_rls:
+    role, unsafe = row
+    if unsafe:
         raise UnsafeDatabaseRoleError(
-            f"database role {role!r} bypasses row-level security; connect as qrza_app"
+            f"database role {role!r} is or can become {', '.join(unsafe)}, which bypasses"
+            " row-level security; connect as qrza_app"
         )
     return str(role)
