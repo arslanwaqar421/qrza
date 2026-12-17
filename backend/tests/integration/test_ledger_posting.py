@@ -13,9 +13,11 @@ from typing import Any
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from qrza.core.db import TenantContext, tenant_session
+from qrza.core.db import TenantContext, db_message, sqlstate, tenant_session
 from qrza.core.money import Money
 from qrza.modules.debts.public import Balance, balance_between, group_balances, user_debts
 from qrza.modules.expenses.domain.splits import calculate_shares
@@ -35,6 +37,8 @@ from qrza.modules.expenses.public import (
     post_expense,
     reverse_expense,
 )
+from qrza.modules.expenses.repo import ledger as ledger_repo
+from qrza.modules.expenses.service import posting
 
 from ..unit.strategies import partition
 from .helpers import (
@@ -138,7 +142,19 @@ def lunch(team: Team) -> ExpenseDraft:
 
 async def post(sessions: Sessions, team: Team, by: uuid.UUID, d: ExpenseDraft) -> uuid.UUID:
     async with acting(sessions, team, by) as s:
-        return await post_expense(s, by, team.ws, team.group, d)
+        return await post_expense(s, team.ws, team.group, d)
+
+
+async def add_payer(s: AsyncSession, team: Team, expense: uuid.UUID, user: uuid.UUID) -> None:
+    """An extra payer row on the expense's first revision, through the caller's session."""
+    await s.execute(
+        text(
+            "INSERT INTO expense_payers (workspace_id, revision_id, user_id, amount)"
+            " SELECT :ws, r.id, :u, 1.00 FROM expense_revisions r"
+            " WHERE r.expense_id = :e AND r.revision_no = 1"
+        ),
+        {"ws": team.ws, "e": expense, "u": user},
+    )
 
 
 async def debts_of(sessions: Sessions, team: Team, expense: uuid.UUID) -> list[Any]:
@@ -344,12 +360,47 @@ async def test_archived_group_is_refused(app_sessions: Sessions, team: Team) -> 
 async def test_two_expenses_in_one_transaction(app_sessions: Sessions, team: Team) -> None:
     """The ledger check runs inside each call, and later writes are deferred again."""
     async with acting(app_sessions, team, team.ali) as s:
-        first = await post_expense(s, team.ali, team.ws, team.group, lunch(team))
-        second = await post_expense(s, team.ali, team.ws, team.group, dinner(team))
-        assert await edit_expense(s, team.ali, first, 1, dinner(team)) == 2
+        first = await post_expense(s, team.ws, team.group, lunch(team))
+        second = await post_expense(s, team.ws, team.group, dinner(team))
+        assert await edit_expense(s, first, 1, dinner(team)) == 2
     assert live(await debts_of(app_sessions, team, first)) == live(
         await debts_of(app_sessions, team, second)
     )
+
+
+async def test_a_bad_write_after_posting_is_refused_at_commit(
+    app_sessions: Sessions, team: Team
+) -> None:
+    """The check run inside the call is deferred again, so a later write is still checked."""
+    third: uuid.UUID | None = None
+    with pytest.raises(DBAPIError) as caught:
+        async with acting(app_sessions, team, team.ali) as s:
+            third = await post_expense(s, team.ws, team.group, lunch(team))
+            await add_payer(s, team, third, team.sara)  # the payers no longer add up
+    assert sqlstate(caught.value) == "23514"
+    assert (db_message(caught.value) or "").startswith("L1: ")
+    assert third is not None
+    assert await debts_of(app_sessions, team, third) == []
+
+
+async def test_post_refuses_another_workspace(app_sessions: Sessions, team: Team) -> None:
+    other_ws = await make_workspace(app_sessions, team.ali)
+    async with acting(app_sessions, team, team.ali) as s:
+        with pytest.raises(ExpenseNotFoundError):
+            await post_expense(s, other_ws, team.group, lunch(team))
+
+
+async def test_unknown_check_violations_are_not_translated(
+    app_sessions: Sessions, team: Team
+) -> None:
+    """A trigger refusal the service does not know stays a database error."""
+    expense = await post(app_sessions, team, team.ali, lunch(team))
+    with pytest.raises(IntegrityError) as caught:
+        async with acting(app_sessions, team, team.ali) as s, posting.translated():
+            await add_payer(s, team, expense, team.sara)  # an earlier revision's payers
+    assert sqlstate(caught.value) == "23514"
+    assert db_message(caught.value) == "payers and splits are written with their revision"
+    assert posting.translate_db_error(caught.value) is None
 
 
 # ---------------------------------------------------------------- edit and reversal
@@ -363,7 +414,7 @@ async def test_edit_supersedes_every_live_debt(app_sessions: Sessions, team: Tea
         [Participant(team.ali), Participant(team.sara), Participant(team.bilal)],
     )
     async with acting(app_sessions, team, team.ali) as s:
-        assert await edit_expense(s, team.ali, expense, 1, revised) == 2
+        assert await edit_expense(s, expense, 1, revised) == 2
     debts = await debts_of(app_sessions, team, expense)
     assert live(debts) == {(team.sara, team.ali, Decimal("30.00"))}
     assert sorted(d.status for d in debts) == ["open", "superseded", "superseded"]
@@ -385,15 +436,49 @@ async def test_edit_supersedes_every_live_debt(app_sessions: Sessions, team: Tea
     assert tuple(adjustment) == ("edit", team.ali)
 
 
+async def test_the_session_user_is_recorded_as_the_author(
+    app_sessions: Sessions, team: Team
+) -> None:
+    expense = await post(app_sessions, team, team.ali, lunch(team))
+    async with acting(app_sessions, team, team.bilal) as s:
+        assert await edit_expense(s, expense, 1, dinner(team)) == 2
+    async with acting(app_sessions, team, team.ali) as s:
+        assert await reverse_expense(s, expense, 2, "duplicate") == 3
+
+    def rows(sql: str) -> Any:
+        return run(app_sessions, sql, user=team.ali, workspace=team.ws, e=expense)
+
+    [header] = await rows("SELECT created_by FROM expenses WHERE id = :e")
+    assert header.created_by == team.ali
+    revisions = await rows(
+        "SELECT revision_no, created_by FROM expense_revisions WHERE expense_id = :e"
+        " ORDER BY revision_no"
+    )
+    assert [tuple(r) for r in revisions] == [(1, team.ali), (2, team.bilal), (3, team.ali)]
+    adjustments = await rows(
+        "SELECT kind, created_by FROM expense_adjustments WHERE expense_id = :e ORDER BY kind"
+    )
+    assert [tuple(a) for a in adjustments] == [("edit", team.bilal), ("reversal", team.ali)]
+    entries = await rows(
+        "SELECT l.entry_type, r.revision_no, l.actor_user_id FROM debt_ledger_entries l"
+        " JOIN debts d ON d.id = l.debt_id JOIN expense_revisions r"
+        " ON r.id = d.origin_revision_id WHERE d.expense_id = :e"
+    )
+    assert {tuple(e) for e in entries} == {
+        ("origination", 1, team.ali),
+        ("supersede", 1, team.bilal),
+        ("origination", 2, team.bilal),
+        ("supersede", 2, team.ali),
+    }
+
+
 async def test_admin_corrects_with_a_reason(app_sessions: Sessions, team: Team) -> None:
     expense = await post(app_sessions, team, team.ali, lunch(team))
     async with acting(app_sessions, team, team.bilal) as s:
         with pytest.raises(InvalidExpenseError, match="reason"):
-            await edit_expense(s, team.bilal, expense, 1, dinner(team), kind=EditKind.CORRECTION)
+            await edit_expense(s, expense, 1, dinner(team), kind=EditKind.CORRECTION)
         assert (
-            await edit_expense(
-                s, team.bilal, expense, 1, dinner(team), kind=EditKind.CORRECTION, reason="typo"
-            )
+            await edit_expense(s, expense, 1, dinner(team), kind=EditKind.CORRECTION, reason="typo")
             == 2
         )
     assert live(await debts_of(app_sessions, team, expense)) == {
@@ -405,12 +490,12 @@ async def test_only_the_author_or_an_admin_edits(app_sessions: Sessions, team: T
     expense = await post(app_sessions, team, team.ali, lunch(team))
     async with acting(app_sessions, team, team.sara) as s:
         with pytest.raises(ExpensePermissionError):
-            await edit_expense(s, team.sara, expense, 1, dinner(team))
+            await edit_expense(s, expense, 1, dinner(team))
     async with acting(app_sessions, team, team.zoya) as s:
         with pytest.raises(ExpenseNotFoundError):
-            await edit_expense(s, team.zoya, expense, 1, dinner(team))
+            await edit_expense(s, expense, 1, dinner(team))
         with pytest.raises(ExpenseNotFoundError):
-            await reverse_expense(s, team.zoya, expense, 1, "spam")
+            await reverse_expense(s, expense, 1, "spam")
     assert len(live(await debts_of(app_sessions, team, expense))) == 2
 
 
@@ -418,8 +503,8 @@ async def test_reversal_supersedes_everything(app_sessions: Sessions, team: Team
     expense = await post(app_sessions, team, team.ali, lunch(team))
     async with acting(app_sessions, team, team.ali) as s:
         with pytest.raises(InvalidExpenseError, match="reason"):
-            await reverse_expense(s, team.ali, expense, 1, "  ")
-        assert await reverse_expense(s, team.ali, expense, 1, "duplicate") == 2
+            await reverse_expense(s, expense, 1, "  ")
+        assert await reverse_expense(s, expense, 1, "duplicate") == 2
     [header] = await run(
         app_sessions,
         "SELECT status, amount, title FROM expenses WHERE id = :e",
@@ -432,7 +517,7 @@ async def test_reversal_supersedes_everything(app_sessions: Sessions, team: Team
     assert await balances(app_sessions, team, team.ali) == {}
     async with acting(app_sessions, team, team.ali) as s:
         with pytest.raises(ExpenseReversedError):
-            await edit_expense(s, team.ali, expense, 2, lunch(team))
+            await edit_expense(s, expense, 2, lunch(team))
 
 
 @pytest.mark.parametrize("policy", ["automatic", "recipient_confirmation"])
@@ -452,9 +537,9 @@ async def test_edit_after_a_settlement_is_refused(
     await settle(app_sessions, team, team.bilal, debt, "500.00")  # completed or pending
     async with acting(app_sessions, team, team.ali) as s:
         with pytest.raises(SettlementsExistError):
-            await edit_expense(s, team.ali, expense, 1, lunch(team))
+            await edit_expense(s, expense, 1, lunch(team))
         with pytest.raises(SettlementsExistError):
-            await reverse_expense(s, team.ali, expense, 1, "wrong")
+            await reverse_expense(s, expense, 1, "wrong")
     assert [d.status for d in await debts_of(app_sessions, team, expense)] == [
         "partially_settled" if policy == "automatic" else "open"
     ]
@@ -463,28 +548,42 @@ async def test_edit_after_a_settlement_is_refused(
 async def test_a_stale_revision_number_is_a_conflict(app_sessions: Sessions, team: Team) -> None:
     expense = await post(app_sessions, team, team.ali, lunch(team))
     async with acting(app_sessions, team, team.ali) as s:
-        assert await edit_expense(s, team.ali, expense, 1, dinner(team)) == 2
+        assert await edit_expense(s, expense, 1, dinner(team)) == 2
     async with acting(app_sessions, team, team.bilal) as s:
         with pytest.raises(RevisionConflictError):
-            await edit_expense(s, team.bilal, expense, 1, lunch(team))
+            await edit_expense(s, expense, 1, lunch(team))
         with pytest.raises(RevisionConflictError):
-            await reverse_expense(s, team.bilal, expense, 3, "late")
+            await reverse_expense(s, expense, 3, "late")
     assert live(await debts_of(app_sessions, team, expense)) == {
         (team.bilal, team.ali, Decimal("2000.00"))
     }
 
 
-async def test_concurrent_edits_one_wins(app_sessions: Sessions, team: Team) -> None:
+async def test_concurrent_edits_one_wins(
+    app_sessions: Sessions, team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both editors read revision 1 before either writes; exactly one of them wins."""
     expense = await post(app_sessions, team, team.ali, lunch(team))
+    both_read = asyncio.Barrier(2)
+    read_live_debts = ledger_repo.live_debts
+
+    async def live_debts_once_both_read(
+        session: AsyncSession, expense_id: uuid.UUID
+    ) -> list[ledger_repo.LiveDebt]:
+        await asyncio.wait_for(both_read.wait(), timeout=10)  # first step of the writes
+        return await read_live_debts(session, expense_id)
+
+    monkeypatch.setattr(ledger_repo, "live_debts", live_debts_once_both_read)
 
     async def edit(by: uuid.UUID, d: ExpenseDraft) -> int:
         async with acting(app_sessions, team, by) as s:
-            return await edit_expense(s, by, expense, 1, d)
+            return await edit_expense(s, expense, 1, d)
 
     results = await asyncio.gather(
         edit(team.ali, dinner(team)), edit(team.bilal, lunch(team)), return_exceptions=True
     )
-    assert sorted(type(r).__name__ for r in results) == ["RevisionConflictError", "int"]
+    assert [r for r in results if isinstance(r, int)] == [2]
+    assert [type(r) for r in results if not isinstance(r, int)] == [RevisionConflictError]
     [header] = await run(
         app_sessions,
         "SELECT current_revision_no FROM expenses WHERE id = :e",

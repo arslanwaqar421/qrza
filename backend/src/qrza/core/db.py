@@ -148,3 +148,27 @@ def sqlstate(error: DBAPIError) -> str | None:
     """The PostgreSQL SQLSTATE of a failed statement, e.g. ``'23514'``, if the driver gave one."""
     code = getattr(error.orig, "sqlstate", None)
     return code if isinstance(code, str) else None
+
+
+def _postgres_error(error: DBAPIError) -> object | None:
+    """The driver's own PostgreSQL error behind ``error`` (asyncpg's, under the adapter)."""
+    orig = error.orig
+    if orig is None:
+        return None
+    diag: object | None = getattr(orig, "diag", None)  # psycopg
+    if diag is not None:
+        return diag
+    return orig.__cause__ if orig.__cause__ is not None else orig
+
+
+def db_message(error: DBAPIError) -> str | None:
+    """The primary message of a failed statement (e.g. a trigger's RAISE text), if given."""
+    pg = _postgres_error(error)
+    message = getattr(pg, "message", None) or getattr(pg, "message_primary", None)
+    return message if isinstance(message, str) else None
+
+
+def db_constraint(error: DBAPIError) -> str | None:
+    """The name of the constraint a failed statement violated, if the driver gave one."""
+    name = getattr(_postgres_error(error), "constraint_name", None)
+    return name if isinstance(name, str) else None

@@ -4,7 +4,11 @@ The service computes each person's share and the net-first debts, then writes
 the expense, its revision, payers, splits and debts. The database checks every
 row (row-level security, the ledger triggers and, at the end of each call, the
 per-expense balance check), so nothing here is trusted beyond what it accepts.
-Database refusals come back as ``ExpenseError`` subclasses with fixed messages.
+Known database refusals come back as ``ExpenseError`` subclasses with fixed
+messages; any other database failure is re-raised unchanged.
+
+The acting person is always the session's user (``app.current_user_id()``):
+the database records them as the author of every row written here.
 
 Never opens a session, commits or sets the tenant context: the caller passes the
 session of its own ``tenant_session`` block.
@@ -18,7 +22,7 @@ from decimal import Decimal
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from qrza.core.db import sqlstate
+from qrza.core.db import db_constraint, db_message, sqlstate
 from qrza.core.money import Money, MoneyError
 from qrza.modules.debts.public import AllocationError, allocate_debts
 from qrza.modules.expenses.domain.drafts import (
@@ -57,7 +61,6 @@ _PARTICIPANT_MESSAGE = "everyone on an expense must be an active participant of 
 
 async def post_expense(
     session: AsyncSession,
-    actor: uuid.UUID,
     workspace_id: uuid.UUID,
     group_id: uuid.UUID,
     draft: ExpenseDraft,
@@ -67,10 +70,12 @@ async def post_expense(
     rows = _ledger_rows(draft)
     expense_id = uuid.uuid4()
     revision = _revision(
-        draft, workspace_id, expense_id, actor, revision_no=1, kind="original", reason=None
+        draft, workspace_id, expense_id, revision_no=1, kind="original", reason=None
     )
-    async with _translated():
-        currency = await repo.workspace_currency(session, workspace_id)
+    async with translated():
+        session_workspace, currency = await repo.workspace_currency(session)
+        if session_workspace != workspace_id:
+            raise ExpenseNotFoundError
         if currency is not None and currency != draft.amount.currency:
             raise InvalidExpenseError(_CURRENCY_MESSAGE)
         await repo.insert_expense(session, revision, group_id)
@@ -82,7 +87,6 @@ async def post_expense(
 
 async def edit_expense(
     session: AsyncSession,
-    actor: uuid.UUID,
     expense_id: uuid.UUID,
     expected_revision: int,
     draft: ExpenseDraft,
@@ -105,7 +109,7 @@ async def edit_expense(
         raise InvalidExpenseError("a correction needs a reason")
     _check_text(draft.title, draft.description, reason)
     rows = _ledger_rows(draft)
-    async with _translated():
+    async with translated():
         current = await _current(session, expense_id, expected_revision)
         if draft.amount.currency != current.currency:
             raise InvalidExpenseError(_CURRENCY_MESSAGE)
@@ -113,31 +117,29 @@ async def edit_expense(
             draft,
             current.workspace_id,
             expense_id,
-            actor,
             revision_no=current.revision_no + 1,
             kind=kind.value,
             reason=reason,
         )
-        await _replace(session, actor, current, revision, rows)
+        await _replace(session, current, revision, rows)
     return revision.revision_no
 
 
 async def reverse_expense(
     session: AsyncSession,
-    actor: uuid.UUID,
     expense_id: uuid.UUID,
     expected_revision: int,
-    reason: str,
+    reason: str | None,
 ) -> int:
     """Reverse the expense: a zero revision that supersedes every debt and writes none.
 
     Same concurrency and settlement rules as ``edit_expense``; returns the
     reversal's revision number.
     """
-    if not reason.strip():
+    if reason is None or not reason.strip():
         raise InvalidExpenseError("a reversal needs a reason")
     _check_text(None, None, reason)
-    async with _translated():
+    async with translated():
         current = await _current(session, expense_id, expected_revision)
         revision = repo.RevisionRow(
             revision_id=uuid.uuid4(),
@@ -153,9 +155,8 @@ async def reverse_expense(
             expense_date=current.expense_date,
             split_method=current.split_method,
             reason=reason,
-            created_by=actor,
         )
-        await _replace(session, actor, current, revision, _Rows([], [], []))
+        await _replace(session, current, revision, _Rows([], [], []))
     return revision.revision_no
 
 
@@ -198,7 +199,6 @@ def _revision(
     draft: ExpenseDraft,
     workspace_id: uuid.UUID,
     expense_id: uuid.UUID,
-    actor: uuid.UUID,
     *,
     revision_no: int,
     kind: str,
@@ -218,7 +218,6 @@ def _revision(
         expense_date=draft.expense_date,
         split_method=draft.split_method.value,
         reason=reason,
-        created_by=actor,
     )
 
 
@@ -232,6 +231,8 @@ async def _current(
         raise ExpenseReversedError
     if current.revision_no != expected_revision:
         raise RevisionConflictError
+    # A cheap early exit only: the revision trigger re-checks this under the
+    # debts' locks, so a settlement recorded after this read is still refused.
     if await repo.money_has_moved(session, expense_id):
         raise SettlementsExistError
     return current
@@ -239,7 +240,6 @@ async def _current(
 
 async def _replace(
     session: AsyncSession,
-    actor: uuid.UUID,
     current: repo.CurrentRevision,
     revision: repo.RevisionRow,
     rows: _Rows,
@@ -248,55 +248,95 @@ async def _replace(
     live = await repo.live_debts(session, current.expense_id)
     await repo.insert_revision(session, revision, rows.payers, rows.splits)
     adjustment = await repo.insert_adjustment(session, current, revision)
-    await repo.supersede(session, current.workspace_id, adjustment, actor, live)
+    await repo.supersede(session, current.workspace_id, adjustment, live)
     await repo.insert_debts(session, revision, current.group_id, rows.debts)
     if not await repo.advance_revision(session, current.expense_id, current.revision_no):
         raise RevisionConflictError
     await repo.check_ledger_now(session)
 
 
-# Our own trigger messages (migration 0005) that pick a more precise error.
-_CHECK_MESSAGES: tuple[tuple[str, type[ExpenseError], str | None], ...] = (
-    ("settlements_exist", SettlementsExistError, None),
-    ("archived", GroupArchivedError, None),
-    ("reversed expense", ExpenseReversedError, None),
-    ("revisions advance", RevisionConflictError, None),
-    ("currency", InvalidExpenseError, _CURRENCY_MESSAGE),
-    ("must be in its group", InvalidExpenseError, _PARTICIPANT_MESSAGE),
+# Our own trigger messages (migration 0005), matched exactly or by their fixed
+# prefix; a check violation with any other message is re-raised unchanged.
+_BALANCE_MESSAGE = "the expense does not balance"
+_CHECK_MESSAGES: dict[str, Callable[[], ExpenseError]] = {
+    "settlements_exist": SettlementsExistError,
+    "the group is archived": GroupArchivedError,
+    "a reversed expense cannot change": ExpenseReversedError,
+    "revisions advance one at a time": RevisionConflictError,
+    "expense currency must be the workspace currency": lambda: InvalidExpenseError(
+        _CURRENCY_MESSAGE
+    ),
+    "a revision keeps the expense currency": lambda: InvalidExpenseError(_CURRENCY_MESSAGE),
+    "a debt keeps the expense currency": lambda: InvalidExpenseError(_CURRENCY_MESSAGE),
+    "everyone on an expense must be in its group": lambda: InvalidExpenseError(
+        _PARTICIPANT_MESSAGE
+    ),
+}
+_CHECK_PREFIXES: tuple[tuple[str, Callable[[], ExpenseError]], ...] = (
+    ("L1: ", lambda: InvalidExpenseError(_BALANCE_MESSAGE)),
+    ("L2: ", lambda: InvalidExpenseError(_BALANCE_MESSAGE)),
+    ("L3: ", lambda: InvalidExpenseError(_BALANCE_MESSAGE)),
+    (
+        "split inputs do not match the ",
+        lambda: InvalidExpenseError("the split inputs do not match the split method"),
+    ),
 )
+# unique_violation: only a concurrent revision taking the same number
+_REVISION_NUMBER_CONSTRAINT = "uq_expense_revisions_number"
+# insufficient_privilege: only row-level security refusing the caller's own write
+_RLS_PREFIX = "new row violates row-level security policy"
 
 
-_BY_STATE: dict[str, Callable[[], ExpenseError]] = {
+def _check_violation(message: str | None) -> ExpenseError | None:
+    if message is None:
+        return None
+    build = _CHECK_MESSAGES.get(message)
+    if build is not None:
+        return build()
+    for prefix, build_prefixed in _CHECK_PREFIXES:
+        if message.startswith(prefix):
+            return build_prefixed()
+    return None
+
+
+def _unique_violation(error: DBAPIError) -> ExpenseError | None:
+    if db_constraint(error) == _REVISION_NUMBER_CONSTRAINT:
+        return RevisionConflictError()
+    return None
+
+
+def _insufficient_privilege(error: DBAPIError) -> ExpenseError | None:
+    message = db_message(error)
+    if message is not None and message.startswith(_RLS_PREFIX):
+        return ExpensePermissionError()
+    return None
+
+
+_BY_STATE: dict[str, Callable[[DBAPIError], ExpenseError | None]] = {
+    # check_violation: only our own ledger and business messages
+    "23514": lambda error: _check_violation(db_message(error)),
+    "23505": _unique_violation,
+    "42501": _insufficient_privilege,
     # no_data_found: outside the caller's workspace or groups
-    "P0002": ExpenseNotFoundError,
-    # insufficient_privilege, row-level security included
-    "42501": ExpensePermissionError,
-    # unique_violation: a concurrent revision took the number
-    "23505": RevisionConflictError,
+    "P0002": lambda _: ExpenseNotFoundError(),
     # foreign_key_violation: unknown category or person
-    "23503": lambda: InvalidExpenseError("unknown category or person"),
+    "23503": lambda _: InvalidExpenseError("unknown category or person"),
 }
 
 
 def translate_db_error(error: DBAPIError) -> ExpenseError | None:
-    """The ExpenseError for a database refusal, or None for an unexpected failure.
+    """The ExpenseError for a known database refusal, or None for anything else.
 
-    Only the SQLSTATE and our own trigger wording are read; the returned error
-    carries fixed text, never the database's message.
+    Only the SQLSTATE, the constraint name and our own exact trigger wording are
+    read; the returned error carries fixed text, never the database's message.
     """
-    state = sqlstate(error)
-    if state == "23514":  # check_violation
-        detail = str(error.orig)
-        for marker, kind, message in _CHECK_MESSAGES:
-            if marker in detail:
-                return kind(message)
-        return InvalidExpenseError("the expense does not balance")
-    build = _BY_STATE.get(state or "")
-    return build() if build is not None else None
+    translate = _BY_STATE.get(sqlstate(error) or "")
+    return translate(error) if translate is not None else None
 
 
-class _translated:
-    """Turn database refusals inside the block into ExpenseError subclasses."""
+class translated:
+    """Turn known database refusals inside the block into ExpenseError subclasses;
+    any other database error propagates unchanged."""
 
     async def __aenter__(self) -> None:
         return None

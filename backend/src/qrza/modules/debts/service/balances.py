@@ -43,7 +43,9 @@ async def balance_between(
     rows = await repo.pair_nets(session, group_id, user_a, user_b)
     if not rows:
         return None
-    [row] = rows  # a group's debts share the workspace's one currency
+    if len(rows) > 1:  # a group's debts share the workspace's one currency
+        raise MoneyError("the debts between two people are in more than one currency")
+    row = rows[0]
     return Balance(user_a, row.currency, _units(row.net, row.currency))
 
 

@@ -2,7 +2,9 @@
 
 Every function takes the caller's session: it runs in the caller's transaction,
 as the caller, with their tenant context, so row-level security and the ledger
-triggers check each row. Values always travel as bound parameters.
+triggers check each row. Values always travel as bound parameters. The author
+or actor of every row is the session's user, written as ``app.current_user_id()``
+in SQL, never a value passed in.
 """
 
 import uuid
@@ -32,7 +34,6 @@ class RevisionRow:
     expense_date: date
     split_method: str
     reason: str | None
-    created_by: uuid.UUID
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,13 +76,20 @@ class LiveDebt:
     outstanding_amount: Decimal
 
 
-async def workspace_currency(session: AsyncSession, workspace_id: uuid.UUID) -> str | None:
-    """The base currency, or None when the caller cannot read the workspace row."""
+async def workspace_currency(session: AsyncSession) -> tuple[uuid.UUID | None, str | None]:
+    """The session's workspace and its base currency.
+
+    Only the session's own workspace is read, so no other workspace's currency
+    is ever revealed; the currency is None when the caller cannot read the row.
+    """
     result = await session.execute(
-        text("SELECT base_currency FROM workspaces WHERE id = :ws"), {"ws": workspace_id}
+        text(
+            "SELECT app.current_workspace() AS ws, (SELECT base_currency FROM workspaces"
+            " WHERE id = app.current_workspace()) AS currency"
+        )
     )
-    value = result.scalar_one_or_none()
-    return str(value) if value is not None else None
+    row = result.one()
+    return row.ws, (str(row.currency) if row.currency is not None else None)
 
 
 async def insert_expense(session: AsyncSession, revision: RevisionRow, group_id: uuid.UUID) -> None:
@@ -90,7 +98,8 @@ async def insert_expense(session: AsyncSession, revision: RevisionRow, group_id:
         text(
             "INSERT INTO expenses (id, workspace_id, group_id, title, amount, currency,"
             " category_id, expense_date, split_method, created_by)"
-            " VALUES (:id, :ws, :g, :title, :amount, :cur, :cat, :day, :method, :me)"
+            " VALUES (:id, :ws, :g, :title, :amount, :cur, :cat, :day, :method,"
+            " app.current_user_id())"
         ),
         {
             "id": revision.expense_id,
@@ -102,7 +111,6 @@ async def insert_expense(session: AsyncSession, revision: RevisionRow, group_id:
             "cat": revision.category_id,
             "day": revision.expense_date,
             "method": revision.split_method,
-            "me": revision.created_by,
         },
     )
 
@@ -119,7 +127,7 @@ async def insert_revision(
             "INSERT INTO expense_revisions (id, workspace_id, expense_id, revision_no, kind,"
             " title, description, amount, currency, category_id, expense_date, split_method,"
             " reason, created_by) VALUES (:id, :ws, :e, :no, :kind, :title, :description,"
-            " :amount, :cur, :cat, :day, :method, :reason, :me)"
+            " :amount, :cur, :cat, :day, :method, :reason, app.current_user_id())"
         ),
         {
             "id": revision.revision_id,
@@ -135,7 +143,6 @@ async def insert_revision(
             "day": revision.expense_date,
             "method": revision.split_method,
             "reason": revision.reason,
-            "me": revision.created_by,
         },
     )
     if payers:
@@ -212,7 +219,7 @@ async def insert_adjustment(
         text(
             "INSERT INTO expense_adjustments (id, workspace_id, expense_id, from_revision_id,"
             " to_revision_id, kind, reason, created_by)"
-            " VALUES (:id, :ws, :e, :f, :t, :kind, :reason, :me)"
+            " VALUES (:id, :ws, :e, :f, :t, :kind, :reason, app.current_user_id())"
         ),
         {
             "id": adjustment_id,
@@ -222,7 +229,6 @@ async def insert_adjustment(
             "t": revision.revision_id,
             "kind": revision.kind,
             "reason": revision.reason,
-            "me": revision.created_by,
         },
     )
     return adjustment_id
@@ -232,7 +238,6 @@ async def supersede(
     session: AsyncSession,
     workspace_id: uuid.UUID,
     adjustment_id: uuid.UUID,
-    actor: uuid.UUID,
     debts: Sequence[LiveDebt],
 ) -> None:
     """Close each debt in full against the adjustment that replaced its revision."""
@@ -242,7 +247,7 @@ async def supersede(
         text(
             "INSERT INTO debt_ledger_entries (workspace_id, debt_id, entry_type, amount,"
             " outstanding_after, expense_adjustment_id, actor_user_id)"
-            " VALUES (:ws, :d, 'supersede', :a, 0, :adj, :me)"
+            " VALUES (:ws, :d, 'supersede', :a, 0, :adj, app.current_user_id())"
         ),
         [
             {
@@ -250,7 +255,6 @@ async def supersede(
                 "d": d.id,
                 "a": -d.outstanding_amount,
                 "adj": adjustment_id,
-                "me": actor,
             }
             for d in debts
         ],
@@ -327,6 +331,11 @@ async def money_has_moved(session: AsyncSession, expense_id: uuid.UUID) -> bool:
 
 async def check_ledger_now(session: AsyncSession) -> None:
     """Run the deferred per-expense ledger check now instead of at commit, so a
-    refusal surfaces here; later writes in the transaction are deferred again."""
+    refusal surfaces here; later writes in the transaction are deferred again.
+
+    ``SET CONSTRAINTS ... IMMEDIATE`` fires every check still pending in the
+    transaction, so this also runs the checks queued by earlier writes of the
+    same transaction (another expense, or a caller's own statements), and a
+    refusal here may be about one of those."""
     await session.execute(text("SET CONSTRAINTS qrza.check_expense IMMEDIATE"))
     await session.execute(text("SET CONSTRAINTS qrza.check_expense DEFERRED"))
