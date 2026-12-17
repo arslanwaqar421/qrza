@@ -1,10 +1,11 @@
+import time
 import uuid
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from qrza.core.money import CurrencyMismatchError, Money
+from qrza.core.money import MAX_EXPENSE_PEOPLE, CurrencyMismatchError, Money
 from qrza.modules.debts.domain.allocation import AllocationError, Debt, allocate_debts
 from qrza.modules.expenses.domain.splits import Participant, SplitMethod, calculate_shares
 from tests.unit.strategies import partition
@@ -95,12 +96,44 @@ def test_rejects_invalid_inputs() -> None:
         allocate_debts({ALI: pkr("1")}, {ALI: Money(100, "USD")})
 
 
+def test_caps_the_number_of_people_on_an_expense() -> None:
+    people = [uuid.UUID(int=i + 1) for i in range(MAX_EXPENSE_PEOPLE + 1)]
+    payments = {people[0]: Money(len(people), "PKR")}
+    with pytest.raises(AllocationError, match="at most"):
+        allocate_debts(payments, {p: Money(1, "PKR") for p in people})
+    allocate_debts(
+        {people[0]: Money(MAX_EXPENSE_PEOPLE, "PKR")},
+        {p: Money(1, "PKR") for p in people[:MAX_EXPENSE_PEOPLE]},
+    )
+
+
+@pytest.mark.parametrize("multiple", [0, 7, 10**10])
+def test_worst_case_at_the_cap_is_fast(multiple: int) -> None:
+    # Half creditors, half debtors, every net X with X = 50k + 25: each debtor's
+    # exact split is k + 0.5 to every creditor, and per-row rounding gives every
+    # tied extra unit to the first 25 creditors, so 625 units must be moved.
+    half = MAX_EXPENSE_PEOPLE // 2
+    amount = Money(half * multiple + half // 2, "PKR")
+    creditors = [uuid.UUID(int=1000 + i) for i in range(half)]
+    debtors = [uuid.UUID(int=1 + i) for i in range(half)]
+    started = time.perf_counter()
+    debts = allocate_debts(dict.fromkeys(creditors, amount), dict.fromkeys(debtors, amount))
+    assert time.perf_counter() - started < 0.5
+    received = dict.fromkeys(creditors, 0)
+    paid = dict.fromkeys(debtors, 0)
+    for debt in debts:
+        assert debt.amount.minor_units in (multiple, multiple + 1)
+        received[debt.creditor] += debt.amount.minor_units
+        paid[debt.debtor] += debt.amount.minor_units
+    assert set(received.values()) == set(paid.values()) == {amount.minor_units}
+
+
 Ledger = tuple[dict[uuid.UUID, Money], dict[uuid.UUID, Money]]
 
 
 @st.composite
-def ledgers(draw: st.DrawFn) -> Ledger:
-    users = draw(st.lists(st.uuids(), min_size=1, max_size=8, unique=True))
+def ledgers(draw: st.DrawFn, max_people: int = 8) -> Ledger:
+    users = draw(st.lists(st.uuids(), min_size=1, max_size=max_people, unique=True))
     # Small totals force many rounding ties; large ones exercise big numbers.
     amount = draw(st.one_of(st.integers(1, 50), st.integers(1, 10**15)))
     payers = draw(
@@ -118,6 +151,16 @@ def ledgers(draw: st.DrawFn) -> Ledger:
 @settings(max_examples=400, deadline=None)
 @given(ledgers())
 def test_allocation_invariants(ledger: Ledger) -> None:
+    check_invariants(ledger)
+
+
+@settings(max_examples=60, deadline=None)
+@given(ledgers(max_people=MAX_EXPENSE_PEOPLE))
+def test_allocation_invariants_up_to_the_cap(ledger: Ledger) -> None:
+    check_invariants(ledger)
+
+
+def check_invariants(ledger: Ledger) -> None:
     payments, shares = ledger
     debts = allocate_debts(payments, shares)
 

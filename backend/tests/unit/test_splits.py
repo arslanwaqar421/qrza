@@ -5,7 +5,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from qrza.core.money import CurrencyMismatchError, Money
+from qrza.core.money import MAX_EXPENSE_PEOPLE, CurrencyMismatchError, Money
 from qrza.modules.expenses.domain.splits import (
     DuplicateParticipantError,
     ExactTotalError,
@@ -16,6 +16,7 @@ from qrza.modules.expenses.domain.splits import (
     Share,
     SplitInputMismatchError,
     SplitMethod,
+    TooManyParticipantsError,
     ZeroAmountError,
     calculate_shares,
 )
@@ -78,6 +79,15 @@ def test_rejects_zero_amount_and_empty_or_duplicate_participants() -> None:
         calculate_shares(pkr("1"), SplitMethod.EQUAL, [Participant(A), Participant(A)])
 
 
+def test_caps_the_number_of_participants() -> None:
+    people = [Participant(uuid.UUID(int=i)) for i in range(MAX_EXPENSE_PEOPLE)]
+    assert len(calculate_shares(pkr("1.00"), SplitMethod.EQUAL, people)) == MAX_EXPENSE_PEOPLE
+    with pytest.raises(TooManyParticipantsError):
+        calculate_shares(
+            pkr("1.00"), SplitMethod.EQUAL, [*people, Participant(uuid.UUID(int=10**6))]
+        )
+
+
 @pytest.mark.parametrize(
     ("method", "participant"),
     [
@@ -125,6 +135,15 @@ def test_rejects_percentages_that_do_not_add_up_to_100() -> None:
         (SplitMethod.SHARES, Participant(A, shares=Decimal("0.00001")), "decimal places"),
         (SplitMethod.SHARES, Participant(A, shares=Decimal(10) ** 8), "too large"),
         (SplitMethod.SHARES, Participant(A, shares=1), "finite"),  # type: ignore[arg-type]
+        (SplitMethod.SHARES, Participant(A, shares=Decimal("1E-99999999")), "too many digits"),
+        (SplitMethod.SHARES, Participant(A, shares=Decimal("1." + "0" * 5000)), "too many digits"),
+        (SplitMethod.SHARES, Participant(A, shares=Decimal("0E+999999999")), "above zero"),
+        (SplitMethod.SHARES, Participant(A, shares=Decimal("0E-999999999")), "above zero"),
+        (
+            SplitMethod.PERCENTAGE,
+            Participant(A, percent=Decimal("1E-99999999")),
+            "too many digits",
+        ),
     ],
 )
 def test_rejects_weights_the_database_cannot_store(
@@ -143,7 +162,7 @@ def test_accepts_the_largest_storable_share_count() -> None:
 @st.composite
 def weighted_splits(draw: st.DrawFn) -> tuple[Money, SplitMethod, list[Participant], list[int]]:
     amount = Money(draw(st.integers(1, 10**12)), draw(st.sampled_from(["PKR", "USD", "JPY"])))
-    users = draw(st.lists(st.uuids(), min_size=1, max_size=10, unique=True))
+    users = draw(st.lists(st.uuids(), min_size=1, max_size=MAX_EXPENSE_PEOPLE, unique=True))
     method = draw(st.sampled_from([SplitMethod.EQUAL, SplitMethod.PERCENTAGE, SplitMethod.SHARES]))
     if method is SplitMethod.EQUAL:
         weights = [1] * len(users)

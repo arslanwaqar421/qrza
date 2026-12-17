@@ -9,7 +9,8 @@ of its exact proportion and the shares add up to the amount exactly.
 
 Inputs follow the database columns: percentages ``numeric(7, 4)`` adding up to
 exactly 100, shares ``numeric(12, 4)`` above zero, exact amounts in the expense
-currency adding up to the amount.
+currency adding up to the amount. A split has at most ``MAX_EXPENSE_PEOPLE``
+participants.
 """
 
 import uuid
@@ -18,7 +19,13 @@ from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
 
-from qrza.core.money import CurrencyMismatchError, Money, scaled_integer
+from qrza.core.money import (
+    MAX_EXPENSE_PEOPLE,
+    CurrencyMismatchError,
+    Money,
+    MoneyError,
+    scaled_integer,
+)
 
 INPUT_SCALE = 4  # decimals of input_percent and input_shares
 _PERCENT_TOTAL = Decimal(100)
@@ -41,6 +48,10 @@ class ZeroAmountError(SplitError):
 
 
 class NoParticipantsError(SplitError):
+    pass
+
+
+class TooManyParticipantsError(SplitError):
     pass
 
 
@@ -88,6 +99,8 @@ def calculate_shares(
         raise ZeroAmountError("an expense amount must be above zero")
     if not participants:
         raise NoParticipantsError("a split needs at least one participant")
+    if len(participants) > MAX_EXPENSE_PEOPLE:
+        raise TooManyParticipantsError(f"a split has at most {MAX_EXPENSE_PEOPLE} participants")
     if len({p.user_id for p in participants}) != len(participants):
         raise DuplicateParticipantError("a person can appear only once in a split")
     _check_inputs(method, participants)
@@ -154,7 +167,10 @@ def _weight(value: Decimal | None, maximum: Decimal, label: str) -> int:
         raise InvalidWeightError(f"each {label} value must be above zero")
     if value > maximum:
         raise InvalidWeightError(f"a {label} value is too large")
-    scaled = scaled_integer(value, INPUT_SCALE)
+    try:
+        scaled = scaled_integer(value, INPUT_SCALE)
+    except MoneyError as exc:
+        raise InvalidWeightError(f"a {label} value has too many digits or decimals") from exc
     if scaled is None:
         raise InvalidWeightError(f"a {label} value has more than {INPUT_SCALE} decimal places")
     return scaled
