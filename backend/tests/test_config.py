@@ -24,7 +24,29 @@ def test_secret_is_not_printed() -> None:
     assert "change-me" not in repr(settings)
 
 
+PRODUCTION_PASSWORDS = {
+    "database_app_password": "app-secret-from-env",
+    "database_migrator_password": "migrator-secret-from-env",
+    "database_readonly_password": "readonly-secret-from-env",
+}
+
+
 def test_openapi_hidden_in_production() -> None:
-    settings = Settings(environment=Environment.PRODUCTION, _env_file=None)  # type: ignore[call-arg]
+    settings = Settings(
+        environment=Environment.PRODUCTION,
+        database_startup_check=False,
+        _env_file=None,  # type: ignore[call-arg]
+        **PRODUCTION_PASSWORDS,  # type: ignore[arg-type]
+    )
     with TestClient(create_app(settings)) as client:
         assert client.get("/openapi.json").status_code == 404
+
+
+def test_production_rejects_local_database_passwords() -> None:
+    with pytest.raises(ValidationError, match="database role passwords"):
+        Settings(environment=Environment.PRODUCTION, _env_file=None)  # type: ignore[call-arg]
+
+
+def test_database_urls_must_use_asyncpg() -> None:
+    with pytest.raises(ValidationError, match="asyncpg"):
+        Settings(migrator_database_url="postgresql://x@y/z", _env_file=None)  # type: ignore[call-arg]

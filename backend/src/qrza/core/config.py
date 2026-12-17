@@ -8,8 +8,12 @@ from enum import StrEnum
 from functools import lru_cache
 from typing import Annotated
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+LOCAL_APP_DB_PASSWORD = "qrza-app-local"  # noqa: S105 - local placeholder, rejected in production
+LOCAL_MIGRATOR_DB_PASSWORD = "qrza-migrator-local"  # noqa: S105
+LOCAL_READONLY_DB_PASSWORD = "qrza-readonly-local"  # noqa: S105
 
 
 class Environment(StrEnum):
@@ -32,10 +36,21 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_json: bool = False
 
-    # PostgreSQL. The API and workers connect as the application role.
-    database_url: str = "postgresql+asyncpg://qrza:qrza@localhost:5432/qrza"
+    # PostgreSQL. The API and workers connect as qrza_app (through PgBouncer when
+    # deployed); migrations connect as qrza_migrator; only `qrza.cli bootstrap-db`
+    # uses the admin (superuser) URL, to create the roles (SAD section 4.3).
+    database_url: str = "postgresql+asyncpg://qrza_app:qrza-app-local@localhost:5432/qrza"
+    migrator_database_url: str | None = None
+    database_admin_url: str | None = None
     database_pool_size: int = Field(default=10, ge=1)
     database_echo: bool = False
+    # Refuse to start if the connected role could bypass row-level security.
+    database_startup_check: bool = True
+
+    # Passwords that bootstrap-db gives the login roles. Local defaults only.
+    database_app_password: SecretStr = SecretStr(LOCAL_APP_DB_PASSWORD)
+    database_migrator_password: SecretStr = SecretStr(LOCAL_MIGRATOR_DB_PASSWORD)
+    database_readonly_password: SecretStr = SecretStr(LOCAL_READONLY_DB_PASSWORD)
 
     # Redis: Celery broker and results, rate limits, short-lived caches.
     redis_url: str = "redis://localhost:6379/0"
@@ -59,12 +74,25 @@ class Settings(BaseSettings):
             return [item.strip() for item in value.split(",") if item.strip()]
         return value
 
-    @field_validator("database_url")
+    @field_validator("database_url", "migrator_database_url", "database_admin_url")
     @classmethod
-    def _require_async_driver(cls, value: str) -> str:
-        if not value.startswith("postgresql+asyncpg://"):
-            raise ValueError("database_url must use the postgresql+asyncpg:// driver")
+    def _require_async_driver(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith("postgresql+asyncpg://"):
+            raise ValueError("database URLs must use the postgresql+asyncpg:// driver")
         return value
+
+    @model_validator(mode="after")
+    def _no_local_passwords_in_production(self) -> "Settings":
+        if self.environment is Environment.PRODUCTION:
+            local = {LOCAL_APP_DB_PASSWORD, LOCAL_MIGRATOR_DB_PASSWORD, LOCAL_READONLY_DB_PASSWORD}
+            for secret in (
+                self.database_app_password,
+                self.database_migrator_password,
+                self.database_readonly_password,
+            ):
+                if secret.get_secret_value() in local:
+                    raise ValueError("database role passwords must be set in production")
+        return self
 
     @property
     def is_production(self) -> bool:

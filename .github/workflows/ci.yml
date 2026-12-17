@@ -30,6 +30,21 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U qrza -d qrza"
           --health-interval 5s --health-timeout 3s --health-retries 20
+      # Tests reach the database as qrza_app through PgBouncer in transaction
+      # mode, as the API does, so tenant context leaks would show up here.
+      pgbouncer:
+        image: edoburu/pgbouncer:v1.24.1-p1
+        env:
+          DB_HOST: postgres
+          DB_PORT: "5432"
+          DB_NAME: qrza
+          DB_USER: qrza_app
+          DB_PASSWORD: qrza-app-ci
+          AUTH_TYPE: scram-sha-256
+          POOL_MODE: transaction
+          MAX_PREPARED_STATEMENTS: "200"
+          LISTEN_PORT: "6432"
+        ports: ["6432:6432"]
       redis:
         image: redis:7-alpine
         ports: ["6379:6379"]
@@ -38,7 +53,12 @@ jobs:
           --health-interval 5s --health-timeout 3s --health-retries 20
     env:
       QRZA_ENVIRONMENT: test
-      QRZA_DATABASE_URL: postgresql+asyncpg://qrza:qrza-ci@localhost:5432/qrza
+      QRZA_DATABASE_URL: postgresql+asyncpg://qrza_app:qrza-app-ci@localhost:6432/qrza
+      QRZA_MIGRATOR_DATABASE_URL: postgresql+asyncpg://qrza_migrator:qrza-migrator-ci@localhost:5432/qrza
+      QRZA_DATABASE_ADMIN_URL: postgresql+asyncpg://qrza:qrza-ci@localhost:5432/qrza
+      QRZA_DATABASE_APP_PASSWORD: qrza-app-ci
+      QRZA_DATABASE_MIGRATOR_PASSWORD: qrza-migrator-ci
+      QRZA_DATABASE_READONLY_PASSWORD: qrza-readonly-ci
       QRZA_REDIS_URL: redis://localhost:6379/0
       QRZA_RUN_INTEGRATION: "1"
     steps:
