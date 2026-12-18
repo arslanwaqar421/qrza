@@ -6,11 +6,14 @@ import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
 import { api } from "@/lib/client/api";
-import { GroupContext, useGroup } from "@/lib/client/group";
+import { GroupContext, useCanManageGroup, useGroup } from "@/lib/client/group";
 import { canOversee } from "@/lib/client/permissions";
 import type { Group } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
+
+import { Balances } from "./balances";
+import { Participants } from "./participants";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -20,6 +23,7 @@ export function GroupView() {
   const oversight = useSearchParams().get("view") === "oversight" && canOversee(workspace);
   const readQuery = oversight ? "?oversight=true" : "";
   const valid = UUID.test(groupId);
+  const [round, setRound] = useState(0);
   const { load, reload } = useLoad<Group>(
     valid ? `/workspaces/${workspace.id}/groups/${groupId}${readQuery}` : null,
   );
@@ -41,16 +45,11 @@ export function GroupView() {
         </h2>
         {oversight && <p className="muted">You&apos;re viewing this group as a workspace admin. It is read-only here.</p>}
         <GroupDetails />
+        <Participants onChanged={() => setRound((r) => r + 1)} />
+        <Balances round={round} />
       </section>
     </GroupContext.Provider>
   );
-}
-
-/** True when the current user may change the group (never through oversight). */
-export function useCanManageGroup(): boolean {
-  const { workspace } = useWorkspace();
-  const { group, oversight } = useGroup();
-  return !oversight && group.is_manager && group.status === "active" && workspace.status === "active";
 }
 
 function GroupDetails() {

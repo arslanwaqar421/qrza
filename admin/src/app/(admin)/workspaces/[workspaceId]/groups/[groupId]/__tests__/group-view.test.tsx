@@ -12,9 +12,12 @@ import { GroupView } from "../group-view";
 
 let search = "";
 vi.mock("next/navigation", () => ({
+  useRouter: () => ({ replace: vi.fn() }),
   useParams: () => ({ groupId: GROUP_ID }),
   useSearchParams: () => new URLSearchParams(search),
 }));
+
+vi.mock("@/lib/client/session", () => ({ useAccount: () => ({ id: "me", display_name: "Arslan" }) }));
 
 afterEach(() => {
   cleanup();

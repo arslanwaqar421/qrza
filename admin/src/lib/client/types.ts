@@ -64,3 +64,23 @@ export interface Group {
   /** True when the current user may rename, archive and change participants. */
   is_manager: boolean;
 }
+
+export interface Participant {
+  user_id: string;
+  display_name: string;
+  role: "manager" | "member" | "viewer" | "external";
+  status: "active" | "left" | "removed";
+  joined_at: string;
+}
+
+export interface Balance {
+  user_id: string;
+  display_name: string | null;
+  /** Signed decimal: positive when the person is owed, negative when they owe. */
+  net: string;
+}
+
+export interface GroupBalances {
+  currency: string;
+  items: Balance[];
+}
