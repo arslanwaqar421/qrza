@@ -193,3 +193,54 @@ export interface Settlement {
   responded_at: string | null;
   response_note: string | null;
 }
+
+export type DebtStatus = "open" | "partially_settled" | "settled" | "superseded" | "written_off";
+
+/** One debt between two people from an expense (API spec 9.1). */
+export interface Debt {
+  id: string;
+  group_id: string;
+  expense_id: string;
+  expense_title: string | null;
+  debtor: Person;
+  creditor: Person;
+  original: Money;
+  current: Money;
+  outstanding: Money;
+  status: DebtStatus;
+  created_at: string;
+  settled_at: string | null;
+}
+
+export interface LedgerEntry {
+  entry_type: "origination" | "settlement" | "supersede" | "write_off";
+  /** Signed decimal: "-50.00" pays the debt down. */
+  amount: string;
+  outstanding_after: string;
+  settlement_id: string | null;
+  actor_id: string;
+  created_at: string;
+}
+
+export interface DebtSettlement {
+  id: string;
+  amount: string;
+  method: string;
+  status: string;
+  created_at: string;
+}
+
+export interface DebtDetail extends Debt {
+  entries: LedgerEntry[];
+  settlements: DebtSettlement[];
+}
+
+export interface MyBalances {
+  currency: string;
+  owed_to_me: string;
+  i_owe: string;
+  /** Signed: positive when others owe the current user more than they owe. */
+  net: string;
+  /** Signed per person: positive when they owe the current user. */
+  people: { person: Person; net: string }[];
+}

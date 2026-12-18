@@ -1,4 +1,4 @@
-import type { Expense, Workspace, WorkspaceRole } from "./types";
+import type { Debt, DebtSettlement, Expense, Workspace, WorkspaceRole } from "./types";
 
 /**
  * What the UI offers to whom (API Specification, section 3.2). These only hide
@@ -98,5 +98,26 @@ export function canChangeExpense(
     expense.status === "active" &&
     !expense.has_completed_settlements &&
     (expense.created_by.id === userId || ADMINS.includes(workspace.role))
+  );
+}
+
+/**
+ * Write off a debt: only the workspace Owner, never on a debt they owe
+ * themselves, only while it is open or partly paid and no payment on it is
+ * waiting for an answer, and never through oversight (backend debts service).
+ */
+export function canWriteOffDebt(
+  workspace: Workspace,
+  debt: Pick<Debt, "status" | "debtor"> & { settlements: Pick<DebtSettlement, "status">[] },
+  userId: string,
+  oversight: boolean,
+): boolean {
+  return (
+    active(workspace) &&
+    workspace.role === "owner" &&
+    !oversight &&
+    debt.debtor.id !== userId &&
+    (debt.status === "open" || debt.status === "partially_settled") &&
+    !debt.settlements.some((s) => s.status === "pending")
   );
 }

@@ -73,6 +73,9 @@ export function ExpenseView() {
 }
 
 function ExpenseDetails({ expense }: { expense: Expense }) {
+  const { workspace } = useWorkspace();
+  const { oversight } = useGroup();
+  const view = oversight ? "?view=oversight" : "";
   const names = useParticipantNames();
   const name = (id: string) => names?.get(id) ?? "Former participant";
   const currency = expense.amount.currency;
@@ -136,7 +139,9 @@ function ExpenseDetails({ expense }: { expense: Expense }) {
               {expense.debts.map((debt) => (
                 <tr key={debt.id}>
                   <td>
-                    {name(debt.debtor_id)} owes {name(debt.creditor_id)}
+                    <Link href={`/workspaces/${workspace.id}/debts/${debt.id}${view}`}>
+                      {name(debt.debtor_id)} owes {name(debt.creditor_id)}
+                    </Link>
                   </td>
                   <td>
                     {currency} {amountText(debt.outstanding)}

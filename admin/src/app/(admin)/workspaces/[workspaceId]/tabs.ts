@@ -13,6 +13,7 @@ export function workspaceTabs(workspace: Workspace): Tab[] {
     { path: "", label: "Settings" },
     { path: "/members", label: "Members" },
     { path: "/groups", label: "Groups" },
+    { path: "/debts", label: "Debts" },
     { path: "/categories", label: "Categories" },
     ...(canManageInvitations(workspace) ? [{ path: "/invitations", label: "Invitations" }] : []),
   ];
