@@ -14,8 +14,11 @@ yearly) every ``interval_count`` periods from ``start_date``, until
   acting only as the creator, can still pause a template whose creator lost
   access; the API answers by group access).
 - Adding: a participant who can write in the group (never a Viewer), while the
-  group is writable; at most 50 templates that have not ended per group, and 10
-  per creator in a group.
+  group is writable, with a start date from yesterday to a year ahead (UTC days;
+  it is first due on that date, with nothing skipped); at most 50 templates that
+  have not ended per group, 10 per creator in a group, 30 per creator in a
+  workspace and 200 per workspace (``app.recurring_workspace_full``, a
+  read-only SECURITY DEFINER count, since a member cannot see every group's).
 - Changing: the creator, or an Owner or Admin, who can write in the group, while
   it is writable. Only the creator changes the template and the schedule (every
   occurrence is posted in their name) or counts failures; an Owner or Admin may
@@ -31,7 +34,8 @@ key keeps one expense per template and date, so a rerun never posts twice. Only
 the template's creator links, an expense they created, while it is active.
 
 The worker finds due templates with ``app.due_recurring_expenses`` (read-only,
-SECURITY DEFINER, ids only), then acts in each template's workspace as its
+SECURITY DEFINER, ids only; at most 20 per workspace per call, taken in turns
+across workspaces, so no workspace holds up the others), then acts in each template's workspace as its
 creator, under row-level security. After three failures in a row it pauses the
 template; ``notify_recurring_failed`` (as the caller, like the other notify_*
 triggers) then tells the creator. That notification goes to the actor
@@ -52,7 +56,11 @@ depends_on: str | Sequence[str] | None = None
 
 MAX_PER_GROUP = 50
 MAX_PER_CREATOR = 10
+MAX_PER_CREATOR_IN_WORKSPACE = 30
+MAX_PER_WORKSPACE = 200
 MAX_SKIPS = 24
+# Due templates per workspace that one call of the due function returns.
+DUE_PER_WORKSPACE = 20
 
 TABLES_SQL = f"""
 CREATE TABLE qrza.recurring_expenses (
@@ -117,7 +125,14 @@ BEGIN
         IF NOT app.group_is_writable(NEW.group_id) THEN
             RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
         END IF;
-        PERFORM pg_advisory_xact_lock(hashtextextended('recurring:' || NEW.group_id::text, 0));
+        -- Same slack as the API: a day behind UTC at most, a year ahead.
+        IF NEW.start_date < ((now() AT TIME ZONE 'UTC') - interval '12 hours')::date
+           OR NEW.start_date > (now() AT TIME ZONE 'UTC')::date + 366 THEN
+            RAISE EXCEPTION 'the start date is out of range' USING ERRCODE = 'check_violation';
+        END IF;
+        -- One lock per workspace serialises the counts below (the group's too).
+        PERFORM pg_advisory_xact_lock(
+            hashtextextended('recurring-workspace:' || NEW.workspace_id::text, 0));
         IF (SELECT count(*) FROM qrza.recurring_expenses r
             WHERE r.group_id = NEW.group_id AND r.status <> 'ended') >= {MAX_PER_GROUP} THEN
             RAISE EXCEPTION 'too many recurring expenses in this group'
@@ -129,7 +144,19 @@ BEGIN
             RAISE EXCEPTION 'too many recurring expenses of yours in this group'
                 USING ERRCODE = 'check_violation';
         END IF;
+        IF (SELECT count(*) FROM qrza.recurring_expenses r
+            WHERE r.workspace_id = NEW.workspace_id AND r.created_by = app.current_user_id()
+              AND r.status <> 'ended') >= {MAX_PER_CREATOR_IN_WORKSPACE} THEN
+            RAISE EXCEPTION 'too many recurring expenses of yours in this workspace'
+                USING ERRCODE = 'check_violation';
+        END IF;
+        IF app.recurring_workspace_full() THEN
+            RAISE EXCEPTION 'too many recurring expenses in this workspace'
+                USING ERRCODE = 'check_violation';
+        END IF;
         NEW.created_by := app.current_user_id();
+        NEW.next_occurrence := NEW.start_date;
+        NEW.skipped_dates := '{{}}';
         NEW.status := 'active';
         NEW.failure_count := 0;
         NEW.last_error_code := NULL;
@@ -221,19 +248,39 @@ TRIGGER_FUNCTIONS = ("app.guard_recurring_expense()", "app.notify_recurring_fail
 
 # For the worker only: which active templates are due, across workspaces. It
 # returns ids and the creator, never the template, and reads nothing else; a
-# session acting as a user gets nothing.
+# session acting as a user gets nothing. Fair between workspaces: at most
+# DUE_PER_WORKSPACE each, taken in turns (every workspace's oldest due first,
+# then every workspace's second, ...), so one busy workspace cannot crowd out
+# the rest.
 DUE_FN = "app.due_recurring_expenses(integer)"
-DUE_SQL = """
+# For the guard: whether the current workspace already holds MAX_PER_WORKSPACE
+# templates that have not ended. A member cannot see every group's, so the guard
+# (run as the caller) asks this read-only definer, which answers only yes or no
+# and only for the caller's own workspace.
+FULL_FN = "app.recurring_workspace_full()"
+DUE_SQL = f"""
 CREATE FUNCTION app.due_recurring_expenses(p_limit integer)
 RETURNS TABLE (id uuid, workspace_id uuid, created_by uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT r.id, r.workspace_id, r.created_by FROM qrza.recurring_expenses r
-    WHERE app.current_user_id() IS NULL
-      AND r.status = 'active' AND r.next_occurrence <= (now() AT TIME ZONE 'UTC')::date
-    ORDER BY r.next_occurrence, r.id
+    SELECT d.id, d.workspace_id, d.created_by FROM (
+        SELECT r.id, r.workspace_id, r.created_by, r.next_occurrence,
+               row_number() OVER (PARTITION BY r.workspace_id
+                                  ORDER BY r.next_occurrence, r.id) AS turn
+        FROM qrza.recurring_expenses r
+        WHERE app.current_user_id() IS NULL
+          AND r.status = 'active' AND r.next_occurrence <= (now() AT TIME ZONE 'UTC')::date
+    ) d
+    WHERE d.turn <= {DUE_PER_WORKSPACE}
+    ORDER BY d.turn, d.next_occurrence, d.id
     LIMIT least(greatest(coalesce(p_limit, 0), 0), 1000)
 $$;
-"""
+
+CREATE FUNCTION app.recurring_workspace_full() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT count(*) >= {MAX_PER_WORKSPACE} FROM qrza.recurring_expenses r
+    WHERE r.workspace_id = app.current_workspace() AND r.status <> 'ended'
+$$;
+"""  # noqa: S608
 
 POLICIES_SQL = """
 CREATE POLICY recurring_expenses_select ON qrza.recurring_expenses FOR SELECT TO qrza_app
@@ -322,9 +369,10 @@ def upgrade() -> None:
     # As in 0016: qrza_policy needs CREATE on the schema only to take ownership.
     op.execute("GRANT CREATE ON SCHEMA app TO qrza_policy")
     _run(DUE_SQL)
-    op.execute(f"REVOKE ALL ON FUNCTION {DUE_FN} FROM PUBLIC")
-    op.execute(f"GRANT EXECUTE ON FUNCTION {DUE_FN} TO qrza_app")
-    op.execute(f"ALTER FUNCTION {DUE_FN} OWNER TO qrza_policy")
+    for fn in (DUE_FN, FULL_FN):
+        op.execute(f"REVOKE ALL ON FUNCTION {fn} FROM PUBLIC")
+        op.execute(f"GRANT EXECUTE ON FUNCTION {fn} TO qrza_app")
+        op.execute(f"ALTER FUNCTION {fn} OWNER TO qrza_policy")
     op.execute("REVOKE CREATE ON SCHEMA app FROM qrza_policy")
 
     # Not for reports, so qrza_readonly gets nothing; qrza_app deletes nothing.
@@ -338,5 +386,5 @@ def downgrade() -> None:
     op.execute(f"DROP FUNCTION {DUE_FN}")
     op.execute("DROP TABLE qrza.recurring_occurrences")
     op.execute("DROP TABLE qrza.recurring_expenses")
-    for fn in TRIGGER_FUNCTIONS:
+    for fn in (*TRIGGER_FUNCTIONS, FULL_FN):
         op.execute(f"DROP FUNCTION {fn}")

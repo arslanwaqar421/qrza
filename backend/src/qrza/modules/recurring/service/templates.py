@@ -46,6 +46,8 @@ from qrza.modules.recurring.domain.errors import (
     TemplateLimitError,
     TooManySkipsError,
     VersionConflictError,
+    WorkspaceCreatorLimitError,
+    WorkspaceLimitError,
 )
 from qrza.modules.recurring.domain.model import RecurringExpense
 from qrza.modules.recurring.domain.schedule import MAX_SKIPS, Rule, Schedule
@@ -64,6 +66,9 @@ LATEST_DATE = date(2100, 12, 31)
 # Our own trigger messages (migration 0022), matched exactly.
 _MESSAGES: dict[str, type[RecurringError]] = {
     "group not found": RecurringNotFoundError,
+    "the start date is out of range": InvalidScheduleError,
+    "too many recurring expenses in this workspace": WorkspaceLimitError,
+    "too many recurring expenses of yours in this workspace": WorkspaceCreatorLimitError,
     "the group is archived": GroupArchivedError,
     "the recurring expense has ended": RecurringEndedError,
     "too many recurring expenses in this group": TemplateLimitError,
