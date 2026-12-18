@@ -139,7 +139,7 @@ cd mobile
 cp .env.example .env
 npm install
 npx expo start       # open with Expo Go, or press a / i for an emulator
-npm run lint && npm run typecheck
+npm run lint && npm run typecheck && npm test
 ```
 
 On a real phone, set `EXPO_PUBLIC_QRZA_API_URL` to your computer's LAN address
@@ -154,7 +154,7 @@ every pull request:
 - Backend: ruff, mypy, import-linter, and pytest against real PostgreSQL and Redis
   (including an Alembic upgrade and downgrade round trip).
 - Admin: ESLint, TypeScript and a production build.
-- Mobile: ESLint and TypeScript.
+- Mobile: ESLint, TypeScript, Jest and an Android release bundle.
 
 ## Decisions and specs
 
