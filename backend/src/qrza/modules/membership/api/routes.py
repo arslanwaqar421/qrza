@@ -5,9 +5,11 @@ the same 404 as for a workspace that does not exist):
 
 - members: any member lists them (name and role, never an email); Owner and
   Admin change roles and remove people as the role matrix allows; anyone but
-  the Owner leaves.
+  the Owner leaves. The list takes ``limit`` (1 to 200) and ``offset`` and
+  answers ``next_offset``. Role changes, removals and leaving are rate limited
+  per user.
 - invitations: Owner and Admin create, list and revoke them. Creating is rate
-  limited per workspace and per user.
+  limited per workspace and per user, revoking per user.
 
 /api/v1/invitations/accept joins the workspace of a token the caller holds. It
 is rate limited per user and per client IP, and every refusal is the same
@@ -17,8 +19,9 @@ whose own email is not verified.
 
 import uuid
 from datetime import UTC, datetime
+from typing import Annotated
 
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, Query, Request, Response, status
 from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
@@ -50,11 +53,27 @@ router = APIRouter(tags=["membership"])
 ACCEPT_PER_USER = 10
 ACCEPT_PER_IP = 30
 INVITE_PER_USER = 10
+INVITE_REVOKE_PER_USER = 60
+ROLE_CHANGE_PER_USER = 60
+MEMBER_REMOVE_PER_USER = 60
+LEAVE_PER_USER = 30
 # Per hour.
 INVITE_PER_WORKSPACE = 30
 HOUR = 3600
 
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+
+PAGE_MAX = 200
+OFFSET_MAX = 10_000
+
+Limit = Annotated[int, Query(ge=1, le=PAGE_MAX)]
+Offset = Annotated[int, Query(ge=0, le=OFFSET_MAX)]
+
+
+async def _limit(request: Request, user_id: uuid.UUID, action: str, limit: int) -> None:
+    """Count one ``action`` against the caller's per-minute limit (429 past it)."""
+    redis: Redis = request.app.state.redis
+    await enforce(redis, [RateRule(f"{action}:user", str(user_id), limit)])
 
 
 def _api_error(error: MembershipError) -> ApiError:
@@ -90,15 +109,18 @@ def _invitation(invitation: Invitation, now: datetime) -> InvitationResponse:
 
 
 @router.get("/workspaces/{workspace_id}/members", response_model=MemberListResponse)
-async def list_members(scope: WorkspaceSession) -> MemberListResponse:
-    found = await members.list_members(scope)
-    return MemberListResponse(items=[_member(m) for m in found])
+async def list_members(
+    scope: WorkspaceSession, limit: Limit = 50, offset: Offset = 0
+) -> MemberListResponse:
+    found, next_offset = await members.list_members(scope, limit, offset)
+    return MemberListResponse(items=[_member(m) for m in found], next_offset=next_offset)
 
 
 @router.patch("/workspaces/{workspace_id}/members/{user_id}", response_model=MemberResponse)
 async def change_role(
-    user_id: uuid.UUID, body: ChangeRoleRequest, scope: WorkspaceSession
+    user_id: uuid.UUID, body: ChangeRoleRequest, scope: WorkspaceSession, request: Request
 ) -> MemberResponse:
+    await _limit(request, scope.user_id, "member_role_change", ROLE_CHANGE_PER_USER)
     try:
         return _member(await members.change_role(scope, user_id, body.role))
     except MembershipError as error:
@@ -108,7 +130,8 @@ async def change_role(
 @router.delete(
     "/workspaces/{workspace_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT
 )
-async def remove_member(user_id: uuid.UUID, scope: WorkspaceSession) -> Response:
+async def remove_member(user_id: uuid.UUID, scope: WorkspaceSession, request: Request) -> Response:
+    await _limit(request, scope.user_id, "member_remove", MEMBER_REMOVE_PER_USER)
     try:
         await members.remove_member(scope, user_id)
     except MembershipError as error:
@@ -117,7 +140,8 @@ async def remove_member(user_id: uuid.UUID, scope: WorkspaceSession) -> Response
 
 
 @router.post("/workspaces/{workspace_id}/leave", status_code=status.HTTP_204_NO_CONTENT)
-async def leave(scope: WorkspaceSession) -> Response:
+async def leave(scope: WorkspaceSession, request: Request) -> Response:
+    await _limit(request, scope.user_id, "workspace_leave", LEAVE_PER_USER)
     try:
         await members.leave(scope)
     except MembershipError as error:
@@ -178,8 +202,9 @@ async def list_invitations(scope: WorkspaceSession) -> InvitationListResponse:
     response_model=InvitationResponse,
 )
 async def revoke_invitation(
-    invitation_id: uuid.UUID, scope: WorkspaceSession
+    invitation_id: uuid.UUID, scope: WorkspaceSession, request: Request
 ) -> InvitationResponse:
+    await _limit(request, scope.user_id, "invitation_revoke", INVITE_REVOKE_PER_USER)
     try:
         revoked = await invitations.revoke_invitation(scope, invitation_id)
     except MembershipError as error:

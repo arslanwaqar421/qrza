@@ -23,6 +23,15 @@ from qrza.modules.membership.api.routes import (
     ACCEPT_PER_USER,
     INVITE_PER_USER,
     INVITE_PER_WORKSPACE,
+    INVITE_REVOKE_PER_USER,
+    LEAVE_PER_USER,
+    MEMBER_REMOVE_PER_USER,
+    ROLE_CHANGE_PER_USER,
+)
+from qrza.modules.tenancy.api.routes import (
+    WORKSPACE_ARCHIVE_PER_USER,
+    WORKSPACE_CREATE_PER_USER,
+    WORKSPACE_UPDATE_PER_USER,
 )
 
 from .helpers import Draft, Sessions, add_participant, make_group, post_expense
@@ -317,7 +326,84 @@ async def test_a_personal_workspace_cannot_be_archived_or_shared(api: Api) -> No
     assert (invited.status_code, invited.json()["code"]) == (409, "personal_workspace")
 
 
+async def test_the_workspace_list_is_paged(api: Api) -> None:
+    owner = await api.person()
+    made = [(await api.workspace(owner, name=f"Flat {n}"))["id"] for n in range(2)]
+    everything = (await api.call("GET", "/workspaces", owner)).json()
+    assert (len(everything["items"]), everything["next_offset"]) == (3, None)
+    first = (await api.call("GET", "/workspaces?limit=2", owner)).json()
+    assert first["next_offset"] == 2
+    rest = (await api.call("GET", "/workspaces?limit=2&offset=2", owner)).json()
+    assert rest["next_offset"] is None
+    paged = [w["id"] for w in first["items"] + rest["items"]]
+    assert paged == [w["id"] for w in everything["items"]]
+    assert paged[1:] == made
+    for query in ("limit=0", "limit=201", "offset=-1", "offset=10001", "limit=x"):
+        response = await api.call("GET", f"/workspaces?{query}", owner)
+        assert (response.status_code, response.json()["code"]) == (422, "validation_failed")
+
+
+async def test_workspace_writes_are_rate_limited(api: Api, team: Team) -> None:
+    creator = await api.person()
+    for _ in range(WORKSPACE_CREATE_PER_USER):
+        assert (await api.call("POST", "/workspaces", creator, {"name": "Flat"})).status_code == 201
+    limited = await api.call("POST", "/workspaces", creator, {"name": "Flat"})
+    assert (limited.status_code, limited.json()["code"]) == (429, "rate_limited")
+    assert "retry-after" in limited.headers
+    # Refused attempts count too.
+    path = f"/workspaces/{team.ws}"
+    for _ in range(WORKSPACE_UPDATE_PER_USER):
+        assert (await api.call("PATCH", path, team.viewer, {"name": "X"})).status_code == 403
+    assert (await api.call("PATCH", path, team.viewer, {"name": "X"})).status_code == 429
+    for _ in range(WORKSPACE_ARCHIVE_PER_USER):
+        assert (await api.call("POST", f"{path}/archive", team.member)).status_code == 403
+    assert (await api.call("POST", f"{path}/archive", team.member)).status_code == 429
+    # Per user: someone else is not held back.
+    renamed = await api.call("PATCH", path, team.owner, {"name": "Flat 5C"})
+    assert renamed.status_code == 200
+
+
 # ---------------------------------------------------------------- members
+
+
+async def test_the_member_list_is_paged(api: Api, team: Team) -> None:
+    path = f"/workspaces/{team.ws}/members"
+    everything = (await api.call("GET", path, team.viewer)).json()
+    assert (len(everything["items"]), everything["next_offset"]) == (4, None)
+    first = (await api.call("GET", f"{path}?limit=3", team.viewer)).json()
+    assert (len(first["items"]), first["next_offset"]) == (3, 3)
+    rest = (await api.call("GET", f"{path}?limit=3&offset=3", team.viewer)).json()
+    assert (len(rest["items"]), rest["next_offset"]) == (1, None)
+    assert [m["id"] for m in first["items"] + rest["items"]] == [
+        m["id"] for m in everything["items"]
+    ]
+    for query in ("limit=0", "limit=201", "offset=-1", "offset=10001"):
+        response = await api.call("GET", f"{path}?{query}", team.viewer)
+        assert (response.status_code, response.json()["code"]) == (422, "validation_failed")
+
+
+async def test_membership_writes_are_rate_limited(api: Api, team: Team) -> None:
+    ws = f"/workspaces/{team.ws}"
+    member = f"{ws}/members/{team.member.id}"
+    invitation = (await api.invite(team.ws, team.owner)).json()
+    revoke = f"{ws}/invitations/{invitation['id']}/revoke"
+    # Refused attempts count against the caller like any other.
+    for method, path, body, per_minute in (
+        ("PATCH", member, {"role": "viewer"}, ROLE_CHANGE_PER_USER),
+        ("DELETE", member, None, MEMBER_REMOVE_PER_USER),
+        ("POST", revoke, None, INVITE_REVOKE_PER_USER),
+    ):
+        for _ in range(per_minute):
+            assert (await api.call(method, path, team.viewer, body)).status_code == 403
+        limited = await api.call(method, path, team.viewer, body)
+        assert (limited.status_code, limited.json()["code"]) == (429, "rate_limited")
+        assert "retry-after" in limited.headers
+    for _ in range(LEAVE_PER_USER):
+        assert (await api.call("POST", f"{ws}/leave", team.owner)).status_code == 409
+    assert (await api.call("POST", f"{ws}/leave", team.owner)).status_code == 429
+    # Per user: the Owner still revokes, and the member still leaves.
+    assert (await api.call("POST", revoke, team.admin)).status_code == 200
+    assert (await api.call("POST", f"{ws}/leave", team.member)).status_code == 204
 
 
 async def test_members_list_names_and_roles_but_no_emails(api: Api, team: Team) -> None:

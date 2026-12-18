@@ -70,14 +70,16 @@ async def member_role(session: AsyncSession, workspace_id: uuid.UUID) -> str | N
     return str(role) if role is not None else None
 
 
-async def list_mine(session: AsyncSession) -> list[WorkspaceRow]:
+async def list_mine(session: AsyncSession, limit: int, offset: int) -> list[WorkspaceRow]:
     rows = await session.execute(
         text(
             f"SELECT {_COLUMNS} FROM workspaces w"  # noqa: S608 - fixed column list
             " JOIN workspace_members m ON m.workspace_id = w.id"
             " WHERE m.user_id = app.current_user_id() AND m.status = 'active'"
             " ORDER BY w.type = 'personal' DESC, w.created_at, w.id"
-        )
+            " LIMIT :limit OFFSET :offset"
+        ),
+        {"limit": limit, "offset": offset},
     )
     return [_workspace(row) for row in rows]
 

@@ -36,6 +36,7 @@ class MemberResponse(BaseModel):
 
 class MemberListResponse(BaseModel):
     items: list[MemberResponse]
+    next_offset: int | None = None
 
 
 class ChangeRoleRequest(_Body):

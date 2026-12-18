@@ -45,8 +45,11 @@ def _member(row: Any) -> MemberRow:
     )
 
 
-async def list_active(session: AsyncSession) -> list[MemberRow]:
-    rows = await session.execute(text(f"{_SELECT} ORDER BY m.joined_at, m.user_id"))
+async def list_active(session: AsyncSession, limit: int, offset: int) -> list[MemberRow]:
+    rows = await session.execute(
+        text(f"{_SELECT} ORDER BY m.joined_at, m.user_id LIMIT :limit OFFSET :offset"),
+        {"limit": limit, "offset": offset},
+    )
     return [_member(row) for row in rows]
 
 
