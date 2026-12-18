@@ -51,6 +51,15 @@ const RELOAD_ON = new Set([
 const ALREADY_SAVED =
   "A payment from this screen was already saved. Check Settle up before recording another.";
 
+/**
+ * The key of a payment sent without a definite answer (a lost reply, a
+ * timeout, a server error), by debt, for as long as the app runs. Leaving and
+ * opening the screen again then tries with the same key, so a payment saved
+ * behind a lost reply is never recorded twice. A key is dropped once a request
+ * with it is answered: saved, or refused with a 4xx.
+ */
+const unansweredKeys = new Map<string, string>();
+
 function announce(message: string) {
   AccessibilityInfo.announceForAccessibility(message);
 }
@@ -131,15 +140,20 @@ export default function RecordPayment() {
       announce(checked.first);
       return;
     }
-    key.current ??= newIdempotencyKey();
+    key.current ??= unansweredKeys.get(debtId) ?? newIdempotencyKey();
+    unansweredKeys.set(debtId, key.current);
     inFlight.current = true;
     setSaving(true);
     try {
       const recorded = await recordSettlement(workspaceId, checked.body, key.current);
+      unansweredKeys.delete(debtId);
       key.current = null;
       setDone(recorded);
       announce(resultText(recorded));
     } catch (error) {
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+        unansweredKeys.delete(debtId);
+      }
       const code = error instanceof ApiError ? error.code : null;
       if (code === "idempotency_key_reused" || code === "group_archived") {
         // The key stays: no new key may send this again from here.

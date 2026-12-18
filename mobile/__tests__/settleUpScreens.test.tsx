@@ -1,3 +1,4 @@
+import { router } from "expo-router";
 import { act, fireEvent, renderRouter, screen, waitFor } from "expo-router/testing-library";
 import { Alert, type AlertButton } from "react-native";
 
@@ -575,6 +576,14 @@ describe("archived groups and screen readers", () => {
 describe("recording a payment", () => {
   const recordCalls = () => callsTo("/workspaces/w1/settlements", "POST");
 
+  /** Leave the payment screen for Settle up, then open it again as a new screen. */
+  async function reopenPayment() {
+    await act(async () => router.replace(settleUrl));
+    await waitFor(() => expect(screen).toHavePathname(settleUrl));
+    await act(async () => router.push(payUrl));
+    await waitFor(() => expect(screen).toHavePathname(payUrl));
+  }
+
   it("records the whole amount by default, with a key, and says it completed", async () => {
     serve();
     await renderRouter("src/app", { initialUrl: settleUrl });
@@ -744,6 +753,73 @@ describe("recording a payment", () => {
     expect(calls).toHaveLength(2);
     expect(calls[1].idempotencyKey).toBe(calls[0].idempotencyKey);
     expect(calls[1].body).toMatchObject({ amount: { amount: "450.00", currency: "PKR" } });
+  });
+
+  it("keeps an unanswered key when the screen is left and opened again", async () => {
+    let lost = true;
+    serve({
+      extra: (path, options) => {
+        if (path === "/workspaces/w1/settlements" && options.method === "POST" && lost) {
+          // Maybe saved on the server, but the reply never arrived.
+          lost = false;
+          throw new NetworkError("timeout");
+        }
+        return undefined;
+      },
+    });
+    await renderRouter("src/app", { initialUrl: payUrl });
+    await fireEvent.press(await screen.findByRole("radio", { name: "Cash" }));
+    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "200");
+    await fireEvent.press(screen.getByRole("button", { name: "Record payment" }));
+    expect(
+      await screen.findByText("Can't reach QRZA. Check your connection and try again."),
+    ).toBeTruthy();
+    await reopenPayment();
+    await fireEvent.press(await screen.findByRole("radio", { name: "Cash" }));
+    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "200");
+    await fireEvent.press(screen.getByRole("button", { name: "Record payment" }));
+    expect(await screen.findByText("Payment recorded. The debt has gone down.")).toBeTruthy();
+
+    // Once saved, the next payment on this debt gets a key of its own.
+    await reopenPayment();
+    await fireEvent.press(await screen.findByRole("radio", { name: "Cash" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Record payment" }));
+    expect(await screen.findByText("Payment recorded. The debt has gone down.")).toBeTruthy();
+    const keys = recordCalls().map((call) => (call[1] as RequestOptions).idempotencyKey);
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toMatch(KEY);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).toMatch(KEY);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it("drops a key refused with a 4xx, so the screen opened again starts afresh", async () => {
+    let refuse = true;
+    serve({
+      extra: (path, options) => {
+        if (path === "/workspaces/w1/settlements" && options.method === "POST" && refuse) {
+          refuse = false;
+          throw new ApiError(422, "settlement_exceeds_outstanding", "server words");
+        }
+        return undefined;
+      },
+    });
+    await renderRouter("src/app", { initialUrl: payUrl });
+    await fireEvent.press(await screen.findByRole("radio", { name: "Cash" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Record payment" }));
+    expect(
+      await screen.findByText(
+        "That's more than is still owed on this debt, counting payments waiting to be confirmed.",
+      ),
+    ).toBeTruthy();
+    await reopenPayment();
+    await fireEvent.press(await screen.findByRole("radio", { name: "Cash" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Record payment" }));
+    expect(await screen.findByText("Payment recorded. The debt has gone down.")).toBeTruthy();
+    const keys = recordCalls().map((call) => (call[1] as RequestOptions).idempotencyKey);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toMatch(KEY);
+    expect(keys[1]).not.toBe(keys[0]);
   });
 
   it.each([
