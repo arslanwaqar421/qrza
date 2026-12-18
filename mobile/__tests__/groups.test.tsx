@@ -1,7 +1,7 @@
 import { act, fireEvent, renderRouter, screen, waitFor } from "expo-router/testing-library";
 import { Alert, type AlertButton } from "react-native";
 
-import { ApiError } from "../src/api/errors";
+import { ApiError, TooManyItemsError } from "../src/api/errors";
 import {
   canCreateGroup,
   canManageGroup,
@@ -127,13 +127,12 @@ describe("groups API and rules", () => {
     expect(mockSession.authorized.mock.calls[1][1]?.query).toEqual({ limit: 200, offset: 200 });
   });
 
-  it("stops after 10 pages when the next page never ends", async () => {
+  it("stops after 10 pages with an error when the next page never ends", async () => {
     mockApi.handler = (_path, options) => ({
       items: [{ ...trip, id: `g${String(options.query?.offset)}` }],
       next_offset: Number(options.query?.offset ?? 0) + 200,
     });
-    const found = await listGroups("w1");
-    expect(found).toHaveLength(10);
+    await expect(listGroups("w1")).rejects.toBeInstanceOf(TooManyItemsError);
     expect(mockSession.authorized).toHaveBeenCalledTimes(10);
   });
 

@@ -70,6 +70,29 @@ export function listMyDebts(
   return allPages<DebtView>(`${workspacePath(workspaceId)}/debts`, signal, filters);
 }
 
+/** The statuses of a debt that can still be paid. */
+const PAYABLE_STATUSES = ["open", "partially_settled"] as const;
+
+/**
+ * The signed-in person's debts that can still be paid, newest first: one
+ * request per payable status, in parallel, so settled history isn't read. A
+ * debt that changed status between the two reads is listed once.
+ */
+export async function listMyOpenDebts(
+  workspaceId: string,
+  signal?: AbortSignal,
+  filters: Omit<DebtFilters, "status"> = {},
+): Promise<DebtView[]> {
+  const lists = await Promise.all(
+    PAYABLE_STATUSES.map((status) => listMyDebts(workspaceId, signal, { ...filters, status })),
+  );
+  const byId = new Map<string, DebtView>();
+  for (const debt of lists.flat()) byId.set(debt.id, debt);
+  return [...byId.values()].sort(
+    (a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id),
+  );
+}
+
 /** One debt with the payments recorded against it. */
 export function getDebt(
   workspaceId: string,

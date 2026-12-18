@@ -2,8 +2,8 @@ import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
 
-import { type DebtView, isPayable, listMyDebts, myBalances } from "../../../../../api/debts";
-import { messageFor } from "../../../../../api/errors";
+import { type DebtView, isPayable, listMyOpenDebts, myBalances } from "../../../../../api/debts";
+import { ApiError, messageFor } from "../../../../../api/errors";
 import type { PersonRef } from "../../../../../api/expenses";
 import { listGroups } from "../../../../../api/groups";
 import {
@@ -19,7 +19,12 @@ import { getWorkspace } from "../../../../../api/workspaces";
 import { useSession } from "../../../../../auth/useSession";
 import { formatMoment } from "../../../../../data/dates";
 import { direction, formatAmount } from "../../../../../data/money";
-import { netsFromDebts, netWithText, rejectNoteError } from "../../../../../data/settleUp";
+import {
+  GROUP_ARCHIVED_PAYMENTS,
+  netsFromDebts,
+  netWithText,
+  rejectNoteError,
+} from "../../../../../data/settleUp";
 import { cleanMultiline } from "../../../../../data/textRules";
 import { useQuery } from "../../../../../data/useQuery";
 import { Button } from "../../../../../ui/Button";
@@ -42,6 +47,10 @@ function paymentLine(settlement: Settlement): string {
   if (settlement.note) parts.push(settlement.note);
   return parts.join(" · ");
 }
+
+/** Confirming failed because the debt went down after the payment was recorded. */
+const EXCEEDS_ON_CONFIRM =
+  "The debt has gone down since this was recorded. Reject it and ask them to record it again.";
 
 /** A debt still to pay: open or partly paid, with something outstanding. */
 function stillOwed(debt: DebtView): boolean {
@@ -79,7 +88,7 @@ export default function SettleUp() {
   const loadDebts = useCallback(
     async (signal: AbortSignal) => {
       const [debts, groups] = await Promise.all([
-        listMyDebts(workspaceId, signal, groupId ? { group_id: groupId } : {}),
+        listMyOpenDebts(workspaceId, signal, groupId ? { group_id: groupId } : {}),
         listGroups(workspaceId, signal),
       ]);
       return {
@@ -110,6 +119,11 @@ export default function SettleUp() {
   const canAct = workspace?.status === "active" && workspace.role !== "viewer";
   const group = groupId ? debts.data?.groups.find((item) => item.id === groupId) : undefined;
   const groupNames = new Map((debts.data?.groups ?? []).map((item) => [item.id, item.name]));
+  // Nothing is paid or answered in an archived group. A group not loaded (yet)
+  // is left to the server.
+  const archivedGroups = new Set(
+    (debts.data?.groups ?? []).filter((item) => item.status !== "active").map((item) => item.id),
+  );
 
   const waiting = (pending.data ?? []).filter(
     (settlement) =>
@@ -146,7 +160,12 @@ export default function SettleUp() {
     pending.reload();
   }
 
-  async function run(kind: string, action: () => Promise<unknown>, success: string) {
+  async function run(
+    kind: string,
+    action: () => Promise<unknown>,
+    success: string,
+    explain: (error: unknown) => string = messageFor,
+  ) {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(kind);
@@ -156,7 +175,7 @@ export default function SettleUp() {
       setRejecting(null);
       announce(success);
     } catch (error) {
-      const message = messageFor(error);
+      const message = explain(error);
       setNotice(message);
       announce(message);
     } finally {
@@ -203,6 +222,10 @@ export default function SettleUp() {
           settlement.id,
           () => confirmSettlement(workspaceId, settlement.id),
           "Payment confirmed",
+          (error) =>
+            error instanceof ApiError && error.code === "settlement_exceeds_outstanding"
+              ? EXCEEDS_ON_CONFIRM
+              : messageFor(error),
         ),
     );
   }
@@ -274,7 +297,7 @@ export default function SettleUp() {
                   {"Viewers can see balances but can't record or answer payments."}
                 </Text>
               ) : null}
-              {workspace.status === "archived" ? (
+              {workspace.status === "archived" || (group && group.status !== "active") ? (
                 <Text style={styles.archived}>Archived: read only</Text>
               ) : null}
             </View>
@@ -301,7 +324,12 @@ export default function SettleUp() {
                           settlement.amount.currency,
                         )}
                       />
-                      {canAct && rejecting?.id === settlement.id ? (
+                      {canAct && archivedGroups.has(settlement.group_id) ? (
+                        <Text style={styles.muted}>
+                          {"This group is archived, so payments can't be answered."}
+                        </Text>
+                      ) : null}
+                      {canAct && !archivedGroups.has(settlement.group_id) && rejecting?.id === settlement.id ? (
                         <>
                           <TextField
                             label="Why reject it? (optional)"
@@ -329,7 +357,9 @@ export default function SettleUp() {
                           />
                         </>
                       ) : null}
-                      {canAct && rejecting?.id !== settlement.id ? (
+                      {canAct &&
+                      !archivedGroups.has(settlement.group_id) &&
+                      rejecting?.id !== settlement.id ? (
                         <View style={styles.item}>
                           <Button
                             title="Confirm"
@@ -364,7 +394,12 @@ export default function SettleUp() {
                           settlement.amount.currency,
                         )}
                       />
-                      {canAct ? (
+                      {canAct && archivedGroups.has(settlement.group_id) ? (
+                        <Text style={styles.muted}>
+                          {"This group is archived, so payments can't be cancelled."}
+                        </Text>
+                      ) : null}
+                      {canAct && !archivedGroups.has(settlement.group_id) ? (
                         <Button
                           title="Cancel payment"
                           variant="danger"
@@ -416,6 +451,7 @@ export default function SettleUp() {
                           )
                         }
                         accessibilityHint="Shows the open debts with them"
+                        accessibilityState={{ expanded: selected === item.person.id }}
                       />
                     ))}
                   </View>
@@ -455,7 +491,10 @@ export default function SettleUp() {
                               debt.outstanding.currency,
                             )}
                           />
-                          {canAct ? (
+                          {canAct && archivedGroups.has(debt.group_id) ? (
+                            <Text style={styles.muted}>{GROUP_ARCHIVED_PAYMENTS}</Text>
+                          ) : null}
+                          {canAct && !archivedGroups.has(debt.group_id) ? (
                             <Button
                               title="Record payment"
                               variant="secondary"

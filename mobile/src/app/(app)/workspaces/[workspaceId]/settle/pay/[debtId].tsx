@@ -3,7 +3,8 @@ import { useCallback, useRef, useState } from "react";
 import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
 
 import { getDebt } from "../../../../../../api/debts";
-import { ApiError, messageFor } from "../../../../../../api/errors";
+import { AbortedError, ApiError, messageFor, SignedOutError } from "../../../../../../api/errors";
+import { getGroup } from "../../../../../../api/groups";
 import {
   METHOD_LABELS,
   METHODS,
@@ -19,6 +20,7 @@ import { newIdempotencyKey } from "../../../../../../data/idempotency";
 import { formatAmount } from "../../../../../../data/money";
 import {
   checkPayment,
+  GROUP_ARCHIVED_PAYMENTS,
   minorUnits,
   newPaymentForm,
   type PaymentForm,
@@ -42,9 +44,12 @@ const RELOAD_ON = new Set([
   "debt_not_found",
   "debt_not_open",
   "settlement_exceeds_outstanding",
-  "group_archived",
   "forbidden",
 ]);
+
+/** The key was already used for a payment with other details: one was saved. */
+const ALREADY_SAVED =
+  "A payment from this screen was already saved. Check Settle up before recording another.";
 
 function announce(message: string) {
   AccessibilityInfo.announceForAccessibility(message);
@@ -74,7 +79,13 @@ export default function RecordPayment() {
         getWorkspace(workspaceId, signal),
         getDebt(workspaceId, debtId, signal),
       ]);
-      return { workspace, debt };
+      // The group says whether it's archived. A group that can't be read is
+      // left to the server, which refuses a payment there anyway.
+      const group = await getGroup(workspaceId, debt.group_id, signal).catch((error: unknown) => {
+        if (error instanceof AbortedError || error instanceof SignedOutError) throw error;
+        return null;
+      });
+      return { workspace, debt, group };
     },
     [workspaceId, debtId],
   );
@@ -87,16 +98,21 @@ export default function RecordPayment() {
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState<Settlement | null>(null);
+  // Set when this screen must not send again: why, in words for the person.
+  const [stopped, setStopped] = useState<string | null>(null);
   const inFlight = useRef(false);
-  // The key of this payment attempt and the body it was sent with: a retry of
-  // the same body reuses it, so the payment is recorded once; any change to
-  // the form makes a new one.
-  const attempt = useRef<{ key: string; body: string } | null>(null);
+  // One key for every try on this screen, edits included, until one is saved.
+  // A reply lost to a timeout may hide a saved payment: the same key then
+  // replays it (same details) or is refused as reused (other details), so a
+  // second payment is never recorded. A refused request stores nothing, so
+  // the same key can carry corrected details.
+  const key = useRef<string | null>(null);
 
   const debt = data?.debt;
   const currency = debt?.outstanding.currency ?? "";
   const payable = debt ? payableUnits(debt) : null;
-  const blocked = data ? whyCantPay(data.workspace, data.debt, myId, payable) : null;
+  const blocked =
+    stopped ?? (data ? whyCantPay(data.workspace, data.debt, myId, payable, data.group) : null);
   const form = edited ?? (debt && payable !== null ? newPaymentForm(payable, currency) : null);
   const checked =
     form && debt && payable !== null ? checkPayment(form, debt.id, currency, payable) : null;
@@ -115,25 +131,28 @@ export default function RecordPayment() {
       announce(checked.first);
       return;
     }
-    const body = JSON.stringify(checked.body);
-    if (attempt.current?.body !== body) attempt.current = { key: newIdempotencyKey(), body };
-    const key = attempt.current.key;
+    key.current ??= newIdempotencyKey();
     inFlight.current = true;
     setSaving(true);
     try {
-      const recorded = await recordSettlement(workspaceId, checked.body, key);
-      attempt.current = null;
+      const recorded = await recordSettlement(workspaceId, checked.body, key.current);
+      key.current = null;
       setDone(recorded);
       announce(resultText(recorded));
     } catch (error) {
-      // That key went with other details: the next try gets a new one.
-      if (error instanceof ApiError && error.code === "idempotency_key_reused") {
-        attempt.current = null;
+      const code = error instanceof ApiError ? error.code : null;
+      if (code === "idempotency_key_reused" || code === "group_archived") {
+        // The key stays: no new key may send this again from here.
+        const message = code === "group_archived" ? GROUP_ARCHIVED_PAYMENTS : ALREADY_SAVED;
+        setStopped(message);
+        announce(message);
+        query.reload();
+        return;
       }
       const message = messageFor(error);
       setNotice(message);
       announce(message);
-      if (error instanceof ApiError && RELOAD_ON.has(error.code)) query.reload();
+      if (code !== null && RELOAD_ON.has(code)) query.reload();
     } finally {
       inFlight.current = false;
       setSaving(false);

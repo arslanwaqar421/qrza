@@ -154,16 +154,21 @@ export function netWithText(net: string, currency: string): string {
   return way === "owed" ? `Owes you ${amount}` : `You owe ${amount}`;
 }
 
+/** Why nothing can be paid or answered in an archived group. */
+export const GROUP_ARCHIVED_PAYMENTS = "This group is archived, so payments can't be recorded.";
+
 /**
  * Why the signed-in person can't record a payment against this debt here, or
  * null when they can: one of its two people, not a Viewer, in an active
- * workspace, with something left to pay. The server still decides.
+ * workspace and group, with something left to pay. The group is null when it
+ * couldn't be read. The server still decides.
  */
 export function whyCantPay(
   workspace: { status: string; role: string },
   debt: Pick<DebtView, "debtor" | "creditor" | "status">,
   me: string | null,
   payable: bigint | null,
+  group: { status: string } | null = null,
 ): string | null {
   if (me === null || (debt.debtor.id !== me && debt.creditor.id !== me)) {
     return "Only the two people on a debt can record a payment against it.";
@@ -171,6 +176,7 @@ export function whyCantPay(
   if (workspace.status !== "active") {
     return "This workspace is archived, so payments can't be recorded.";
   }
+  if (group !== null && group.status !== "active") return GROUP_ARCHIVED_PAYMENTS;
   if (workspace.role === "viewer") return "Viewers can see debts but can't record payments.";
   if (debt.status !== "open" && debt.status !== "partially_settled") {
     return "This debt is already settled or closed.";

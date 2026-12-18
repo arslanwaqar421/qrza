@@ -217,6 +217,7 @@ describe("who can record a payment", () => {
   it("lets either person on an open debt record one", () => {
     expect(whyCantPay(active, open, "u1", BigInt(1))).toBeNull();
     expect(whyCantPay(active, open, "u2", BigInt(1))).toBeNull();
+    expect(whyCantPay(active, open, "u1", BigInt(1), { status: "active" })).toBeNull();
   });
 
   it("explains each refusal", () => {
@@ -237,6 +238,9 @@ describe("who can record a payment", () => {
     );
     expect(whyCantPay(active, open, "u1", BigInt(0))).toBe(
       "Payments waiting to be confirmed already cover what is owed. They need an answer first.",
+    );
+    expect(whyCantPay(active, open, "u1", BigInt(1), { status: "archived" })).toBe(
+      "This group is archived, so payments can't be recorded.",
     );
     expect(whyCantPay(active, open, "u1", null)).toBe(
       "This debt can't be read right now. Try again later.",

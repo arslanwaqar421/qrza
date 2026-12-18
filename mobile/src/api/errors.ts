@@ -51,6 +51,19 @@ export class SignedOutError extends Error {
   }
 }
 
+/**
+ * A list was longer than the app reads in one go. It is refused rather than
+ * shown cut short, because a partial list (of debts, say) would mislead.
+ */
+export class TooManyItemsError extends Error {
+  readonly code = "too_many_items";
+
+  constructor() {
+    super("too_many_items");
+    this.name = "TooManyItemsError";
+  }
+}
+
 // A Map, so a code such as "constructor" can never match an inherited property.
 const MESSAGES = new Map<string, string>(
   Object.entries({
@@ -99,7 +112,7 @@ const MESSAGES = new Map<string, string>(
     not_settlement_payer: "Only the person who recorded this payment can cancel it.",
     invalid_settlement: "Some details of this payment aren't right. Check them and try again.",
     idempotency_key_reused:
-      "This payment was already sent with different details. Check it and save again.",
+      "A payment from this screen was already saved. Check Settle up before recording another.",
   }),
 );
 
@@ -116,6 +129,9 @@ export function messageFor(error: unknown): string {
   }
   if (error instanceof SignedOutError) {
     return "Your session ended. Sign in again.";
+  }
+  if (error instanceof TooManyItemsError) {
+    return "This list is too long for the app to show in full, so it isn't shown.";
   }
   if (error instanceof ApiError) {
     return MESSAGES.get(error.code) ?? "Something went wrong. Try again.";

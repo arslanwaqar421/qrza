@@ -2,7 +2,7 @@ import { act, fireEvent, renderRouter, screen, waitFor } from "expo-router/testi
 import { Alert, type AlertButton } from "react-native";
 
 import type { DebtDetail, DebtView, MyBalances } from "../src/api/debts";
-import { ApiError } from "../src/api/errors";
+import { ApiError, NetworkError } from "../src/api/errors";
 import type { Expense } from "../src/api/expenses";
 import type { Group } from "../src/api/groups";
 import type { RequestOptions } from "../src/api/http";
@@ -56,12 +56,12 @@ function workspaceAs(role: Role): Workspace {
   };
 }
 
-function groupOf(id: string, name: string): Group {
+function groupOf(id: string, name: string, status: Group["status"] = "active"): Group {
   return {
     id,
     name,
     description: null,
-    status: "active",
+    status,
     created_by: "u1",
     archived_at: null,
     version: 1,
@@ -109,7 +109,11 @@ const debts: DebtView[] = [
     expense_title: "Jeep",
     status: "partially_settled",
   }),
-  debtOf("d4", "u3", "u1", "250.00", { group_id: "g2", expense_title: null }),
+  debtOf("d4", "u3", "u1", "250.00", {
+    group_id: "g2",
+    expense_title: null,
+    created_at: "2026-12-17T00:00:00Z",
+  }),
 ];
 
 const balances: MyBalances = {
@@ -161,6 +165,8 @@ type Setup = {
   role?: Role;
   pending?: Settlement[];
   debt?: DebtDetail;
+  /** Ids of groups that are archived. */
+  archived?: string[];
   extra?: Handler;
 };
 
@@ -168,9 +174,12 @@ function serve({
   role = "member",
   pending = [pendingFromSana, pendingToBilal],
   debt = { ...debts[0], settlements: [] },
+  archived = [],
   extra,
 }: Setup = {}) {
   let waiting = pending;
+  const group = (id: string, name: string) =>
+    groupOf(id, name, archived.includes(id) ? "archived" : "active");
   mockApi.handler = (path, options) => {
     const answer = extra?.(path, options);
     if (answer !== undefined) return answer;
@@ -197,12 +206,18 @@ function serve({
     if (!options.method) {
       if (path === "/workspaces/w1") return workspaceAs(role);
       if (path === "/workspaces/w1/balances/me") return balances;
-      if (path === "/workspaces/w1/debts") return { items: debts, next_offset: null };
+      if (path === "/workspaces/w1/debts") {
+        const status = options.query?.status;
+        return {
+          items: status === undefined ? debts : debts.filter((item) => item.status === status),
+          next_offset: null,
+        };
+      }
       if (path === "/workspaces/w1/debts/d1") return debt;
       if (path === "/workspaces/w1/groups") {
-        return { items: [groupOf("g1", "Hunza trip"), groupOf("g2", "Flat")], next_offset: null };
+        return { items: [group("g1", "Hunza trip"), group("g2", "Flat")], next_offset: null };
       }
-      if (path === "/workspaces/w1/groups/g1") return groupOf("g1", "Hunza trip");
+      if (path === "/workspaces/w1/groups/g1") return group("g1", "Hunza trip");
       if (path === "/workspaces/w1/groups/g1/participants") {
         return {
           items: [
@@ -315,10 +330,14 @@ describe("settle up", () => {
     expect(await screen.findByText("Owes you PKR 500.00")).toBeTruthy();
     expect(screen.queryByText("You owe PKR 100.00")).toBeNull();
     expect(callsTo("/workspaces/w1/balances/me")).toHaveLength(0);
-    expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/debts", {
-      query: { group_id: "g1", limit: 200 },
-      signal: expect.any(AbortSignal),
-    });
+    // Only debts that can still be paid are read, not the whole history.
+    for (const status of ["open", "partially_settled"]) {
+      expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/debts", {
+        query: { group_id: "g1", status, limit: 200 },
+        signal: expect.any(AbortSignal),
+      });
+    }
+    expect(callsTo("/workspaces/w1/debts")).toHaveLength(2);
     expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/settlements", {
       query: { status: "pending", group_id: "g1", limit: 200 },
       signal: expect.any(AbortSignal),
@@ -448,7 +467,7 @@ describe("payments waiting for an answer", () => {
     [
       "settlement_exceeds_outstanding",
       409,
-      "That's more than is still owed on this debt, counting payments waiting to be confirmed.",
+      "The debt has gone down since this was recorded. Reject it and ask them to record it again.",
     ],
     ["group_archived", 409, "This group is archived, so it can't be changed."],
   ] as const)("explains a %s refusal and reloads", async (code, status, message) => {
@@ -499,6 +518,57 @@ describe("payments waiting for an answer", () => {
     await fireEvent.press(await screen.findByRole("button", { name: /^Sana, Owes you/ }));
     expect(await screen.findByText("With Sana")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Record payment" })).toBeNull();
+  });
+});
+
+describe("archived groups and screen readers", () => {
+  it("offers no answers, cancels or payments in an archived group", async () => {
+    // Sana's payment is in g1, the payment to Bilal and the Flat debt in g2.
+    serve({ archived: ["g2"] });
+    await renderRouter("src/app", { initialUrl: settleUrl });
+    expect(await screen.findByText("You paid Bilal")).toBeTruthy();
+    expect(
+      await screen.findByText("This group is archived, so payments can't be cancelled."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Cancel payment" })).toBeNull();
+    // Still offered in the active group.
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: /^Sana, Owes you/ }));
+    expect(await screen.findByText("With Sana")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Record payment" })).toHaveLength(1);
+    expect(screen.getByText("This group is archived, so payments can't be recorded.")).toBeTruthy();
+  });
+
+  it("hides Confirm and Reject for a payment in an archived group", async () => {
+    serve({ archived: ["g1"] });
+    await renderRouter("src/app", { initialUrl: `${settleUrl}?groupId=g1` });
+    expect(
+      await screen.findByText("This group is archived, so payments can't be answered."),
+    ).toBeTruthy();
+    expect(screen.getByText("Archived: read only")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
+  });
+
+  it("says whether a person's debts are shown", async () => {
+    serve();
+    await renderRouter("src/app", { initialUrl: settleUrl });
+    const sana = await screen.findByRole("button", { name: /^Sana, Owes you/ });
+    expect(sana.props.accessibilityState).toMatchObject({ expanded: false });
+    await fireEvent.press(sana);
+    expect(await screen.findByText("With Sana")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /^Sana, Owes you/ }).props.accessibilityState,
+    ).toMatchObject({ expanded: true });
+  });
+
+  it("reads a group's payment as who paid whom", async () => {
+    serve();
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    expect(
+      await screen.findByLabelText("You paid Sana, PKR 300.00, Rejected"),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("Sana paid you, PKR 300.00, Completed")).toBeTruthy();
   });
 });
 
@@ -625,7 +695,7 @@ describe("recording a payment", () => {
     ).toBeTruthy();
   });
 
-  it("retries with the same key, and uses a new one once the form changes", async () => {
+  it("keeps one key for every try on the screen, edits included", async () => {
     let failures = 2;
     serve({
       extra: (path, options) => {
@@ -646,9 +716,34 @@ describe("recording a payment", () => {
     expect(await screen.findByText("Payment recorded. The debt has gone down.")).toBeTruthy();
     const keys = recordCalls().map((call) => (call[1] as RequestOptions).idempotencyKey);
     expect(keys).toHaveLength(3);
-    expect(keys[0]).toBe(keys[1]);
-    expect(keys[2]).not.toBe(keys[1]);
-    expect(keys[2]).toMatch(KEY);
+    expect(new Set(keys).size).toBe(1);
+    expect(keys[0]).toMatch(KEY);
+  });
+
+  it("sends an edit after a lost reply with the same key", async () => {
+    let lost = true;
+    serve({
+      extra: (path, options) => {
+        if (path === "/workspaces/w1/settlements" && options.method === "POST" && lost) {
+          lost = false;
+          throw new NetworkError();
+        }
+        return undefined;
+      },
+    });
+    await renderRouter("src/app", { initialUrl: payUrl });
+    await fireEvent.press(await screen.findByRole("radio", { name: "Cash" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Record payment" }));
+    expect(
+      await screen.findByText("Can't reach QRZA. Check your connection and try again."),
+    ).toBeTruthy();
+    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "450");
+    await fireEvent.press(screen.getByRole("button", { name: "Record payment" }));
+    expect(await screen.findByText("Payment recorded. The debt has gone down.")).toBeTruthy();
+    const calls = recordCalls().map((call) => call[1] as RequestOptions);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].idempotencyKey).toBe(calls[0].idempotencyKey);
+    expect(calls[1].body).toMatchObject({ amount: { amount: "450.00", currency: "PKR" } });
   });
 
   it.each([
@@ -658,7 +753,6 @@ describe("recording a payment", () => {
       "That's more than is still owed on this debt, counting payments waiting to be confirmed.",
     ],
     ["debt_not_open", 409, "This debt is already settled or closed."],
-    ["group_archived", 409, "This group is archived, so it can't be changed."],
   ] as const)("explains a %s refusal and reads the debt again", async (code, status, message) => {
     serve({
       extra: (path, options) => {
@@ -677,12 +771,16 @@ describe("recording a payment", () => {
     await waitFor(() => expect(callsTo("/workspaces/w1/debts/d1").length).toBe(reads + 1));
   });
 
-  it("takes a new key after one was refused as reused", async () => {
-    let refused = false;
+  it("stops the form, keeping the key, when the key was used for other details", async () => {
+    let lost = true;
     serve({
       extra: (path, options) => {
-        if (path === "/workspaces/w1/settlements" && options.method === "POST" && !refused) {
-          refused = true;
+        if (path === "/workspaces/w1/settlements" && options.method === "POST") {
+          if (lost) {
+            // Saved on the server, but the reply never arrived.
+            lost = false;
+            throw new NetworkError();
+          }
           throw new ApiError(409, "idempotency_key_reused", "server words");
         }
         return undefined;
@@ -692,14 +790,54 @@ describe("recording a payment", () => {
     await fireEvent.press(await screen.findByRole("radio", { name: "Cash" }));
     await fireEvent.press(screen.getByRole("button", { name: "Record payment" }));
     expect(
+      await screen.findByText("Can't reach QRZA. Check your connection and try again."),
+    ).toBeTruthy();
+    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "450");
+    const reads = callsTo("/workspaces/w1/debts/d1").length;
+    await fireEvent.press(screen.getByRole("button", { name: "Record payment" }));
+    expect(
       await screen.findByText(
-        "This payment was already sent with different details. Check it and save again.",
+        "A payment from this screen was already saved. Check Settle up before recording another.",
       ),
     ).toBeTruthy();
-    await fireEvent.press(screen.getByRole("button", { name: "Record payment" }));
+    await waitFor(() => expect(callsTo("/workspaces/w1/debts/d1").length).toBe(reads + 1));
+    // Nothing more can be sent from here, even once the debt has loaded again.
+    expect(screen.queryByRole("button", { name: "Record payment" })).toBeNull();
+    expect(screen.queryByLabelText("Amount (PKR)")).toBeNull();
     const keys = recordCalls().map((call) => (call[1] as RequestOptions).idempotencyKey);
     expect(keys).toHaveLength(2);
-    expect(keys[1]).not.toBe(keys[0]);
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it("stops the form when the group was archived meanwhile", async () => {
+    serve({
+      extra: (path, options) => {
+        if (path === "/workspaces/w1/settlements" && options.method === "POST") {
+          throw new ApiError(409, "group_archived", "server words");
+        }
+        return undefined;
+      },
+    });
+    await renderRouter("src/app", { initialUrl: payUrl });
+    await fireEvent.press(await screen.findByRole("radio", { name: "Cash" }));
+    const reads = callsTo("/workspaces/w1/debts/d1").length;
+    await fireEvent.press(screen.getByRole("button", { name: "Record payment" }));
+    expect(
+      await screen.findByText("This group is archived, so payments can't be recorded."),
+    ).toBeTruthy();
+    expect(screen.queryByText("server words")).toBeNull();
+    await waitFor(() => expect(callsTo("/workspaces/w1/debts/d1").length).toBe(reads + 1));
+    expect(screen.queryByRole("button", { name: "Record payment" })).toBeNull();
+  });
+
+  it("offers no form in an archived group", async () => {
+    serve({ archived: ["g1"] });
+    await renderRouter("src/app", { initialUrl: payUrl });
+    expect(
+      await screen.findByText("This group is archived, so payments can't be recorded."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Record payment" })).toBeNull();
+    expect(callsTo("/workspaces/w1/groups/g1")).toHaveLength(1);
   });
 
   it("offers a Viewer no form", async () => {

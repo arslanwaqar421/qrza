@@ -489,14 +489,20 @@ function GroupPayments({
         ) : null}
         {payments.length > 0 ? (
           <View style={styles.list}>
-            {payments.map((payment) => (
-              <Row
-                key={payment.id}
-                title={`${nameOf(payment.payer)} → ${nameOf(payment.recipient)}`}
-                subtitle={`${METHOD_LABELS[payment.method] ?? "Other"} · ${STATUS_LABELS[payment.status] ?? "Unknown"} · ${formatMoment(payment.created_at)}`}
-                detail={formatAmount(payment.amount.amount, payment.amount.currency)}
-              />
-            ))}
+            {payments.map((payment) => {
+              const status = STATUS_LABELS[payment.status] ?? "Unknown";
+              const amount = formatAmount(payment.amount.amount, payment.amount.currency);
+              return (
+                <Row
+                  key={payment.id}
+                  title={`${nameOf(payment.payer)} → ${nameOf(payment.recipient)}`}
+                  subtitle={`${METHOD_LABELS[payment.method] ?? "Other"} · ${status} · ${formatMoment(payment.created_at)}`}
+                  detail={amount}
+                  // The arrow reads badly aloud.
+                  accessibilityLabel={`${nameOf(payment.payer)} paid ${payment.recipient.id === myId ? "you" : nameOf(payment.recipient)}, ${amount}, ${status}`}
+                />
+              );
+            })}
           </View>
         ) : null}
         {query.data?.next_offset != null ? (

@@ -28,6 +28,7 @@ export function newIdempotencyKey(
     (source.getRandomValues as (array: Uint8Array) => Uint8Array).call(source, bytes);
     return Array.from(bytes, (byte) => ALPHABET[byte & 63]).join("");
   }
+  // Expected on Hermes; a key only has to be unique per user and workspace, so this is enough.
   counter = (counter + 1) % Number.MAX_SAFE_INTEGER;
   let key = `${Date.now().toString(36)}_${counter.toString(36)}_`;
   for (let added = 0; added < FALLBACK_RANDOM || key.length < KEY_LENGTH; added += 1) {

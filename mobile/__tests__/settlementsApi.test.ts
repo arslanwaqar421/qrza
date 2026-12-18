@@ -1,5 +1,5 @@
-import { getDebt, isPayable, listMyDebts, myBalances } from "../src/api/debts";
-import { ApiError, messageFor } from "../src/api/errors";
+import { getDebt, isPayable, listMyDebts, listMyOpenDebts, myBalances } from "../src/api/debts";
+import { ApiError, messageFor, TooManyItemsError } from "../src/api/errors";
 import {
   cancelSettlement,
   confirmSettlement,
@@ -116,6 +116,51 @@ describe("debts and balances", () => {
     });
   });
 
+  it("lists only payable debts, one request per status, each debt once", async () => {
+    const debt = (id: string, created_at: string, status: string) => ({ id, created_at, status });
+    mockAuthorized.mockImplementation(async (_path: string, options: { query: { status: string } }) =>
+      options.query.status === "open"
+        ? { items: [debt("d1", "2026-12-17T00:00:00Z", "open"), debt("d2", "2026-12-18T00:00:00Z", "open")], next_offset: null }
+        : {
+            // d2 was partly paid between the two reads.
+            items: [debt("d2", "2026-12-18T00:00:00Z", "partially_settled"), debt("d3", "2026-12-16T00:00:00Z", "partially_settled")],
+            next_offset: null,
+          },
+    );
+    const found = await listMyOpenDebts("w1", undefined, { group_id: "g1" });
+    expect(found.map((d) => d.id)).toEqual(["d2", "d1", "d3"]);
+    expect(mockAuthorized).toHaveBeenCalledTimes(2);
+    expect(mockAuthorized).toHaveBeenCalledWith("/workspaces/w1/debts", {
+      query: { group_id: "g1", status: "open", limit: 200 },
+      signal: undefined,
+    });
+    expect(mockAuthorized).toHaveBeenCalledWith("/workspaces/w1/debts", {
+      query: { group_id: "g1", status: "partially_settled", limit: 200 },
+      signal: undefined,
+    });
+  });
+
+  it("refuses a list longer than the page limit instead of cutting it short", async () => {
+    mockAuthorized.mockImplementation(async (_path: string, options: { query: { offset?: number } }) => ({
+      items: [{ id: `d${String(options.query.offset ?? 0)}` }],
+      next_offset: (options.query.offset ?? 0) + 200,
+    }));
+    const error = await listMyDebts("w1").catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(TooManyItemsError);
+    expect(mockAuthorized).toHaveBeenCalledTimes(10);
+    expect(messageFor(error)).toBe(
+      "This list is too long for the app to show in full, so it isn't shown.",
+    );
+  });
+
+  it("reads all ten pages when the last one ends", async () => {
+    mockAuthorized.mockImplementation(async (_path: string, options: { query: { offset?: number } }) => {
+      const offset = options.query.offset ?? 0;
+      return { items: [{ id: `d${String(offset)}` }], next_offset: offset < 1800 ? offset + 200 : null };
+    });
+    await expect(listMyDebts("w1")).resolves.toHaveLength(10);
+  });
+
   it("reads one debt and my balances", async () => {
     mockAuthorized.mockResolvedValue({});
     const controller = new AbortController();
@@ -154,7 +199,7 @@ describe("payment error messages", () => {
     ["group_archived", "This group is archived, so it can't be changed."],
     [
       "idempotency_key_reused",
-      "This payment was already sent with different details. Check it and save again.",
+      "A payment from this screen was already saved. Check Settle up before recording another.",
     ],
   ])("words %s in the app's own words", (code, message) => {
     expect(messageFor(new ApiError(409, code, "server words"))).toBe(message);

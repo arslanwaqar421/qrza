@@ -1,4 +1,4 @@
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { type AccessibilityState, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { colors, space } from "./theme";
 
@@ -9,10 +9,22 @@ type Props = {
   onPress?: () => void;
   /** What pressing does, read by screen readers when it isn't obvious. */
   accessibilityHint?: string;
+  /** What a screen reader says for the row; by default its title, subtitle and detail. */
+  accessibilityLabel?: string;
+  /** For example `{ expanded }` on a row that shows or hides more below it. */
+  accessibilityState?: AccessibilityState;
 };
 
 /** One line in a list; pressable when it leads somewhere. */
-export function Row({ title, subtitle, detail, onPress, accessibilityHint }: Props) {
+export function Row({
+  title,
+  subtitle,
+  detail,
+  onPress,
+  accessibilityHint,
+  accessibilityLabel,
+  accessibilityState,
+}: Props) {
   const body = (
     <>
       <View style={styles.text}>
@@ -28,12 +40,22 @@ export function Row({ title, subtitle, detail, onPress, accessibilityHint }: Pro
       {detail ? <Text style={styles.detail}>{detail}</Text> : null}
     </>
   );
-  if (!onPress) return <View style={styles.row}>{body}</View>;
+  if (!onPress) {
+    // With its own label the row is read as one item.
+    return accessibilityLabel ? (
+      <View style={styles.row} accessible accessibilityLabel={accessibilityLabel}>
+        {body}
+      </View>
+    ) : (
+      <View style={styles.row}>{body}</View>
+    );
+  }
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={[title, subtitle, detail].filter(Boolean).join(", ")}
+      accessibilityLabel={accessibilityLabel ?? [title, subtitle, detail].filter(Boolean).join(", ")}
       accessibilityHint={accessibilityHint}
+      accessibilityState={accessibilityState}
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
     >

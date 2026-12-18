@@ -1,4 +1,5 @@
 import { session } from "../auth/session";
+import { TooManyItemsError } from "./errors";
 
 export type Page<T> = { items: T[]; next_offset: number | null };
 
@@ -9,7 +10,9 @@ const MAX_PAGES = 10;
 
 /**
  * Every item of a paged list endpoint, as the signed-in user, with any
- * filters the endpoint takes (an undefined filter is not sent).
+ * filters the endpoint takes (an undefined filter is not sent). Throws
+ * TooManyItemsError when there are more than MAX_PAGES pages, rather than
+ * returning a list cut short.
  */
 export async function allPages<T>(
   path: string,
@@ -30,5 +33,6 @@ export async function allPages<T>(
     items.push(...page.items);
     offset = page.next_offset;
   }
+  if (offset !== null) throw new TooManyItemsError();
   return items;
 }
