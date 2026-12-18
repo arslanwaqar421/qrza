@@ -5,7 +5,7 @@ import sys
 
 import structlog
 
-from qrza.core.config import Settings
+from qrza.core.config import Environment, Settings
 
 
 def configure_logging(settings: Settings) -> None:
@@ -26,7 +26,9 @@ def configure_logging(settings: Settings) -> None:
         ],
         wrapper_class=structlog.make_filtering_bound_logger(level),
         logger_factory=structlog.PrintLoggerFactory(sys.stdout),
-        cache_logger_on_first_use=True,
+        # Tests reconfigure logging per app and capture it, which cached loggers
+        # would not follow.
+        cache_logger_on_first_use=settings.environment is not Environment.TEST,
     )
 
 

@@ -3,13 +3,16 @@
 Clients branch on ``code``, never on ``title`` or ``detail``.
 """
 
+import traceback
 from http import HTTPStatus
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from qrza.core.logging import get_logger
 from qrza.core.request_id import current_request_id
@@ -30,6 +33,7 @@ class ApiError(Exception):
         *,
         title: str | None = None,
         errors: list[dict[str, str]] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(detail or code)
         self.status = status
@@ -37,6 +41,7 @@ class ApiError(Exception):
         self.detail = detail
         self.title = title or HTTPStatus(status).phrase
         self.errors = errors
+        self.headers = headers
 
 
 _DEFAULT_CODES = {
@@ -90,7 +95,13 @@ async def _api_error_handler(request: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, ApiError):  # pragma: no cover - registration guarantees the type
         raise exc
     return problem_response(
-        request, exc.status, exc.code, title=exc.title, detail=exc.detail, errors=exc.errors
+        request,
+        exc.status,
+        exc.code,
+        title=exc.title,
+        detail=exc.detail,
+        errors=exc.errors,
+        headers=exc.headers,
     )
 
 
@@ -122,13 +133,75 @@ async def _validation_error_handler(request: Request, exc: Exception) -> JSONRes
     return problem_response(request, 422, "validation_failed", errors=errors)
 
 
-async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
-    log.exception("unhandled_error", path=request.url.path, error_type=type(exc).__name__)
-    return problem_response(request, 500, "internal_error")
+def _frames(exc: BaseException) -> list[str]:
+    """Where an error came from, without anything it carried: exception types and
+    code locations only. Messages are left out because they can hold data (a
+    database error echoes the value it could not use, e.g. a password hash)."""
+    lines: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        lines.append(type(current).__qualname__)
+        lines.extend(
+            f"  {frame.filename}:{frame.lineno} in {frame.name}"
+            for frame in traceback.extract_tb(current.__traceback__)
+        )
+        current = current.__cause__ or current.__context__
+    return lines
+
+
+def log_unhandled(path: str, exc: BaseException) -> None:
+    sqlstate = None
+    if isinstance(exc, DBAPIError):
+        code = getattr(exc.orig, "sqlstate", None)
+        sqlstate = code if isinstance(code, str) else None
+    log.error(
+        "unhandled_error",
+        path=path,
+        error_type=type(exc).__name__,
+        sqlstate=sqlstate,
+        frames=_frames(exc),
+    )
+
+
+class UnhandledErrorMiddleware:
+    """Turns any exception that escapes the routes into a 500 problem response.
+
+    Starlette's own last-resort handler re-raises after responding so the server
+    can log it, and the server's log line holds the exception message. Here the
+    error is logged once, without its message or the request body, and not
+    re-raised.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracking_send)
+        except Exception as exc:
+            request = Request(scope)
+            log_unhandled(request.url.path, exc)
+            if started:
+                return  # too late for a response; the server closes the connection
+            response = problem_response(request, 500, "internal_error")
+            await response(scope, receive, send)
 
 
 def register_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(ApiError, _api_error_handler)
     app.add_exception_handler(StarletteHTTPException, _http_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
-    app.add_exception_handler(Exception, _unhandled_error_handler)
+    # Unhandled exceptions: UnhandledErrorMiddleware, added by the app factory.

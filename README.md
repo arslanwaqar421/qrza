@@ -21,7 +21,7 @@ You need Docker with Compose. Node 22 and [uv](https://docs.astral.sh/uv/) are
 only needed to work on the apps outside Docker.
 
 ```bash
-cp .env.example .env    # optional: every setting has a local default
+cp .env.example .env    # sets QRZA_ENVIRONMENT=local, which has no default
 docker compose up --build
 ```
 
@@ -49,6 +49,23 @@ uv sync                          # Python 3.12 and all dependencies into .venv
 uv run uvicorn qrza.main:app --reload   # needs Postgres and Redis, e.g. from compose
 ```
 
+Settings come from `QRZA_*` environment variables, or from the repository's
+`.env` (copied from `.env.example`) and then `backend/.env`. `QRZA_ENVIRONMENT`
+(`local`, `test`, `staging` or `production`) must always be set; nothing
+defaults to `local`. Staging and production also need, among others:
+
+- `QRZA_JWT_PRIVATE_KEY`, `QRZA_JWT_PUBLIC_KEY`; during a key rotation also
+  `QRZA_JWT_PREVIOUS_PUBLIC_KEY` with `QRZA_JWT_PREVIOUS_PUBLIC_KEY_EXPIRES_AT`
+  (ISO 8601 with a time zone; the old key stops verifying then).
+- `QRZA_TRUSTED_PROXY_IPS`: the reverse proxies (addresses or networks, comma
+  separated) whose `X-Forwarded-For` gunicorn trusts. Empty trusts none; `*` is
+  refused.
+- `QRZA_CORS_ORIGINS`: exact origins; `*` is refused.
+
+Optional: `QRZA_PASSWORD_HASH_CONCURRENCY` (default 4 per process) and
+`QRZA_PASSWORD_HASH_WAIT_SECONDS` (default 5) bound password hashing; past the
+wait a sign-in gets 503.
+
 Code lives in `backend/src/qrza`:
 
 - `core/`: the shared kernel (settings, database, error model, logging, request IDs, storage).
@@ -71,8 +88,8 @@ cd backend
 uv run ruff check . && uv run ruff format --check .
 uv run mypy
 uv run lint-imports      # module boundary contracts
-uv run pytest            # unit tests
-QRZA_RUN_INTEGRATION=1 uv run pytest   # also integration tests; needs compose's postgres and redis
+QRZA_ENVIRONMENT=test uv run pytest    # unit tests
+QRZA_ENVIRONMENT=test QRZA_RUN_INTEGRATION=1 uv run pytest   # also integration tests; needs compose's postgres and redis
 ```
 
 ### Database roles and tenant context

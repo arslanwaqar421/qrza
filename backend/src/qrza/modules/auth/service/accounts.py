@@ -1,0 +1,301 @@
+"""Sign-up, sign-in, token refresh, sign-out and request authentication.
+
+Each use case opens its own short transactions through ``tenant_session``. Before
+a user is known, lookups use the definer functions that exist for exactly that
+(``app.auth_user_for_login``, ``app.auth_session_for_refresh``); every write runs
+with the user in context, so row-level security checks it.
+"""
+
+import ipaddress
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from qrza.core.db import TenantContext, db_constraint, tenant_session
+from qrza.core.logging import get_logger
+from qrza.core.signing_keys import SigningKeys
+from qrza.modules.auth.domain.errors import (
+    EmailTakenError,
+    InvalidCredentialsError,
+    InvalidRefreshTokenError,
+    NotAuthenticatedError,
+)
+from qrza.modules.auth.domain.model import (
+    AccountSummary,
+    AuthenticatedUser,
+    SignedIn,
+    TokenPair,
+)
+from qrza.modules.auth.repo import accounts as accounts_repo
+from qrza.modules.auth.repo import sessions as sessions_repo
+from qrza.modules.auth.repo.accounts import OwnProfile
+from qrza.modules.auth.service import tokens
+from qrza.modules.auth.service.passwords import PasswordWork, needs_rehash
+
+Sessions = async_sessionmaker[AsyncSession]
+
+PERSONAL_WORKSPACE_NAME = "Personal"
+USER_AGENT_MAX = 512
+# How long a just-rotated refresh token may be presented again and get the same
+# successor back, instead of counting as reuse.
+REFRESH_GRACE_SECONDS = 30
+
+log = get_logger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class ClientInfo:
+    """Where a sign-in comes from, stored with its session."""
+
+    ip_address: str | None = None
+    user_agent: str | None = None
+
+    @classmethod
+    def from_request(cls, host: str | None, user_agent: str | None) -> "ClientInfo":
+        ip: str | None = None
+        if host:
+            try:
+                ip = str(ipaddress.ip_address(host))
+            except ValueError:
+                ip = None
+        agent = user_agent[:USER_AGENT_MAX] if user_agent else None
+        return cls(ip_address=ip, user_agent=agent)
+
+
+def _context(user_id: uuid.UUID | None = None) -> TenantContext:
+    return TenantContext(user_id=user_id)
+
+
+async def _start_session(
+    session: AsyncSession, keys: SigningKeys, client: ClientInfo
+) -> tuple[SignedIn, uuid.UUID]:
+    """Create an auth session for the context user and issue both tokens."""
+    profile = await accounts_repo.own_profile(session)
+    if profile is None or profile.status != "active":
+        raise InvalidCredentialsError
+    session_id = uuid.uuid4()
+    refresh_token, refresh_hash = tokens.new_refresh_token()
+    refresh_expires_at = datetime.now(UTC) + tokens.REFRESH_TOKEN_TTL
+    await sessions_repo.create_session(
+        session,
+        session_id,
+        refresh_hash,
+        refresh_expires_at,
+        ip_address=client.ip_address,
+        user_agent=client.user_agent,
+    )
+    access_token = tokens.issue_access_token(keys, profile.id, session_id, profile.token_version)
+    signed_in = SignedIn(
+        tokens=TokenPair(
+            access_token=access_token,
+            access_expires_in=int(tokens.ACCESS_TOKEN_TTL.total_seconds()),
+            refresh_token=refresh_token,
+            refresh_expires_at=refresh_expires_at,
+        ),
+        account=AccountSummary(
+            id=profile.id,
+            email=profile.email,
+            display_name=profile.display_name,
+            email_verified_at=profile.email_verified_at,
+            last_active_workspace_id=profile.last_active_workspace_id,
+        ),
+    )
+    return signed_in, session_id
+
+
+async def register(
+    sessions: Sessions,
+    keys: SigningKeys,
+    work: PasswordWork,
+    *,
+    email: str,
+    password: str,
+    display_name: str,
+    client: ClientInfo,
+) -> SignedIn:
+    """Create the user, their personal PKR workspace and a first session, all or nothing."""
+    password_hash = await work.hash(password)
+    user_id = uuid.uuid4()
+    try:
+        async with tenant_session(sessions, _context(user_id)) as session:
+            await accounts_repo.insert_user(session, user_id, email, password_hash, display_name)
+            await accounts_repo.insert_personal_workspace(
+                session, uuid.uuid4(), PERSONAL_WORKSPACE_NAME
+            )
+            signed_in, session_id = await _start_session(session, keys, client)
+    except IntegrityError as error:
+        if db_constraint(error) == accounts_repo.EMAIL_TAKEN_CONSTRAINT:
+            raise EmailTakenError from None
+        raise
+    log.info("user_registered", user_id=str(user_id), session_id=str(session_id))
+    return signed_in
+
+
+async def login(
+    sessions: Sessions,
+    keys: SigningKeys,
+    work: PasswordWork,
+    *,
+    email: str,
+    password: str,
+    client: ClientInfo,
+) -> SignedIn:
+    """Check the password (a dummy check when there is no account) and start a session."""
+    async with tenant_session(sessions, _context()) as session:
+        found = await accounts_repo.find_login(session, email)
+    password_hash = found.password_hash if found else None
+    matches = await work.verify(password_hash, password)
+    if found is None or password_hash is None or not matches or found.status != "active":
+        log.info("login_failed")
+        raise InvalidCredentialsError
+    new_hash = await work.hash(password) if needs_rehash(password_hash) else None
+    async with tenant_session(sessions, _context(found.user_id)) as session:
+        if new_hash is not None:
+            await accounts_repo.replace_password_hash(session, new_hash)
+        signed_in, session_id = await _start_session(session, keys, client)
+    log.info("login_succeeded", user_id=str(found.user_id), session_id=str(session_id))
+    return signed_in
+
+
+async def _revoke_reused(sessions: Sessions, found: sessions_repo.RefreshLookup) -> None:
+    """A used refresh token came back: someone holds a copy, so end the whole family."""
+    if found.revoked_at is not None:
+        return
+    async with tenant_session(sessions, _context(found.user_id)) as session:
+        await sessions_repo.revoke_family(session, found.family_id, "reuse_detected")
+    log.warning(
+        "refresh_token_reuse_detected",
+        user_id=str(found.user_id),
+        family_id=str(found.family_id),
+    )
+
+
+async def _lookup(sessions: Sessions, presented: bytes) -> sessions_repo.RefreshLookup | None:
+    async with tenant_session(sessions, _context()) as session:
+        return await sessions_repo.find_by_token_hash(session, presented)
+
+
+async def _replay_or_revoke(
+    sessions: Sessions,
+    keys: SigningKeys,
+    refresh_token: str,
+    presented: bytes,
+    found: sessions_repo.RefreshLookup,
+) -> TokenPair:
+    """A used token came back. If it was rotated moments ago and its successor is
+    still current, the caller most likely lost the response (or raced itself):
+    answer with the same successor and a fresh access token, changing nothing.
+    Anything else is reuse and ends the whole family."""
+    successor, successor_hash = tokens.successor_refresh_token(keys, refresh_token)
+    async with tenant_session(sessions, _context(found.user_id)) as session:
+        replay = await sessions_repo.rotated_moments_ago(
+            session, found.session_id, presented, successor_hash, REFRESH_GRACE_SECONDS
+        )
+        profile = await accounts_repo.own_profile(session) if replay else None
+    if profile is None or profile.status != "active":
+        await _revoke_reused(sessions, found)
+        raise InvalidRefreshTokenError
+    log.info(
+        "refresh_grace_replay",
+        user_id=str(found.user_id),
+        session_id=str(found.session_id),
+    )
+    return TokenPair(
+        access_token=tokens.issue_access_token(
+            keys, found.user_id, found.session_id, profile.token_version
+        ),
+        access_expires_in=int(tokens.ACCESS_TOKEN_TTL.total_seconds()),
+        refresh_token=successor,
+        refresh_expires_at=found.expires_at,
+    )
+
+
+async def refresh(
+    sessions: Sessions, keys: SigningKeys, refresh_token: str, client: ClientInfo
+) -> TokenPair:
+    """Rotate a refresh token. A token that was already used revokes its whole
+    family, however many rotations ago it was used, with one exception: within
+    REFRESH_GRACE_SECONDS of its rotation, while its successor is still current, it
+    gets that same successor back (see ``_replay_or_revoke``). Losing a race to
+    another use of the same token goes the same way."""
+    presented = tokens.refresh_token_hash(refresh_token)
+    if presented is None:
+        raise InvalidRefreshTokenError
+    found = await _lookup(sessions, presented)
+    if found is None:
+        raise InvalidRefreshTokenError
+    if not found.is_current:
+        return await _replay_or_revoke(sessions, keys, refresh_token, presented, found)
+    if found.revoked_at is not None or found.expires_at <= datetime.now(UTC):
+        raise InvalidRefreshTokenError
+
+    new_token, new_hash = tokens.successor_refresh_token(keys, refresh_token)
+    async with tenant_session(sessions, _context(found.user_id)) as session:
+        rotated = await sessions_repo.rotate(
+            session, found.session_id, presented, new_hash, client.ip_address
+        )
+        profile = await accounts_repo.own_profile(session) if rotated else None
+        if profile is not None and profile.status != "active":
+            await sessions_repo.revoke_family(session, found.family_id, "deactivated")
+    if not rotated:
+        # Between the lookup and the rotation the token stopped being current.
+        # If another request used it meanwhile, this is a replay or reuse.
+        # Otherwise the session was revoked or expired.
+        again = await _lookup(sessions, presented)
+        if again is not None and not again.is_current:
+            return await _replay_or_revoke(sessions, keys, refresh_token, presented, again)
+        raise InvalidRefreshTokenError
+    if profile is None or profile.status != "active":
+        raise InvalidRefreshTokenError
+    return TokenPair(
+        access_token=tokens.issue_access_token(
+            keys, found.user_id, found.session_id, profile.token_version
+        ),
+        access_expires_in=int(tokens.ACCESS_TOKEN_TTL.total_seconds()),
+        refresh_token=new_token,
+        refresh_expires_at=found.expires_at,
+    )
+
+
+async def authenticate(sessions: Sessions, keys: SigningKeys, token: str) -> AuthenticatedUser:
+    """Verify an access token, then check the user is active, its token version is
+    current and its session is live."""
+    claims = tokens.verify_access_token(keys, token)
+    async with tenant_session(sessions, _context(claims.user_id)) as session:
+        profile = await accounts_repo.own_profile(session)
+        live = await sessions_repo.is_live(session, claims.session_id)
+    if (
+        profile is None
+        or profile.status != "active"
+        or profile.token_version != claims.token_version
+        or not live
+    ):
+        raise NotAuthenticatedError
+    return AuthenticatedUser(user_id=claims.user_id, session_id=claims.session_id)
+
+
+async def logout(sessions: Sessions, user: AuthenticatedUser) -> None:
+    """Revoke the caller's current session (its whole refresh-token family)."""
+    async with tenant_session(sessions, _context(user.user_id)) as session:
+        await sessions_repo.revoke_session_family(session, user.session_id, "logout")
+    log.info("logout", user_id=str(user.user_id), session_id=str(user.session_id))
+
+
+async def logout_all(sessions: Sessions, user: AuthenticatedUser) -> None:
+    """Revoke every session and invalidate every access token already issued."""
+    async with tenant_session(sessions, _context(user.user_id)) as session:
+        profile = await accounts_repo.own_profile(session)
+        if profile is None:
+            raise NotAuthenticatedError
+        await accounts_repo.set_token_version(session, profile.token_version + 1)
+        await sessions_repo.revoke_all(session, "logout_all")
+    log.info("logout_all", user_id=str(user.user_id))
+
+
+async def get_own_profile(sessions: Sessions, user_id: uuid.UUID) -> OwnProfile | None:
+    """The signed-in user's own profile (never the password hash)."""
+    async with tenant_session(sessions, _context(user_id)) as session:
+        return await accounts_repo.own_profile(session)

@@ -13,6 +13,9 @@ __pycache__/
 .coverage
 htmlcov/
 
+# Redis snapshots written by a local redis-server
+dump.rdb
+
 # Node (each app also has its own .gitignore)
 node_modules/
 

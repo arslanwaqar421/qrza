@@ -49,6 +49,9 @@ def create_engine(settings: Settings) -> AsyncEngine:
         max_overflow=settings.database_max_overflow,
         pool_pre_ping=True,
         echo=settings.database_echo,
+        # Statement parameters (password hashes, token hashes, emails) never appear
+        # in exception messages or logs.
+        hide_parameters=True,
         # PgBouncer runs in transaction mode: asyncpg's statement cache is off and
         # every prepared statement gets a unique name, so two clients sharing one
         # server connection can never collide.

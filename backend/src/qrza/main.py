@@ -11,20 +11,49 @@ from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
-from qrza.core.config import Settings, get_settings
+from qrza.core.config import Environment, Settings, get_settings
 from qrza.core.db import assert_role_respects_rls, create_engine, create_session_factory
-from qrza.core.errors import register_error_handlers
+from qrza.core.errors import UnhandledErrorMiddleware, register_error_handlers
 from qrza.core.logging import configure_logging, get_logger
 from qrza.core.request_id import RequestIdMiddleware
+from qrza.core.signing_keys import SigningKeys, generate_signing_keys, load_configured_keys
 from qrza.health.api import router as health_router
+from qrza.modules.auth.public import PasswordWork
+from qrza.modules.auth.public import router as auth_router
+from qrza.modules.users.public import router as users_router
 
 API_PREFIX = "/api/v1"
+
+
+def signing_keys(settings: Settings) -> SigningKeys:
+    """The configured ES256 pair; local and test runs without one get an ephemeral pair.
+
+    ``Settings`` has already refused missing or invalid keys in staging and production.
+    """
+    private = settings.jwt_private_key.get_secret_value() if settings.jwt_private_key else None
+    keys = load_configured_keys(
+        private,
+        settings.jwt_public_key,
+        settings.jwt_previous_public_key,
+        settings.jwt_previous_public_key_expires_at,
+    )
+    if keys is not None:
+        return keys
+    if settings.environment not in (Environment.LOCAL, Environment.TEST):  # pragma: no cover
+        raise RuntimeError("signing keys are required outside local and test")
+    return generate_signing_keys()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings)
     log = get_logger("qrza")
+    keys = signing_keys(settings)
+    if keys.ephemeral and settings.environment is Environment.LOCAL:
+        log.warning(
+            "jwt_ephemeral_keys",
+            hint="set QRZA_JWT_PRIVATE_KEY and QRZA_JWT_PUBLIC_KEY to keep tokens across restarts",
+        )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -36,6 +65,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.db_engine = engine
         app.state.session_factory = create_session_factory(engine)
         app.state.redis = redis
+        # Made here, inside the loop that will use it.
+        app.state.password_work = PasswordWork(
+            settings.password_hash_concurrency, settings.password_hash_wait_seconds
+        )
         log.info("startup", environment=settings.environment.value)
         try:
             yield
@@ -53,20 +86,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
     )
 
+    # Bearer tokens only, no cookies, so browsers never send credentials cross-site.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
-        allow_credentials=True,
+        allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
         expose_headers=["X-Request-ID", "ETag"],
     )
+    # Inside RequestIdMiddleware, so a 500 carries the request id.
+    app.add_middleware(UnhandledErrorMiddleware)
     app.add_middleware(RequestIdMiddleware)
     register_error_handlers(app)
+    app.state.signing_keys = keys
 
     app.include_router(health_router)
     # Domain module routers are mounted under /api/v1 as they are built.
     api_v1 = APIRouter(prefix=API_PREFIX)
+    api_v1.include_router(auth_router)
+    api_v1.include_router(users_router)
     app.include_router(api_v1)
 
     return app
