@@ -1,9 +1,24 @@
 import type { NextRequest, NextResponse } from "next/server";
 
 import { callBackend, type BackendCall } from "./backend";
-import { parseTokenPair, readTokens, type TokenPair } from "./cookies";
+import { parseTokenPair, readTokens, setTokens, type TokenPair } from "./cookies";
 import { problem } from "./problem";
 import { refreshOnce, RefreshUnavailableError, type RefreshResult } from "./refresh";
+
+/**
+ * The API call failed (unreachable, timed out, reset) after a refresh had
+ * already spent the old refresh token. The new pair must still reach the
+ * browser, or its next request presents the spent token and the API revokes
+ * the whole session.
+ */
+export class CallFailedAfterRefreshError extends Error {
+  constructor(
+    readonly refreshed: TokenPair,
+    readonly failure: unknown,
+  ) {
+    super("API call failed after a session refresh");
+  }
+}
 
 export interface SessionCallResult {
   /** The API's answer, or null when there is no usable session. */
@@ -47,7 +62,8 @@ async function exchange(refreshToken: string, from: NextRequest): Promise<Refres
  * Make an API call as the signed-in user. Refreshes the access token (once)
  * when its cookie has expired or the API answers 401, and reports the new pair
  * so the route can store it. Throws RefreshUnavailableError when a needed
- * refresh cannot be done now, and the fetch error when the API is unreachable.
+ * refresh cannot be done now, CallFailedAfterRefreshError when the API call
+ * fails after a refresh, and the fetch error when the API is unreachable.
  */
 export async function callAsUser(
   request: NextRequest,
@@ -70,11 +86,20 @@ export async function callAsUser(
     token = refreshed!.access_token;
   }
 
-  let response = await callBackend({ ...call, accessToken: token, from: request });
+  const send = async (accessToken: string): Promise<Response> => {
+    try {
+      return await callBackend({ ...call, accessToken, from: request });
+    } catch (error) {
+      if (refreshed) throw new CallFailedAfterRefreshError(refreshed, error);
+      throw error;
+    }
+  };
+
+  let response = await send(token);
   if (response.status === 401 && !refreshed) {
     await response.body?.cancel();
     if (!(await refreshNow())) return { response: null, signedOut: true };
-    response = await callBackend({ ...call, accessToken: refreshed!.access_token, from: request });
+    response = await send(refreshed!.access_token);
   }
   if (response.status === 401) {
     await response.body?.cancel();
@@ -83,8 +108,16 @@ export async function callAsUser(
   return { response, refreshed, signedOut: false };
 }
 
-/** The answer for a callAsUser that threw: 503 for a refresh that can wait, else 502. */
+/**
+ * The answer for a callAsUser that threw: 503 for a refresh that can wait, else
+ * 502, carrying the new cookies when a refresh had already succeeded.
+ */
 export function callFailed(error: unknown): NextResponse {
+  if (error instanceof CallFailedAfterRefreshError) {
+    const response = problem(502, "api_unreachable");
+    setTokens(response, error.refreshed);
+    return response;
+  }
   if (error instanceof RefreshUnavailableError) {
     return problem(
       503,
