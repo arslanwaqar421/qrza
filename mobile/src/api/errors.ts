@@ -62,6 +62,9 @@ const MESSAGES = new Map<string, string>(
     not_found: "We couldn't find that. It may have been removed, or you no longer have access.",
     forbidden: "You don't have permission to do that.",
     conflict: "That changed while you were working. Refresh and try again.",
+    workspace_archived: "This workspace is archived, so it can't be changed.",
+    currency_locked: "The currency can't change once the workspace has expenses.",
+    personal_workspace: "Your personal workspace can't be archived or shared.",
   }),
 );
 
