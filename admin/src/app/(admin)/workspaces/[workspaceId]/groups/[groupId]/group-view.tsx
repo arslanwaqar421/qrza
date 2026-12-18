@@ -7,6 +7,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { ErrorText } from "@/components/error-text";
 import { api } from "@/lib/client/api";
 import { GroupContext, useCanManageGroup, useGroup } from "@/lib/client/group";
+import { isUuid } from "@/lib/client/ids";
 import { canOversee } from "@/lib/client/permissions";
 import type { Group } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
@@ -15,8 +16,6 @@ import { useWorkspace } from "@/lib/client/workspace";
 import { Balances } from "./balances";
 import { Expenses } from "./expenses";
 import { Participants } from "./participants";
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Loads the group for every page under it and provides it as GroupContext.
@@ -27,7 +26,7 @@ export function GroupShell({ children }: { children: ReactNode }) {
   const { groupId } = useParams<{ groupId: string }>();
   const oversight = useSearchParams().get("view") === "oversight" && canOversee(workspace);
   const readQuery = oversight ? "?oversight=true" : "";
-  const valid = UUID.test(groupId);
+  const valid = isUuid(groupId);
   const { load, reload } = useLoad<Group>(
     valid ? `/workspaces/${workspace.id}/groups/${groupId}${readQuery}` : null,
   );

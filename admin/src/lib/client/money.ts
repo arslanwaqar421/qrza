@@ -14,3 +14,13 @@ export function formatAmount(decimal: string): { sign: -1 | 0 | 1; text: string 
   const zero = /^0*$/.test(wholeDigits) && /^0*$/.test(fraction);
   return { sign: zero ? 0 : minus ? -1 : 1, text };
 }
+
+/**
+ * Drop trailing zeros after a decimal point, and the point itself when nothing
+ * is left: the API sends percentages and shares as e.g. "60.0000" or "2.5000".
+ * Text without a point is returned unchanged.
+ */
+export function trimDecimal(text: string): string {
+  if (!text.includes(".")) return text;
+  return text.replace(/0+$/, "").replace(/\.$/, "");
+}

@@ -5,18 +5,17 @@ import { useParams, usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { isUuid } from "@/lib/client/ids";
 import type { Workspace } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { WorkspaceContext } from "@/lib/client/workspace";
 
 import { workspaceTabs } from "./tabs";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export default function WorkspaceLayout({ children }: { children: ReactNode }) {
   const { workspaceId } = useParams<{ workspaceId: string }>();
   const pathname = usePathname();
-  const valid = UUID.test(workspaceId);
+  const valid = isUuid(workspaceId);
   const { load, reload } = useLoad<Workspace>(valid ? `/workspaces/${workspaceId}` : null);
 
   if (!valid) return <p className="fail">That workspace doesn&apos;t exist.</p>;

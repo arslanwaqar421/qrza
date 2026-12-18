@@ -13,6 +13,9 @@ const MAX_BODY_BYTES = 1_048_576;
 /** The API's ETags are a revision number in quotes; anything else is not passed on. */
 const IF_MATCH = /^"[1-9][0-9]{0,8}"$/;
 
+/** Only writes that replace or act on a revision carry a precondition to the API. */
+const IF_MATCH_METHODS = new Set(["PUT", "POST"]);
+
 /** Response headers passed back to the browser; Set-Cookie and the rest are dropped. */
 const PASSED_HEADERS = ["content-type", "etag", "retry-after", "x-request-id"];
 
@@ -37,7 +40,11 @@ async function forward(request: NextRequest, context: Context): Promise<NextResp
     }
   }
 
-  const ifMatch = request.headers.get("if-match") ?? undefined;
+  const sentIfMatch = request.headers.get("if-match");
+  const ifMatch =
+    IF_MATCH_METHODS.has(request.method) && sentIfMatch !== null && IF_MATCH.test(sentIfMatch)
+      ? sentIfMatch
+      : undefined;
 
   let result;
   try {
@@ -47,7 +54,7 @@ async function forward(request: NextRequest, context: Context): Promise<NextResp
       search: request.nextUrl.search,
       body,
       contentType: body === undefined ? undefined : "application/json",
-      ifMatch: ifMatch !== undefined && IF_MATCH.test(ifMatch) ? ifMatch : undefined,
+      ifMatch,
     });
   } catch (error) {
     return callFailed(error);
