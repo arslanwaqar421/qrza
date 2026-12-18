@@ -33,6 +33,19 @@ _EMAIL = re.compile(
 )
 
 
+# Characters the mailer refuses in an address (core.mail.plain_address): accepting
+# them would make an account no mail can reach, or a To header naming someone else.
+_UNMAILABLE = frozenset(',;<>"() ')
+
+
+def _mailable_email(value: str) -> str:
+    """Refuse an address the mailer would refuse, and any non-ASCII character
+    (a local part outside ASCII needs SMTPUTF8, which the mailer does not use)."""
+    if not value.isascii() or any(ch in _UNMAILABLE for ch in value):
+        raise ValueError("must be a valid email address")
+    return value
+
+
 def normalise_email(value: object) -> object:
     return value.strip().lower() if isinstance(value, str) else value
 
@@ -76,7 +89,7 @@ class RegisterRequest(_Body):
     def _valid_email(cls, value: str) -> str:
         if not _EMAIL.match(value):
             raise ValueError("must be a valid email address")
-        return _no_control_characters(value)
+        return _mailable_email(_no_control_characters(value))
 
     @field_validator("display_name", mode="before")
     @classmethod
@@ -114,7 +127,11 @@ class ForgotPasswordRequest(_Body):
     email: str = Field(min_length=1, max_length=EMAIL_MAX_LENGTH)
 
     _normalise_email = field_validator("email", mode="before")(normalise_email)
-    _printable_email = field_validator("email")(_no_control_characters)
+
+    @field_validator("email")
+    @classmethod
+    def _mailable(cls, value: str) -> str:
+        return _mailable_email(_no_control_characters(value))
 
 
 class ResetPasswordRequest(_Body):
