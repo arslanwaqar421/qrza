@@ -77,7 +77,7 @@ function EditWorkspace({ workspace, onSaved }: { workspace: Workspace; onSaved: 
       </label>
       <label>
         Description
-        <textarea name="description" maxLength={500} rows={2} defaultValue={workspace.description ?? ""} />
+        <input name="description" maxLength={500} defaultValue={workspace.description ?? ""} />
       </label>
       <label>
         Base currency

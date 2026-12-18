@@ -198,6 +198,7 @@ function Changes({ expense, path, onReversed }: { expense: Expense; path: string
   const { group, oversight } = useGroup();
   const account = useAccount();
   const [error, setError] = useState<unknown>(null);
+  const [noReason, setNoReason] = useState(false);
   const [busy, setBusy] = useState(false);
 
   if (oversight || group.status !== "active" || !canChangeExpense(workspace, expense, account.id)) return null;
@@ -205,6 +206,9 @@ function Changes({ expense, path, onReversed }: { expense: Expense; path: string
   async function reverse(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const reason = String(new FormData(event.currentTarget).get("reason") ?? "").trim();
+    // `required` lets spaces through; the API would refuse the empty reason.
+    setNoReason(reason === "");
+    if (reason === "") return;
     if (!window.confirm(`Reverse ${expense.title}? Its shares stop counting toward balances.`)) return;
     setBusy(true);
     setError(null);
@@ -232,6 +236,11 @@ function Changes({ expense, path, onReversed }: { expense: Expense; path: string
           Why reverse it?
           <textarea name="reason" required maxLength={500} rows={2} />
         </label>
+        {noReason && (
+          <p role="alert" className="fail">
+            Give a reason.
+          </p>
+        )}
         {error !== null && <ErrorText error={error} />}
         <div className="row">
           <button type="submit" className="secondary" disabled={busy}>
