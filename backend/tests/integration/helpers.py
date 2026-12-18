@@ -71,3 +71,47 @@ async def add_member(
             ),
             {"ws": workspace, "user": user, "role": role, "by": by},
         )
+
+
+async def make_group(
+    sessions: Sessions, workspace: uuid.UUID, creator: uuid.UUID, name: str = "Trip"
+) -> uuid.UUID:
+    """Create a group and add its creator, the way the API will."""
+    group_id = uuid.uuid4()
+    await run(
+        sessions,
+        "INSERT INTO groups (id, workspace_id, name, created_by) VALUES (:id, :ws, :name, :me)",
+        user=creator,
+        workspace=workspace,
+        id=group_id,
+        ws=workspace,
+        name=name,
+        me=creator,
+    )
+    await run(
+        sessions,
+        "INSERT INTO group_participants (workspace_id, group_id, user_id, participant_type,"
+        " added_by, joined_via) VALUES (:ws, :g, :me, 'member', :me, 'creator')",
+        user=creator,
+        workspace=workspace,
+        ws=workspace,
+        g=group_id,
+        me=creator,
+    )
+    return group_id
+
+
+async def add_participant(
+    sessions: Sessions, by: uuid.UUID, workspace: uuid.UUID, group: uuid.UUID, who: uuid.UUID
+) -> None:
+    await run(
+        sessions,
+        "INSERT INTO group_participants (workspace_id, group_id, user_id, participant_type,"
+        " added_by, joined_via) VALUES (:ws, :g, :who, 'member', :by, 'direct')",
+        user=by,
+        workspace=workspace,
+        ws=workspace,
+        g=group,
+        who=who,
+        by=by,
+    )
