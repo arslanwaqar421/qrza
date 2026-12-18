@@ -7,18 +7,20 @@ for active workspace members only (external participants get 404):
   start_date, end_date?} -> 201: a participant who is not a Viewer. The template
   is the create-expense body without its date, checked as creating the expense
   would check it; the start date is not in the past (a day of slack for time
-  zones) and at most a year ahead; at most 50 templates per group.
+  zones) and at most a year ahead; at most 50 templates per group (409
+  ``recurring_limit``) and 10 per creator in a group (409
+  ``recurring_creator_limit``), ended ones not counted.
 - ``GET /recurring-expenses/{id}``; ``PATCH /recurring-expenses/{id}`` (needs
   ``If-Match`` with the ETag, the template's version: 428 without, 412 when it
-  moved on) changes future occurrences.
+  moved on) changes future occurrences: the creator only (403 for others).
 - ``POST /recurring-expenses/{id}/pause`` and ``/resume`` (from today: the
   paused days are not posted), ``/skip`` {date} (a coming occurrence),
   ``DELETE /recurring-expenses/{id}`` -> 204 ends it; the expenses it posted
   stay.
 
-Changes are for the creator, an Owner or an Admin in the group: 404 when the
-group cannot be seen, 403 otherwise, 409 once ended. Answers carry the ETag
-and are never cached; writes are rate limited per user.
+Pause, resume, skip and end are for the creator, an Owner or an Admin in the
+group: 404 when the group cannot be seen, 403 otherwise, 409 once ended.
+Answers carry the ETag and are never cached; writes are rate limited per user.
 """
 
 import re

@@ -67,6 +67,16 @@ class TemplateLimitError(RecurringError):
     message = "this group has the most recurring expenses it can have"
 
 
+class CreatorLimitError(RecurringError):
+    status = 409
+    code = "recurring_creator_limit"
+    message = "you have the most recurring expenses you can have in this group"
+
+
+class NotCreatorError(RecurringForbiddenError):
+    message = "only its creator can change what it posts and when"
+
+
 class GroupArchivedError(RecurringError):
     status = 409
     code = "group_archived"

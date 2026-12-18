@@ -3,8 +3,10 @@ change, pause, resume, skip and end.
 
 Reads follow group access. The template is checked as creating the expense
 would check it (``validate_expense``): participants active in the group, the
-workspace currency, a valid split and category, never a Viewer. Changes are for
-the creator, an Owner or an Admin who can write in the group. These checks give
+workspace currency, a valid split and category, never a Viewer. Every occurrence
+is posted in the creator's name, so only the creator changes the template and the
+schedule; an Owner or an Admin who can write in the group may also pause, resume,
+skip and end it. These checks give
 clear answers early; row-level security and the guard trigger check each row
 again and stay the last word. Dates are UTC days.
 """
@@ -23,10 +25,12 @@ from qrza.core.paging import split_page
 from qrza.modules.expenses.public import ExpenseFields, expense_draft, validate_expense
 from qrza.modules.groups.public import GroupsError, visible_group, writable_group
 from qrza.modules.recurring.domain.errors import (
+    CreatorLimitError,
     GroupArchivedError,
     InvalidScheduleError,
     InvalidSkipError,
     NotActiveError,
+    NotCreatorError,
     NotPausedError,
     RecurringEndedError,
     RecurringError,
@@ -56,6 +60,7 @@ _MESSAGES: dict[str, type[RecurringError]] = {
     "the group is archived": GroupArchivedError,
     "the recurring expense has ended": RecurringEndedError,
     "too many recurring expenses in this group": TemplateLimitError,
+    "too many recurring expenses of yours in this group": CreatorLimitError,
 }
 
 
@@ -208,6 +213,8 @@ async def edit_template(
     """Change what future occurrences post and when; the next one is worked out
     again from today (one already posted today is not posted again)."""
     row = await _editable(scope, recurring_id)
+    if row.created_by != scope.user_id:
+        raise NotCreatorError
     if row.version != expected_version:
         raise VersionConflictError
     schedule = Schedule(

@@ -10,7 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from qrza.core.db import TenantContext, sqlstate, tenant_session
+from qrza.core.db import TenantContext, db_message, sqlstate, tenant_session
 
 from .helpers import (
     Draft,
@@ -41,7 +41,7 @@ MANY = (
     " interval_count, start_date, next_occurrence)"
     " SELECT :ws, :g, :by, '{}', 'monthly', 1, (now() AT TIME ZONE 'UTC')::date + 30,"
     " (now() AT TIME ZONE 'UTC')::date + 30"
-    " FROM generate_series(1, 49) RETURNING id"
+    " FROM generate_series(1, CAST(:n AS integer)) RETURNING id"
 )
 LINK = (
     "INSERT INTO recurring_occurrences (workspace_id, recurring_expense_id, occurrence_date,"
@@ -157,18 +157,60 @@ async def test_viewers_and_people_outside_the_group_cannot_set_one_up(
     )
 
 
-async def test_only_the_creator_or_an_owner_changes_it(
+async def test_only_the_creator_changes_what_it_posts_and_when(
     app_sessions: Sessions, world: World
 ) -> None:
     assert await change(app_sessions, world, world.dina, "interval_count = 2") == []
     assert await change(app_sessions, world, world.vic, "status = 'paused'") == []
-    assert await change(app_sessions, world, world.owner, "interval_count = 2") == [("active", 2)]
-    assert await change(app_sessions, world, world.ali, "interval_count = 3") == [("active", 3)]
+    assert await change(app_sessions, world, world.ali, "interval_count = 3") == [("active", 2)]
     # Bookkeeping only (the date moves on, failures counted) leaves the version.
     moved = await change(
         app_sessions, world, world.ali, f"next_occurrence = {TODAY} + 1, failure_count = 1"
     )
-    assert moved == [("active", 3)]
+    assert moved == [("active", 2)]
+    # An Owner posts nothing in Ali's name, counts no failure, moves no date back.
+    for sets in (
+        "interval_count = 2",
+        "rule = 'weekly'",
+        'template = \'{"title": "Mine"}\'',
+        f"end_date = {TODAY} + 90",
+        "failure_count = 3, status = 'paused'",
+        "last_error_code = 'forged'",
+        f"next_occurrence = {TODAY} - 1",
+    ):
+        assert (
+            await refused(
+                app_sessions,
+                f"UPDATE recurring_expenses SET {sets} WHERE id = :id",  # noqa: S608
+                world.owner,
+                world.ws,
+                id=world.template,
+            )
+            == DENIED
+        ), sets
+    # Nor does Ali: a date only goes back as far as today (a resume, a new schedule).
+    assert (
+        await refused(
+            app_sessions,
+            f"UPDATE recurring_expenses SET next_occurrence = {TODAY} - 1 WHERE id = :id",  # noqa: S608
+            world.ali,
+            world.ws,
+            id=world.template,
+        )
+        == DENIED
+    )
+    # An Owner pauses, resumes (clearing the failures), skips and ends it.
+    assert await change(app_sessions, world, world.owner, "status = 'paused'") == [("paused", 3)]
+    resumed = await change(
+        app_sessions,
+        world,
+        world.owner,
+        f"status = 'active', next_occurrence = {TODAY}, failure_count = 0, last_error_code = NULL",
+    )
+    assert resumed == [("active", 4)]
+    skipped = await change(app_sessions, world, world.owner, f"skipped_dates = ARRAY[{TODAY} + 40]")
+    assert skipped == [("active", 5)]
+    assert await change(app_sessions, world, world.owner, "status = 'ended'") == [("ended", 6)]
     for column in ("created_by = :me", "group_id = gen_random_uuid()", "version = 9"):
         assert (
             await refused(
@@ -233,21 +275,49 @@ async def test_an_ended_one_stays_ended(app_sessions: Sessions, world: World) ->
         )
 
 
-async def test_a_group_holds_at_most_50_running_ones(app_sessions: Sessions, world: World) -> None:
-    rows = await run(
-        app_sessions,
-        MANY,
-        user=world.ali,
-        workspace=world.ws,
-        ws=world.ws,
-        g=world.group,
-        by=world.ali,
-    )
-    assert len(rows) == 49
+async def test_a_group_holds_at_most_50_running_ones(
+    app_sessions: Sessions, seed: AsyncEngine, world: World
+) -> None:
+    # 49 more of Dina's, seeded past the per-creator cap.
+    async with seed.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(
+            text(
+                "INSERT INTO qrza.recurring_expenses (workspace_id, group_id, created_by,"
+                " template, rule, interval_count, start_date, next_occurrence)"
+                " SELECT :ws, :g, :by, '{}', 'monthly', 1, current_date + 30, current_date + 30"
+                " FROM generate_series(1, 49)"
+            ),
+            {"ws": world.ws, "g": world.group, "by": world.dina},
+        )
     params = {"ws": world.ws, "g": world.group, "by": world.owner}
-    assert await refused(app_sessions, INSERT, world.owner, world.ws, **params) == CHECK
+    with pytest.raises(DBAPIError) as caught:
+        await run(app_sessions, INSERT, user=world.owner, workspace=world.ws, **params)
+    assert sqlstate(caught.value) == CHECK
+    assert db_message(caught.value) == "too many recurring expenses in this group"
     await change(app_sessions, world, world.ali, "status = 'ended'")
     assert len(await run(app_sessions, INSERT, user=world.owner, workspace=world.ws, **params)) == 1
+
+
+async def test_one_person_holds_at_most_10_running_ones_in_a_group(
+    app_sessions: Sessions, world: World
+) -> None:
+    def many(who: uuid.UUID, n: int) -> Any:
+        context = {"user": who, "workspace": world.ws}
+        return run(app_sessions, MANY, **context, ws=world.ws, g=world.group, by=who, n=n)
+
+    assert len(await many(world.ali, 9)) == 9  # with the world's template, 10
+    params = {"ws": world.ws, "g": world.group, "by": world.ali}
+    for attempt in ("running", "one paused"):
+        with pytest.raises(DBAPIError) as caught:
+            await run(app_sessions, INSERT, user=world.ali, workspace=world.ws, **params)
+        assert sqlstate(caught.value) == CHECK, attempt
+        assert db_message(caught.value) == "too many recurring expenses of yours in this group"
+        await change(app_sessions, world, world.ali, "status = 'paused'")
+    # Others in the group are not held back by Ali's.
+    assert len(await many(world.dina, 1)) == 1
+    await change(app_sessions, world, world.ali, "status = 'ended'")
+    assert len(await run(app_sessions, INSERT, user=world.ali, workspace=world.ws, **params)) == 1
 
 
 async def test_only_the_creator_links_their_own_expenses_of_the_group(
@@ -348,6 +418,14 @@ async def test_the_due_function_is_a_read_only_definer_returning_only_ids(
     async with tenant_session(app_sessions, TenantContext()) as s:
         none = await s.execute(text("SELECT count(*) FROM app.due_recurring_expenses(-5)"))
         assert none.scalar_one() == 0
+    # A session acting as a user gets nothing, in a workspace or not.
+    for context in (
+        TenantContext(user_id=world.ali, workspace_id=world.ws),
+        TenantContext(user_id=world.owner),
+    ):
+        async with tenant_session(app_sessions, context) as s:
+            seen = await s.execute(text("SELECT count(*) FROM app.due_recurring_expenses(1000)"))
+            assert seen.scalar_one() == 0
 
     await change(app_sessions, world, world.ali, "status = 'paused'")
     async with tenant_session(app_sessions, TenantContext()) as s:

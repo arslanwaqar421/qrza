@@ -14,11 +14,15 @@ yearly) every ``interval_count`` periods from ``start_date``, until
   acting only as the creator, can still pause a template whose creator lost
   access; the API answers by group access).
 - Adding: a participant who can write in the group (never a Viewer), while the
-  group is writable; at most 50 templates that have not ended per group.
+  group is writable; at most 50 templates that have not ended per group, and 10
+  per creator in a group.
 - Changing: the creator, or an Owner or Admin, who can write in the group, while
-  it is writable. A creator who can no longer write there (or whose group is
-  archived) may only stop it: pause or end it and record a failure. An ended
-  template never changes again. The guard sets the author, the times and
+  it is writable. Only the creator changes the template and the schedule (every
+  occurrence is posted in their name) or counts failures; an Owner or Admin may
+  pause, resume, skip and end it. ``next_occurrence`` never moves back past
+  today. A creator who can no longer write there (or whose group is archived)
+  may only stop it: pause or end it and record a failure. An ended template
+  never changes again. The guard sets the author, the times and
   ``version`` (bumped when anything a client sees changes, not when only
   ``next_occurrence`` moves).
 
@@ -47,6 +51,7 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 MAX_PER_GROUP = 50
+MAX_PER_CREATOR = 10
 MAX_SKIPS = 24
 
 TABLES_SQL = f"""
@@ -118,6 +123,12 @@ BEGIN
             RAISE EXCEPTION 'too many recurring expenses in this group'
                 USING ERRCODE = 'check_violation';
         END IF;
+        IF (SELECT count(*) FROM qrza.recurring_expenses r
+            WHERE r.group_id = NEW.group_id AND r.created_by = app.current_user_id()
+              AND r.status <> 'ended') >= {MAX_PER_CREATOR} THEN
+            RAISE EXCEPTION 'too many recurring expenses of yours in this group'
+                USING ERRCODE = 'check_violation';
+        END IF;
         NEW.created_by := app.current_user_id();
         NEW.status := 'active';
         NEW.failure_count := 0;
@@ -149,6 +160,25 @@ BEGIN
             RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
         END IF;
         RAISE EXCEPTION 'not allowed to change this recurring expense'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    -- Others (an Owner or Admin) pause, resume, skip and end; a resume clears
+    -- the failures. What is posted, when, and the failure count are the creator's.
+    IF OLD.created_by IS DISTINCT FROM app.current_user_id()
+       AND ((NEW.template, NEW.rule, NEW.interval_count, NEW.start_date, NEW.end_date)
+            IS DISTINCT FROM
+            (OLD.template, OLD.rule, OLD.interval_count, OLD.start_date, OLD.end_date)
+            OR ((NEW.failure_count, NEW.last_error_code)
+                IS DISTINCT FROM (OLD.failure_count, OLD.last_error_code)
+                AND NOT (OLD.status = 'paused' AND NEW.status <> 'paused'
+                         AND NEW.failure_count = 0 AND NEW.last_error_code IS NULL))) THEN
+        RAISE EXCEPTION 'only its creator can change what a recurring expense posts'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    -- Moving back would post past dates again; a resume or a change of
+    -- schedule starts again from today at the earliest.
+    IF NEW.next_occurrence < least(OLD.next_occurrence, (now() AT TIME ZONE 'UTC')::date) THEN
+        RAISE EXCEPTION 'the next occurrence cannot move back'
             USING ERRCODE = 'insufficient_privilege';
     END IF;
     NEW.version := OLD.version;
@@ -190,14 +220,16 @@ CREATE TRIGGER notify_recurring_failed AFTER UPDATE OF failure_count ON qrza.rec
 TRIGGER_FUNCTIONS = ("app.guard_recurring_expense()", "app.notify_recurring_failed()")
 
 # For the worker only: which active templates are due, across workspaces. It
-# returns ids and the creator, never the template, and reads nothing else.
+# returns ids and the creator, never the template, and reads nothing else; a
+# session acting as a user gets nothing.
 DUE_FN = "app.due_recurring_expenses(integer)"
 DUE_SQL = """
 CREATE FUNCTION app.due_recurring_expenses(p_limit integer)
 RETURNS TABLE (id uuid, workspace_id uuid, created_by uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT r.id, r.workspace_id, r.created_by FROM qrza.recurring_expenses r
-    WHERE r.status = 'active' AND r.next_occurrence <= (now() AT TIME ZONE 'UTC')::date
+    WHERE app.current_user_id() IS NULL
+      AND r.status = 'active' AND r.next_occurrence <= (now() AT TIME ZONE 'UTC')::date
     ORDER BY r.next_occurrence, r.id
     LIMIT least(greatest(coalesce(p_limit, 0), 0), 1000)
 $$;

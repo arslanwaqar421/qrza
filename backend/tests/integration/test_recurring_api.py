@@ -199,6 +199,17 @@ async def test_only_the_creator_an_owner_or_an_admin_in_the_group_changes_it(
     assert paused.headers["etag"] == '"2"'
     resumed = await act(api, team, team.member, rid, "resume")
     assert resumed.json()["status"] == "active"
+    # What it posts and when stays the creator's: it is posted in their name.
+    for owner_change in ({"interval": 2}, {"template": template(team.owner, team.owner)}):
+        refused = await patch(api, team, team.owner, rid, owner_change, tag='"3"')
+        assert codes(refused) == [(403, "forbidden")]
+        assert "creator" in refused.json()["detail"]
+    skipped = await skip(api, team, team.owner, rid, today())
+    assert skipped.status_code == 200, skipped.text
+    assert skipped.json()["next_occurrence"] > today().isoformat()
+    assert (await act(api, team, team.owner, rid, "pause")).status_code == 200
+    assert (await act(api, team, team.owner, rid, "resume")).status_code == 200
+    assert (await api.call("DELETE", one(team, rid), team.owner)).status_code == 204
 
 
 async def test_changes_need_if_match_and_move_the_next_occurrence(api: Api, team: Team) -> None:
@@ -320,6 +331,19 @@ async def test_an_archived_group_lets_templates_stop_but_not_change(api: Api, te
     assert (await act(api, team, team.member, rid, "pause")).status_code == 200
     assert codes(await act(api, team, team.member, rid, "resume")) == [(409, "group_archived")]
     assert (await api.call("DELETE", one(team, other["id"]), team.member)).status_code == 204
+
+
+async def test_one_person_sets_up_at_most_10_in_a_group(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    mine = plan(template(team.member, team.member, team.other))
+    made = [await created(api, team, group, team.member, mine) for _ in range(10)]
+    assert codes(await create(api, team, group, team.member, mine)) == [
+        (409, "recurring_creator_limit")
+    ]
+    # Someone else still can; ending one makes room again.
+    await created(api, team, group, team.owner, plan(template(team.owner, team.owner)))
+    assert (await api.call("DELETE", one(team, made[0]["id"]), team.member)).status_code == 204
+    await created(api, team, group, team.member, mine)
 
 
 async def test_writes_are_rate_limited_per_user(

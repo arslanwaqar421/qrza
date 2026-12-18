@@ -20,9 +20,11 @@ expenses or groups module (the creator became a Viewer or left the group, a
 participant left, the group was archived, ...) keeps the failing date due and
 counts a failure; the third in a row pauses the template, and the database tells
 the creator (``recurring_failed``). A creator who is no longer an active member
-of the workspace gets their template paused without a notice: they can no
-longer open it. Database and connection errors propagate, rolling everything
-back, for the task to retry.
+of the workspace, or whose account is no longer active, gets their template
+paused without a notice: they can no longer open it. So does one whose template
+has nothing to post but who may no longer write in the group (its skipped dates
+could not be tidied, and the run would fail every time). Other database and
+connection errors propagate, rolling everything back, for the task to retry.
 """
 
 import uuid
@@ -30,9 +32,10 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from pydantic import ValidationError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from qrza.core.db import TenantContext, tenant_session
+from qrza.core.db import TenantContext, db_message, sqlstate, tenant_session
 from qrza.core.errors import ApiError
 from qrza.core.logging import get_logger
 from qrza.modules.expenses.public import ExpenseError, ExpenseFields, create_expense, expense_draft
@@ -51,6 +54,9 @@ DUE_BATCH = 500
 # Refusals in a row before a template is paused.
 MAX_FAILURES = 3
 CREATOR_LEFT = "creator_left"
+CREATOR_INACTIVE = "creator_inactive"
+CREATOR_NO_ACCESS = "creator_no_access"
+GROUP_ARCHIVED = "group_archived"
 
 Sessions = async_sessionmaker[AsyncSession]
 
@@ -99,9 +105,8 @@ async def post_due(sessions: Sessions, job: Job, *, on: date | None = None) -> N
         ):
             return
         role = await repo.my_role(session)
-        if role is None:
-            await repo.update(session, row.id, status="paused", last_error_code=CREATOR_LEFT)
-            log.info("recurring_paused", recurring_id=str(row.id), reason=CREATOR_LEFT)
+        if role is None or await repo.my_status(session) != "active":
+            await _pause(session, row.id, CREATOR_LEFT if role is None else CREATOR_INACTIVE)
             return
         scope = WorkspaceScope(session, job.user_id, job.workspace_id, role)
         schedule = Schedule(row.rule, row.interval, row.start_date, row.end_date)
@@ -131,12 +136,29 @@ async def post_due(sessions: Sessions, job: Job, *, on: date | None = None) -> N
         # Unchanged columns stay out: a creator who may no longer write in the
         # group can still move the date on (the guard allows only that).
         pruned = {"skipped_dates": kept} if kept != row.skipped_dates else {}
-        await repo.update(
-            session,
-            row.id,
-            next_occurrence=following,
-            status="active" if schedule.within_end(following) else "ended",
-            failure_count=0,
-            last_error_code=None,
-            **pruned,
-        )
+        try:
+            async with session.begin_nested():
+                await repo.update(
+                    session,
+                    row.id,
+                    next_occurrence=following,
+                    status="active" if schedule.within_end(following) else "ended",
+                    failure_count=0,
+                    last_error_code=None,
+                    **pruned,
+                )
+        except DBAPIError as error:
+            # Only tidying the skipped dates is refused, and only when the
+            # creator may no longer write in the group (or it was archived).
+            if sqlstate(error) == "42501":
+                await _pause(session, row.id, CREATOR_NO_ACCESS)
+            elif db_message(error) == "the group is archived":
+                await _pause(session, row.id, GROUP_ARCHIVED)
+            else:
+                raise
+
+
+async def _pause(session: AsyncSession, recurring_id: uuid.UUID, reason: str) -> None:
+    """Pause without a notice (the guard lets a creator who lost access do this)."""
+    await repo.update(session, recurring_id, status="paused", last_error_code=reason)
+    log.info("recurring_paused", recurring_id=str(recurring_id), reason=reason)

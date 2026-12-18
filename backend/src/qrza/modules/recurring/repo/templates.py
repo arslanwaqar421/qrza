@@ -195,6 +195,13 @@ async def my_role(session: AsyncSession) -> str | None:
     return str(role) if role is not None else None
 
 
+async def my_status(session: AsyncSession) -> str | None:
+    """The caller's own account status (as auth reads it), None for no such user."""
+    result = await session.execute(text("SELECT status FROM app.current_user_profile()"))
+    status = result.scalar_one_or_none()
+    return str(status) if status is not None else None
+
+
 async def due(session: AsyncSession, limit: int) -> list[DueRow]:
     rows = await session.execute(
         text("SELECT id, workspace_id, created_by FROM app.due_recurring_expenses(:n)"),

@@ -1,5 +1,6 @@
 """The recurring expenses scheduler (``post_due`` and ``due_jobs``), against the real database."""
 
+import asyncio
 import uuid
 from datetime import date, timedelta
 from typing import Any
@@ -242,3 +243,112 @@ async def test_a_creator_who_left_the_workspace_gets_it_paused(
     assert [t["status"] for t in page["items"]] == ["paused"]
     ended = await api.call("DELETE", one(team, str(job.recurring_id)), team.owner)
     assert ended.status_code == 204
+
+
+async def notices(seed: AsyncEngine, job: Job) -> int:
+    """recurring_failed notices sent to anyone about the template."""
+    async with seed.connect() as conn:
+        found = await conn.execute(
+            text(
+                "SELECT count(*) FROM qrza.notifications WHERE category = 'recurring_failed'"
+                " AND data ->> 'recurring_expense_id' = :id"
+            ),
+            {"id": str(job.recurring_id)},
+        )
+        return int(found.scalar_one())
+
+
+async def test_two_runs_at_once_post_each_occurrence_once(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    job = await recurring(api, team)
+    start = today() - timedelta(days=3)
+    await backdate(seed, job, start_date=start, next_occurrence=start)
+    await asyncio.gather(post_due(app_sessions, job), post_due(app_sessions, job))
+    assert [p[0] for p in await posted(seed, job)] == [start + timedelta(days=n) for n in range(4)]
+    assert (await state(seed, job))["next_occurrence"] == today() + timedelta(days=1)
+
+
+async def leave_group(api: Api, team: Team, seed: AsyncEngine, job: Job) -> None:
+    group = await group_of(seed, job)
+    await api.ok("POST", f"{team.path}/groups/{group}/leave", team.other)
+
+
+async def change_currency(api: Api, team: Team, seed: AsyncEngine, job: Job) -> None:
+    await api.ok("PATCH", f"/workspaces/{team.ws}", team.owner, {"base_currency": "AED"})
+
+
+async def demote(api: Api, team: Team, seed: AsyncEngine, job: Job) -> None:
+    await api.ok("PATCH", f"{team.path}/members/{team.member.id}", team.owner, {"role": "viewer"})
+
+
+@pytest.mark.parametrize(
+    ("event", "code"),
+    [(demote, "forbidden"), (leave_group, "invalid_expense"), (change_currency, "invalid_expense")],
+)
+async def test_what_the_creator_can_no_longer_post_fails_three_times_then_pauses(
+    api: Api,
+    team: Team,
+    seed: AsyncEngine,
+    app_sessions: Sessions,
+    *,
+    event: Any,
+    code: str,
+) -> None:
+    job = await recurring(api, team)
+    await event(api, team, seed, job)
+    for attempt in (1, 2, 3):
+        await post_due(app_sessions, job)
+        found = await state(seed, job)
+        assert found["failure_count"] == attempt
+        assert found["last_error_code"] == code
+        assert found["next_occurrence"] == today()
+        assert found["status"] == ("paused" if attempt == 3 else "active")
+    assert await posted(seed, job) == []
+    assert await notices(seed, job) == 1
+    assert job not in await due_jobs(app_sessions, limit=1000)
+
+
+async def test_a_deactivated_creator_gets_it_paused_without_a_notice(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    job = await recurring(api, team)
+    async with seed.begin() as conn:
+        await conn.execute(
+            text("UPDATE qrza.users SET status = 'deactivated' WHERE id = :u"),
+            {"u": team.member.id},
+        )
+    await post_due(app_sessions, job)
+    found = await state(seed, job)
+    assert (found["status"], found["last_error_code"]) == ("paused", "creator_inactive")
+    assert found["failure_count"] == 0
+    assert await posted(seed, job) == []
+    assert await notices(seed, job) == 0
+
+
+async def archive(api: Api, team: Team, seed: AsyncEngine, job: Job) -> None:
+    await api.ok("POST", f"{team.path}/groups/{await group_of(seed, job)}/archive", team.owner)
+
+
+@pytest.mark.parametrize(
+    ("event", "code"), [(demote, "creator_no_access"), (archive, "group_archived")]
+)
+async def test_nothing_to_post_without_write_access_pauses_it_instead_of_failing_forever(
+    api: Api,
+    team: Team,
+    seed: AsyncEngine,
+    app_sessions: Sessions,
+    *,
+    event: Any,
+    code: str,
+) -> None:
+    job = await recurring(api, team)
+    # Today's is skipped, so the run has nothing to post, only dates to tidy.
+    await backdate(seed, job, skipped_dates=[today()])
+    await event(api, team, seed, job)
+    await post_due(app_sessions, job)
+    found = await state(seed, job)
+    assert (found["status"], found["last_error_code"]) == ("paused", code)
+    assert found["skipped_dates"] == [today()]
+    assert await posted(seed, job) == []
+    assert await notices(seed, job) == 0
