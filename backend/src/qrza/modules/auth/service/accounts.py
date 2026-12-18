@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.db import TenantContext, db_constraint, tenant_session
 from qrza.core.logging import get_logger
+from qrza.core.mail import AppLinks, Mailer
 from qrza.core.signing_keys import SigningKeys
 from qrza.modules.auth.domain.errors import (
     EmailTakenError,
@@ -32,7 +33,7 @@ from qrza.modules.auth.domain.model import (
 from qrza.modules.auth.repo import accounts as accounts_repo
 from qrza.modules.auth.repo import sessions as sessions_repo
 from qrza.modules.auth.repo.accounts import OwnProfile
-from qrza.modules.auth.service import tokens
+from qrza.modules.auth.service import tokens, verification
 from qrza.modules.auth.service.passwords import PasswordWork, needs_rehash
 
 Sessions = async_sessionmaker[AsyncSession]
@@ -112,8 +113,11 @@ async def register(
     password: str,
     display_name: str,
     client: ClientInfo,
+    mailer: Mailer,
+    links: AppLinks,
 ) -> SignedIn:
-    """Create the user, their personal PKR workspace and a first session, all or nothing."""
+    """Create the user, their personal PKR workspace and a first session, all or
+    nothing, then mail the link that verifies their email."""
     password_hash = await work.hash(password)
     user_id = uuid.uuid4()
     try:
@@ -123,10 +127,12 @@ async def register(
                 session, uuid.uuid4(), PERSONAL_WORKSPACE_NAME
             )
             signed_in, session_id = await _start_session(session, keys, client)
+            token = await verification.issue_email_verification(session, email)
     except IntegrityError as error:
         if db_constraint(error) == accounts_repo.EMAIL_TAKEN_CONSTRAINT:
             raise EmailTakenError from None
         raise
+    await verification.send_verification(mailer, links, email, token)
     log.info("user_registered", user_id=str(user_id), session_id=str(session_id))
     return signed_in
 

@@ -5,7 +5,8 @@ token_version), jti, iat, nbf, exp, iss and aud. jti only makes each token
 unique; nothing looks it up, and revocation goes through sid and tv.
 Verification accepts ES256 only, requires every claim and allows a small clock
 skew; any failure is one ``NotAuthenticatedError``. Refresh tokens are 32 random
-bytes in base64url; the database keeps only their SHA-256.
+bytes in base64url; the database keeps only their SHA-256. Email verification
+and password reset tokens are made and hashed the same way.
 """
 
 import base64
@@ -120,3 +121,14 @@ def refresh_token_hash(token: str) -> bytes | None:
     if len(raw) != REFRESH_TOKEN_BYTES:
         return None
     return hashlib.sha256(raw).digest()
+
+
+def new_single_use_token() -> tuple[str, bytes]:
+    """A fresh email verification or password reset token (256 random bits, base64url)
+    and the SHA-256 digest the database keeps."""
+    return new_refresh_token()
+
+
+def single_use_token_hash(token: str) -> bytes | None:
+    """The digest of a well-formed single-use token, or None if it cannot be one of ours."""
+    return refresh_token_hash(token)

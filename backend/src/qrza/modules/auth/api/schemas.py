@@ -18,6 +18,11 @@ from qrza.modules.auth.service.passwords import (
 EMAIL_MAX_LENGTH = 254
 DISPLAY_NAME_MAX_LENGTH = 60
 REFRESH_TOKEN_MAX_LENGTH = 128
+# Email verification and password reset tokens are 43 base64url characters; the
+# bounds leave room to change that without letting anything else through.
+SINGLE_USE_TOKEN_MIN_LENGTH = 20
+SINGLE_USE_TOKEN_MAX_LENGTH = 128
+SINGLE_USE_TOKEN_PATTERN = r"^[A-Za-z0-9_-]+$"  # noqa: S105 - a format, not a secret
 # NFKC can expand one character up to 18 times (U+FDFA), so input longer than
 # this is refused before it is normalised: the length rules run only afterwards.
 PASSWORD_RAW_MAX_LENGTH = 4 * PASSWORD_MAX_LENGTH
@@ -95,6 +100,33 @@ class LoginRequest(_Body):
 
 class RefreshRequest(_Body):
     refresh_token: str = Field(min_length=1, max_length=REFRESH_TOKEN_MAX_LENGTH)
+
+
+class VerifyEmailRequest(_Body):
+    token: str = Field(
+        min_length=SINGLE_USE_TOKEN_MIN_LENGTH,
+        max_length=SINGLE_USE_TOKEN_MAX_LENGTH,
+        pattern=SINGLE_USE_TOKEN_PATTERN,
+    )
+
+
+class ForgotPasswordRequest(_Body):
+    email: str = Field(min_length=1, max_length=EMAIL_MAX_LENGTH)
+
+    _normalise_email = field_validator("email", mode="before")(normalise_email)
+    _printable_email = field_validator("email")(_no_control_characters)
+
+
+class ResetPasswordRequest(_Body):
+    token: str = Field(
+        min_length=SINGLE_USE_TOKEN_MIN_LENGTH,
+        max_length=SINGLE_USE_TOKEN_MAX_LENGTH,
+        pattern=SINGLE_USE_TOKEN_PATTERN,
+    )
+    # The same rules as at sign-up.
+    new_password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
+
+    _normalise_password = field_validator("new_password", mode="before")(_normalise_password)
 
 
 class TokenResponse(BaseModel):

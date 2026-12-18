@@ -138,3 +138,11 @@ async def set_token_version(session: AsyncSession, token_version: int) -> None:
         text("UPDATE users SET token_version = :tv WHERE id = app.current_user_id()"),
         {"tv": token_version},
     )
+
+
+async def mark_email_verified(session: AsyncSession) -> None:
+    """Stamp the context user's email as verified. The database accepts it only in
+    the transaction that redeemed a verification token for that email."""
+    await session.execute(
+        text("UPDATE users SET email_verified_at = now() WHERE id = app.current_user_id()")
+    )

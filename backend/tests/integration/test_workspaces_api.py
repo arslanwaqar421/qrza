@@ -140,7 +140,7 @@ async def execute(seed: AsyncEngine, sql: str, **params: Any) -> None:
 
 
 async def verify(seed: AsyncEngine, *people: Person) -> None:
-    """Mark their emails verified (email verification itself is not built yet)."""
+    """Mark their emails verified, skipping the verification mail and its token."""
     for who in people:
         await execute(
             seed, "UPDATE qrza.users SET email_verified_at = now() WHERE id = :id", id=who.id

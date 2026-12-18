@@ -64,6 +64,13 @@ defaults to `local`. Staging and production also need, among others:
   separated) whose `X-Forwarded-For` gunicorn trusts. Empty trusts none; `*` is
   refused.
 - `QRZA_CORS_ORIGINS`: exact origins; `*` is refused.
+- `QRZA_SMTP_HOST` and `QRZA_SMTP_FROM` (the sender address), with
+  `QRZA_SMTP_USERNAME` and `QRZA_SMTP_PASSWORD` if the server needs them;
+  `QRZA_SMTP_SECURITY` is `starttls` (default, port 587) or `ssl` (port 465),
+  and `QRZA_SMTP_PORT` overrides the port. `none` (plain text) is refused
+  outside local and test. Without a host, local runs send no mail.
+- `QRZA_APP_BASE_URL`: an https base for the links in mails
+  (`{base}/verify-email?token=...`, `{base}/reset-password?token=...`).
 
 Optional: `QRZA_PASSWORD_HASH_CONCURRENCY` (default 4 per process) and
 `QRZA_PASSWORD_HASH_WAIT_SECONDS` (default 5) bound password hashing; past the
