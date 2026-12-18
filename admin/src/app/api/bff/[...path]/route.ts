@@ -73,7 +73,13 @@ async function forward(request: NextRequest, context: Context): Promise<NextResp
     return response;
   }
 
-  const response = await relay(result.response, PASSED_HEADERS);
+  let response: NextResponse;
+  try {
+    response = await relay(result.response, PASSED_HEADERS);
+  } catch {
+    // The answer broke off mid-body; a refreshed pair must still be stored.
+    response = problem(502, "api_unreachable");
+  }
   if (result.refreshed) setTokens(response, result.refreshed);
   return response;
 }

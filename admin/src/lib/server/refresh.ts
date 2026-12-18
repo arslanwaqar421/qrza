@@ -26,8 +26,12 @@ export class RefreshUnavailableError extends Error {
  * This state lives in one admin server process. Running several admin processes
  * behind a load balancer would need sticky sessions (or a shared store) for the
  * same guarantee.
+ *
+ * Kept longer than the API call timeout (backend.ts TIMEOUT_MS), so a request
+ * whose refresh succeeded but whose API call then hung still finds the new
+ * pair here if the browser retries with the old token.
  */
-const REMEMBER_MS = 10_000;
+export const REMEMBER_MS = 30_000;
 
 const inFlight = new Map<string, Promise<RefreshResult>>();
 const recent = new Map<string, { pair: TokenPair; until: number }>();

@@ -77,7 +77,7 @@ function CreateWorkspace({ onCreated }: { onCreated: () => void }) {
       </label>
       <label>
         Description
-        <textarea name="description" maxLength={500} rows={2} />
+        <input name="description" maxLength={500} />
       </label>
       <label>
         Base currency

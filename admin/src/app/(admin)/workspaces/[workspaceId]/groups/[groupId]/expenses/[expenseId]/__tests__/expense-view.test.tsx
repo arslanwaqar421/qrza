@@ -185,6 +185,18 @@ describe("expense view", () => {
     expect(screen.queryByRole("form", { name: "Reverse expense" })).toBeNull();
   });
 
+  it("asks for a reason when only spaces were typed, without calling the API", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const calls = stubFetch(routes());
+    render(wrap(<ExpenseView />));
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Why reverse it?"), "   ");
+    await user.click(screen.getByRole("button", { name: "Reverse expense" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Give a reason.");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.key.startsWith("POST"))).toBe(false);
+  });
+
   it("offers no reversal through oversight, to another member, or once money has moved", async () => {
     stubFetch(routes(expense(), "?oversight=true"));
     render(wrap(<ExpenseView />, workspace({ role: "admin" }), true));

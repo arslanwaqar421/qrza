@@ -52,6 +52,13 @@ describe("group view", () => {
     expect(calls.find((c) => c.key.startsWith("PATCH"))?.body).toEqual({ name: "Skardu trip" });
   });
 
+  it("takes the description on one line, as the API refuses line breaks there", async () => {
+    stubFetch({ [`GET ${URL_BASE}`]: () => Response.json(group()) });
+    renderAs(workspace({ role: "member" }));
+    await screen.findByLabelText("Name");
+    expect(screen.getByLabelText("Description").tagName).toBe("INPUT");
+  });
+
   it("reads through oversight read-only for an Admin", async () => {
     search = "view=oversight";
     stubFetch({ [`GET ${URL_BASE}?oversight=true`]: () => Response.json(group({ is_manager: true })) });

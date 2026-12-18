@@ -53,6 +53,37 @@ describe("WorkspaceList", () => {
     });
   });
 
+  it("takes the description on one line, as the API refuses line breaks there", async () => {
+    stubFetch({
+      "GET /api/bff/workspaces?limit=200": () => Response.json({ items: [], next_offset: null }),
+    });
+    render(<WorkspaceList />);
+    await screen.findByText(/aren't in any workspace/);
+    expect(screen.getByLabelText("Description").tagName).toBe("INPUT");
+  });
+
+  it("shows the API's field errors with a refused create", async () => {
+    stubFetch({
+      "GET /api/bff/workspaces?limit=200": () => Response.json({ items: [], next_offset: null }),
+      "POST /api/bff/workspaces": () =>
+        Response.json(
+          {
+            code: "validation_failed",
+            errors: [{ pointer: "name", message: "Value error, must not contain control characters" }],
+          },
+          { status: 422 },
+        ),
+    });
+    render(<WorkspaceList />);
+    await screen.findByText(/aren't in any workspace/);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Name"), "Trip");
+    await user.click(screen.getByRole("button", { name: "Create workspace" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Some of the details aren't valid.");
+    expect(alert.textContent).toContain("must not contain control characters");
+  });
+
   it("shows a load error in plain words", async () => {
     stubFetch({
       "GET /api/bff/workspaces?limit=200": () => Response.json({ code: "api_unreachable" }, { status: 502 }),

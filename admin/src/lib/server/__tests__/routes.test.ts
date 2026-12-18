@@ -71,6 +71,58 @@ describe("POST /api/session/login", () => {
     expect(response.headers.getSetCookie()).toHaveLength(0);
   });
 
+  it("revokes the session it replaces before storing the new pair", async () => {
+    const api = mockApi((method, path) =>
+      path === "/api/v1/auth/logout" ? new Response(null, { status: 204 }) : json(200, { ...PAIR, user: USER }),
+    );
+    const response = await login(
+      request("/api/session/login", {
+        method: "POST",
+        headers: WRITE,
+        cookies: { qrza_at: "old-access", qrza_rt: "old-refresh" },
+        body: JSON.stringify({ email: "a@b.pk", password: "pw" }),
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(api.requests.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "POST /api/v1/auth/login",
+      "POST /api/v1/auth/logout",
+    ]);
+    expect(authHeader(api.requests[1].init)).toBe("Bearer old-access");
+    expect(response.headers.getSetCookie().join("\n")).toContain("qrza_rt=refresh-2");
+  });
+
+  it("still signs in when revoking the replaced session fails", async () => {
+    mockApi((method, path) => {
+      if (path === "/api/v1/auth/logout") throw new TypeError("fetch failed");
+      return json(200, { ...PAIR, user: USER });
+    });
+    const response = await login(
+      request("/api/session/login", {
+        method: "POST",
+        headers: WRITE,
+        cookies: { qrza_at: "old-access" },
+        body: JSON.stringify({ email: "a@b.pk", password: "pw" }),
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie().join("\n")).toContain("qrza_at=access-2");
+  });
+
+  it("keeps the current session when the sign-in is refused", async () => {
+    const api = mockApi(() => json(401, { code: "invalid_credentials" }));
+    const response = await login(
+      request("/api/session/login", {
+        method: "POST",
+        headers: WRITE,
+        cookies: { qrza_at: "old-access", qrza_rt: "old-refresh" },
+        body: JSON.stringify({ email: "a@b.pk", password: "pw" }),
+      }),
+    );
+    expect(response.status).toBe(401);
+    expect(api.requests.map((c) => c.path)).toEqual(["/api/v1/auth/login"]);
+  });
+
   it("refuses a cross-site sign-in", async () => {
     const api = mockApi(() => json(200, {}));
     const response = await login(
@@ -148,6 +200,19 @@ describe("GET /api/session", () => {
     expect(response.headers.getSetCookie()).toHaveLength(0);
   });
 
+  it("stores the new pair when the call after a refresh fails", async () => {
+    mockApi((method, path) => {
+      if (path === "/api/v1/auth/refresh") return json(200, PAIR);
+      throw new TypeError("fetch failed");
+    });
+    const response = await session(request("/api/session", { cookies: { qrza_rt: "refresh-1" } }));
+    expect(response.status).toBe(502);
+    expect((await response.json()).code).toBe("api_unreachable");
+    const cookies = response.headers.getSetCookie().join("\n");
+    expect(cookies).toContain("qrza_at=access-2");
+    expect(cookies).toContain("qrza_rt=refresh-2");
+  });
+
   it("passes the API's Retry-After on with a 503", async () => {
     mockApi(() => json(429, { code: "rate_limited" }, { "retry-after": "7" }));
     const response = await session(request("/api/session", { cookies: { qrza_rt: "refresh-1" } }));
@@ -218,6 +283,40 @@ describe("/api/bff proxy", () => {
     );
     expect(response.status).toBe(503);
     expect(response.headers.getSetCookie()).toHaveLength(0);
+  });
+
+  it("stores the new pair when the retry after a refresh fails", async () => {
+    mockApi((method, path, init) => {
+      if (path === "/api/v1/auth/refresh") return json(200, PAIR);
+      if (authHeader(init) === "Bearer access-2") throw new DOMException("timed out", "TimeoutError");
+      return json(401, {});
+    });
+    const response = await proxyGet(
+      request("/api/bff/me", { cookies: { qrza_at: "access-1", qrza_rt: "refresh-1" } }),
+      params(["me"]),
+    );
+    expect(response.status).toBe(502);
+    const cookies = response.headers.getSetCookie().join("\n");
+    expect(cookies).toContain("qrza_at=access-2");
+    expect(cookies).toContain("qrza_rt=refresh-2");
+  });
+
+  it("stores the new pair when the answer after a refresh breaks off", async () => {
+    mockApi((method, path) => {
+      if (path === "/api/v1/auth/refresh") return json(200, PAIR);
+      const body = new ReadableStream({
+        start(controller) {
+          controller.error(new TypeError("terminated"));
+        },
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+    });
+    const response = await proxyGet(
+      request("/api/bff/me", { cookies: { qrza_rt: "refresh-1" } }),
+      params(["me"]),
+    );
+    expect(response.status).toBe(502);
+    expect(response.headers.getSetCookie().join("\n")).toContain("qrza_rt=refresh-2");
   });
 
   it("answers 502 for a body that is not JSON", async () => {
