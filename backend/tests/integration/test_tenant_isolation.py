@@ -83,6 +83,34 @@ DEFINER_EXECUTE = {
         "Member policies: this transaction recorded the caller's acceptance of the presented"
         " invitation, with that role, kind and inviter."
     ),
+    "app.group_invitation_for_token": (
+        "Accepting a group invitation: the id and workspace of the invitation a token the"
+        " caller holds names, before they take part; nothing else about it."
+    ),
+    "app.group_invitation_preview": (
+        "Before signing in: the group, workspace and inviter names of a live group"
+        " invitation whose token the caller holds; no member data."
+    ),
+    "app.group_invitation_open": (
+        "Invitee policies: the group invitation whose token the caller presented can still"
+        " be taken up, in the current workspace."
+    ),
+    "app.group_invitation_acceptable": (
+        "Invitee policies: that invitation is addressed to the caller's verified email and"
+        " they were not removed from the group since."
+    ),
+    "app.group_invitation_accepted_now": (
+        "External participant policies: this transaction recorded the caller's acceptance of"
+        " the presented invitation to that group."
+    ),
+    "app.workspace_member_email": (
+        "Inviting, from the invitation guard only, for Owners and Admins of the current"
+        " workspace: an email belongs to one of its active members."
+    ),
+    "app.group_roster": (
+        "Names and derived roles of a visible group's active participants, so an external"
+        " participant sees the list members see."
+    ),
     "app.invitation_for_removed_member": (
         "From a trigger only: a pending email invitation of the current workspace is"
         " addressed to someone the caller, a manager there, removed in this transaction."
@@ -100,6 +128,10 @@ DEFINER_EXECUTE = {
         "Accepting: the id and workspace of the invitation a token the caller holds names,"
         " before they are a member; nothing else about it."
     ),
+    "app.auth_token_owner": (
+        "Email verification and password reset: the active user a live single-use token"
+        " the caller holds belongs to, before any user is known; nothing else about it."
+    ),
 }
 # Reports have no user and never sign anyone in.
 NOT_FOR_REPORTS = {
@@ -109,9 +141,17 @@ NOT_FOR_REPORTS = {
     "app.invitation_accepted_now",
     "app.invitation_for_removed_member",
     "app.workspace_invitation_for_token",
+    "app.group_invitation_for_token",
+    "app.group_invitation_preview",
+    "app.group_invitation_open",
+    "app.group_invitation_acceptable",
+    "app.group_invitation_accepted_now",
+    "app.workspace_member_email",
+    "app.group_roster",
     "app.current_user_profile",
     "app.auth_user_for_login",
     "app.auth_session_for_refresh",
+    "app.auth_token_owner",
 }
 
 
@@ -137,6 +177,10 @@ OWNERSHIP = {
     "auth_tokens": Ownership("user_id = ANY(:users)", own="user_id = :me"),
     "workspaces": Ownership("id = :ws", own="true"),  # "my workspaces" needs no context
     "workspace_members": Ownership("workspace_id = :ws", own="user_id = :me"),
+    # Each user's own inbox, readable with no or any workspace in context.
+    "notifications": Ownership("workspace_id = :ws", own="user_id = :me"),
+    "notification_preferences": Ownership("user_id = ANY(:users)", own="user_id = :me"),
+    "push_devices": Ownership("user_id = ANY(:users)", own="user_id = :me"),
 }
 
 
@@ -367,6 +411,10 @@ OWN_ROWS = (
     " VALUES (:used, :sid, :me, now())",
     "INSERT INTO qrza.auth_tokens (id, user_id, purpose, token_hash, expires_at) VALUES"
     " (gen_random_uuid(), :me, 'email_verification', :hash, now() + interval '1 day')",
+    "INSERT INTO qrza.notification_preferences (user_id, category, channel, enabled)"
+    " VALUES (:me, 'expense_added', 'email', true)",
+    "INSERT INTO qrza.push_devices (user_id, session_id, expo_push_token, platform, app_version)"
+    " VALUES (:me, :sid, 'ExponentPushToken[' || md5(random()::text) || ']', 'ios', '1.0.0')",
 )
 OWNER_ROWS = (
     "INSERT INTO qrza.categories (id, workspace_id, name, icon, color, created_by)"
@@ -413,14 +461,16 @@ async def build_tenant(sessions: Sessions, seed: AsyncEngine) -> Tenant:
     async with tenant_session(sessions, TenantContext(user_id=owner, workspace_id=ws)) as s:
         for sql in OWNER_ROWS:
             await exec_sql(s, sql, ws=ws, me=owner, ali=ali, hash=token_bytes(32))
-    async with seed.begin() as conn:  # qrza_app has no INSERT on group_invitations yet
-        await conn.execute(
-            text(
-                "INSERT INTO qrza.group_invitations (id, workspace_id, group_id, invitee_email,"
-                " token_hash, expires_at, created_by) VALUES (gen_random_uuid(), :ws, :g,"
-                " 'friend@example.test', :hash, now() + interval '7 days', :me)"
-            ),
-            {"ws": ws, "g": group, "me": owner, "hash": token_bytes(32)},
+    async with tenant_session(sessions, TenantContext(user_id=owner, workspace_id=ws)) as s:
+        await exec_sql(
+            s,
+            "INSERT INTO qrza.group_invitations (id, workspace_id, group_id, invitee_email,"
+            " token_hash, expires_at, created_by) VALUES (gen_random_uuid(), :ws, :g,"
+            " 'friend@example.test', :hash, now() + interval '7 days', :me)",
+            ws=ws,
+            g=group,
+            me=owner,
+            hash=token_bytes(32),
         )
 
     expense = await post_expense(sessions, team, owner, even_split(owner, ali, sara, "100.00"))
@@ -501,6 +551,9 @@ async def test_every_table_has_rows_for_each_tenant(
         "auth_sessions",
         "auth_refresh_tokens",
         "auth_tokens",
+        "notifications",
+        "notification_preferences",
+        "push_devices",
     }
     for t in world.values():
         async with seed.connect() as conn:
@@ -769,15 +822,14 @@ INSERTS = {
         {"actor": DENIED, "workspace": DENIED, "parent": CHECK},
         lambda t: {"g": t.group, "who": t.dina},
     ),
-    # qrza_app has no INSERT on group_invitations until the invitation flow exists,
-    # so even A's owner is refused: there is no valid shape to control against.
+    # guard_group_invitation_write: only a manager of a group of the current
+    # workspace invites to it.
     "group_invitations": InsertCase(
         "INSERT INTO qrza.group_invitations (id, workspace_id, group_id, invitee_email,"
         " token_hash, expires_at, created_by) VALUES (gen_random_uuid(), :ws, :g,"
         " 'leak@example.test', :hash, now() + interval '7 days', :me)",
         {"actor": DENIED, "workspace": DENIED, "parent": DENIED},
         lambda t: {"g": t.group},
-        control=DENIED,
     ),
     "expenses": InsertCase(
         "INSERT INTO qrza.expenses (id, workspace_id, group_id, title, amount, currency,"
@@ -847,6 +899,29 @@ INSERTS = {
         {"actor": DENIED, "workspace": DENIED, "parent": DENIED},
         lambda t: {"s": t.settlement},
         control=DENIED,
+    ),
+    # Only the notify_* triggers write notifications (the insert policy needs
+    # pg_trigger_depth() > 0), so a direct insert is refused even for A's owner; the
+    # expenses, settlements and ownership_transfers cases cover the paths that write them.
+    "notifications": InsertCase(
+        "INSERT INTO qrza.notifications (user_id, workspace_id, category, title, body)"
+        " VALUES (:uid, :ws, 'security', 'Forged', 'Forged')",
+        {"actor": DENIED, "workspace": DENIED, "parent": DENIED},
+        lambda t: {"uid": t.ali},
+        control=DENIED,
+    ),
+    "notification_preferences": InsertCase(
+        "INSERT INTO qrza.notification_preferences (user_id, category, channel, enabled)"
+        " VALUES (:uid, 'invitation', 'push', false)",
+        {"actor": DENIED, "parent": DENIED},
+        lambda t: {"uid": t.owner},
+    ),
+    "push_devices": InsertCase(
+        "INSERT INTO qrza.push_devices (user_id, session_id, expo_push_token, platform,"
+        " app_version) VALUES (:uid, :sid, 'ExpoPushToken[' || md5(random()::text) || ']',"
+        " 'android', '2.0')",
+        {"actor": DENIED, "parent": DENIED},
+        lambda t: {"uid": t.owner, "sid": t.session},
     ),
 }
 NOT_INSERTED = {
