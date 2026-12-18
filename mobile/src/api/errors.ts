@@ -1,0 +1,97 @@
+/**
+ * Errors the API client raises. Screens branch on `code` (the API's stable
+ * Problem Details code), never on `title` or `detail`, which are for people.
+ */
+
+export type FieldError = { pointer: string; message: string };
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly fieldErrors: FieldError[];
+  readonly requestId: string | null;
+
+  constructor(
+    status: number,
+    code: string,
+    detail: string | null,
+    fieldErrors: FieldError[] = [],
+    requestId: string | null = null,
+  ) {
+    super(detail ?? code);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.fieldErrors = fieldErrors;
+    this.requestId = requestId;
+  }
+}
+
+/** The request never got an answer: offline, DNS, TLS or a timeout. */
+export class NetworkError extends Error {
+  constructor(message = "network_unavailable") {
+    super(message);
+    this.name = "NetworkError";
+  }
+}
+
+/** The caller cancelled the request (for example, the screen went away). Screens ignore it. */
+export class AbortedError extends Error {
+  constructor() {
+    super("aborted");
+    this.name = "AbortedError";
+  }
+}
+
+/** The session ended (signed out, or the refresh token was refused). */
+export class SignedOutError extends Error {
+  constructor() {
+    super("signed_out");
+    this.name = "SignedOutError";
+  }
+}
+
+// A Map, so a code such as "constructor" can never match an inherited property.
+const MESSAGES = new Map<string, string>(
+  Object.entries({
+    invalid_credentials: "The email or password is incorrect.",
+    email_unavailable: "This email can't be used to create an account.",
+    rate_limited: "Too many attempts. Wait a minute and try again.",
+    service_unavailable: "QRZA is busy right now. Try again shortly.",
+    validation_failed: "Some details aren't right. Check the form and try again.",
+    not_found: "We couldn't find that. It may have been removed, or you no longer have access.",
+    forbidden: "You don't have permission to do that.",
+    conflict: "That changed while you were working. Refresh and try again.",
+  }),
+);
+
+/**
+ * Words to show a person for any error. Server `detail` text is not shown,
+ * because a screen should not echo whatever an unexpected response carried.
+ */
+export function messageFor(error: unknown): string {
+  if (error instanceof NetworkError) {
+    return "Can't reach QRZA. Check your connection and try again.";
+  }
+  if (error instanceof AbortedError) {
+    return "Cancelled.";
+  }
+  if (error instanceof SignedOutError) {
+    return "Your session ended. Sign in again.";
+  }
+  if (error instanceof ApiError) {
+    return MESSAGES.get(error.code) ?? "Something went wrong. Try again.";
+  }
+  return "Something went wrong. Try again.";
+}
+
+/** Field errors keyed by the last part of their JSON pointer, e.g. "email". */
+export function fieldMessages(error: unknown): Record<string, string> {
+  if (!(error instanceof ApiError)) return {};
+  const out: Record<string, string> = {};
+  for (const item of error.fieldErrors) {
+    const key = item.pointer.split("/").filter(Boolean).pop();
+    if (key && !(key in out)) out[key] = item.message;
+  }
+  return out;
+}

@@ -1,12 +1,11 @@
-import { StatusBar } from "expo-status-bar";
 import { useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
-import { API_URL } from "./src/config";
+import { API_URL } from "../config";
 
 type Status = "checking" | "ok" | "unreachable";
 
-export default function App() {
+export default function Home() {
   const [status, setStatus] = useState<Status>("checking");
 
   useEffect(() => {
@@ -30,7 +29,6 @@ export default function App() {
       <Text style={styles.title}>QRZA</Text>
       <Text style={styles.subtitle}>Split bills, track who owes whom, settle up.</Text>
       <Text style={status === "ok" ? styles.ok : styles.muted}>{label}</Text>
-      <StatusBar style="auto" />
     </View>
   );
 }
