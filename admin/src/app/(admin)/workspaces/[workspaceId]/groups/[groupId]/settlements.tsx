@@ -15,6 +15,8 @@ import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
 const LIMIT = 200;
+/** The longest note the API takes (settlements schemas.py). */
+const NOTE_MAX = 500;
 
 type Action = "confirm" | "reject" | "cancel";
 
@@ -43,7 +45,17 @@ export function Settlements({ onChanged }: { onChanged: () => void }) {
     if (action === "reject") {
       const note = window.prompt(`Reject the ${text} payment? You can say why (optional).`);
       if (note === null) return;
-      if (note.trim()) body = { note: note.trim().slice(0, 500) };
+      // The API counts characters (code points), so cut by those: a UTF-16 cut could
+      // split an emoji's surrogate pair and be refused.
+      const chars = Array.from(note.trim());
+      if (chars.length > NOTE_MAX) {
+        const keep = window.confirm(
+          `Your note is longer than ${NOTE_MAX} characters, so only the first ${NOTE_MAX} will be sent. Reject anyway?`,
+        );
+        if (!keep) return;
+      }
+      const kept = chars.slice(0, NOTE_MAX).join("").trim();
+      if (kept) body = { note: kept };
     } else {
       const question =
         action === "confirm"

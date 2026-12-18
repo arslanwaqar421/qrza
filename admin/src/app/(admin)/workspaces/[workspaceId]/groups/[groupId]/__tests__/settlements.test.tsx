@@ -98,6 +98,27 @@ describe("group payments", () => {
     expect(calls.find((c) => c.key.startsWith("POST"))?.body).toEqual({ note: "Not received" });
   });
 
+  it("shortens a long reject note by characters, never inside an emoji, after saying so", async () => {
+    const long = `${"a".repeat(499)}😀tail`;
+    vi.spyOn(window, "prompt").mockReturnValue(long);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const calls = stubFetch({
+      [LIST]: page([settlement()]),
+      [`POST ${API}/s1/reject`]: () => Response.json(settlement({ status: "rejected" })),
+    });
+    render(wrap(<Settlements onChanged={vi.fn()} />));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Reject" }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm.mock.calls[0][0]).toMatch(/only the first 500 will be sent/);
+    expect(calls.some((c) => c.key.startsWith("POST"))).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(calls.some((c) => c.key.startsWith("POST"))).toBe(true));
+    const note = (calls.find((c) => c.key.startsWith("POST"))?.body as { note: string }).note;
+    expect(note).toBe(`${"a".repeat(499)}😀`);
+    expect(Array.from(note)).toHaveLength(500);
+  });
+
   it("lets the person who recorded a pending payment cancel it, and shows an API refusal", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     stubFetch({
