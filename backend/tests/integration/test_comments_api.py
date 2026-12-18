@@ -315,6 +315,26 @@ async def test_an_external_participant_on_the_expense_comments(
     assert note["entity_id"] == spent
 
 
+async def test_an_external_participant_removed_from_the_group_sees_none_of_its_notes(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    group = await create_group(api, team, team.member)
+    await verify(seed, team.outsider)
+    token = await invited_token(api, team, group, team.member, team.outsider)
+    assert (await answer(api, "accept", team.outsider, token)).status_code == 200
+    # The outsider pays for themselves alone: on the expense, owing nothing.
+    spent = await expense(api, team, group, team.member, body(team.outsider, team.outsider))
+    await said(api, team, team.member, spent)
+    assert [n for n in await inbox(api, team.outsider) if n["category"] == "comment"] != []
+
+    removed = await api.call(
+        "DELETE", f"{team.path}/groups/{group}/participants/{team.outsider.id}", team.member
+    )
+    assert removed.status_code == 204, removed.text
+    # In no group of the workspace any more: none of its notifications show.
+    assert [n for n in await inbox(api, team.outsider) if n["workspace_id"] == team.ws] == []
+
+
 @pytest.mark.parametrize("how", ["left", "removed"])
 async def test_someone_out_of_the_group_reaches_no_comment_and_is_not_told(
     api: Api, team: Team, how: str

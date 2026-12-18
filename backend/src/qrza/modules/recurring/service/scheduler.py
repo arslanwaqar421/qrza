@@ -82,8 +82,8 @@ async def _post_one(scope: WorkspaceScope, row: repo.TemplateRow, day: date) -> 
     try:
         async with scope.session.begin_nested():
             fields = ExpenseFields.model_validate(row.template)
-            detail = await create_expense(scope, row.group_id, expense_draft(fields, day))
-            await repo.link(scope.session, row.id, day, detail.summary.id)
+            created = await create_expense(scope, row.group_id, expense_draft(fields, day))
+            await repo.link(scope.session, row.id, day, created.detail.summary.id)
     except (ExpenseError, GroupsError, ApiError) as error:
         return error.code
     except ValidationError:
