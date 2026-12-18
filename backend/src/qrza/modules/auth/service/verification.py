@@ -49,6 +49,8 @@ async def issue_email_verification(session: AsyncSession, email: str) -> str:
     Runs in the caller's transaction; send the mail only after it commits.
     """
     token, token_hash = tokens.new_single_use_token()
+    # Concurrent issues for one user take turns, so only one token stays live.
+    await accounts_repo.lock_own_row(session)
     await tokens_repo.retire_live(session, tokens_repo.EMAIL_VERIFICATION)
     await tokens_repo.insert(session, token_hash, tokens_repo.EMAIL_VERIFICATION, email=email)
     return token
@@ -63,6 +65,8 @@ async def resend_verification(
 ) -> None:
     """A new verification mail, unless the email is already verified (then nothing)."""
     async with tenant_session(sessions, _context(user_id)) as session:
+        # Before reading the profile, so a concurrent verify or resend is seen.
+        await accounts_repo.lock_own_row(session)
         profile = await accounts_repo.own_profile(session)
         if profile is None or profile.email is None or profile.email_verified_at is not None:
             return
@@ -112,6 +116,8 @@ async def request_password_reset(
         return
     token, token_hash = tokens.new_single_use_token()
     async with tenant_session(sessions, _context(found.user_id)) as session:
+        # Concurrent requests for one user take turns, so only one token stays live.
+        await accounts_repo.lock_own_row(session)
         profile = await accounts_repo.own_profile(session)
         if profile is None or profile.email is None:
             return

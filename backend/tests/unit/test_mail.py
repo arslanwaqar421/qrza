@@ -6,10 +6,13 @@ from email.policy import SMTP as SMTP_POLICY
 from typing import Any, ClassVar
 
 import pytest
+from celery.exceptions import Retry
+from structlog.testing import capture_logs
 
+from qrza import worker
 from qrza.core import mail
 from qrza.core.config import SmtpSecurity
-from qrza.core.mail import AppLinks, CeleryMailer, EmailMessage, SmtpSender
+from qrza.core.mail import AppLinks, CeleryMailer, EmailMessage, MailDeliveryError, SmtpSender
 from qrza.worker import celery_app
 
 
@@ -131,10 +134,14 @@ def test_smtp_errors_reach_the_task_for_its_retries(monkeypatch: pytest.MonkeyPa
         sender().send(EmailMessage("a@b.example", "s", "b"))
 
 
-def test_links_carry_the_token_as_a_query_parameter() -> None:
+def test_links_carry_the_token_in_the_fragment() -> None:
     links = AppLinks("https://app.qrza.example")
-    assert links.verify_email("abc_-1") == "https://app.qrza.example/verify-email?token=abc_-1"
-    assert links.reset_password("abc") == "https://app.qrza.example/reset-password?token=abc"
+    assert links.verify_email("abc_-1") == "https://app.qrza.example/verify-email#token=abc_-1"
+    assert links.reset_password("abc") == "https://app.qrza.example/reset-password#token=abc"
+
+
+def test_the_smtp_password_is_kept_out_of_repr() -> None:
+    assert "smtp-secret" not in repr(sender(username="qrza", password="smtp-secret"))  # noqa: S106
 
 
 async def test_the_celery_mailer_queues_the_task_with_its_arguments_hidden() -> None:
@@ -155,6 +162,77 @@ async def test_the_celery_mailer_queues_the_task_with_its_arguments_hidden() -> 
 
 def test_the_worker_retries_mail_a_bounded_number_of_times() -> None:
     task = celery_app.tasks["qrza.send_email"]
-    assert task.max_retries == 5
-    assert smtplib.SMTPException in task.autoretry_for
+    assert task.max_retries == worker.MAIL_MAX_RETRIES == 5
     assert celery_app.conf.task_routes["qrza.send_email"] == {"queue": "critical"}
+    for retries in range(10):
+        countdown = worker.mail_retry_countdown(retries)
+        assert 1 <= countdown <= min(900, 30 * 2**retries)
+
+
+MAIL_KWARGS = {"to": "ayesha@example.test", "subject": "s", "body": "open /x#token=secret-token"}
+
+
+@pytest.fixture
+def refusing_smtp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker sends with a configured sender whose server refuses the recipient;
+    the error's text quotes the address."""
+
+    def refuse(self: FakeSmtp, *args: Any, **kwargs: Any) -> None:
+        raise smtplib.SMTPRecipientsRefused({"ayesha@example.test": (550, b"no such user")})
+
+    monkeypatch.setattr(FakeSmtp, "send_message", refuse)
+    monkeypatch.setattr(worker.SmtpSender, "from_settings", classmethod(lambda cls, _: sender()))
+
+
+@pytest.mark.usefixtures("refusing_smtp")
+def test_a_retry_is_republished_with_its_arguments_hidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = celery_app.tasks["qrza.send_email"]
+    asked: list[dict[str, Any]] = []
+
+    def retry(**options: Any) -> Retry:
+        asked.append(options)
+        return Retry(exc=options["exc"], when=options["countdown"])
+
+    monkeypatch.setattr(task, "retry", retry)
+    with capture_logs() as logs:
+        result = task.apply(kwargs=MAIL_KWARGS)
+    assert result.state == "RETRY"
+    (options,) = asked
+    assert options["argsrepr"] == "()"
+    assert options["kwargsrepr"] == "{...}"
+    assert options["max_retries"] == 5
+    assert 1 <= options["countdown"] <= 30
+    assert isinstance(options["exc"], MailDeliveryError)
+    assert str(options["exc"]) == "SMTPRecipientsRefused"
+    assert logs == [
+        {
+            "event": "email_send_retrying",
+            "error": "SMTPRecipientsRefused",
+            "attempt": 1,
+            "log_level": "warning",
+        }
+    ]
+
+
+@pytest.mark.usefixtures("refusing_smtp")
+def test_the_final_failure_names_only_the_error_type() -> None:
+    task = celery_app.tasks["qrza.send_email"]
+    with capture_logs() as logs:
+        result = task.apply(kwargs=MAIL_KWARGS, retries=5)
+    assert result.state == "FAILURE"
+    assert isinstance(result.result, MailDeliveryError)
+    assert str(result.result) == "SMTPRecipientsRefused"
+    assert result.result.__cause__ is None
+    assert result.result.__suppress_context__
+    assert logs == [
+        {
+            "event": "email_send_failed",
+            "error": "SMTPRecipientsRefused",
+            "attempts": 6,
+            "log_level": "error",
+        }
+    ]
+    for secret in ("ayesha@example.test", "secret-token"):
+        assert secret not in repr(logs) + repr(result.result)

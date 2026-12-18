@@ -14,7 +14,7 @@ so no value can add a header. No display name ever reaches a header.
 
 import smtplib
 import ssl
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.message import EmailMessage as MimeMessage
 from email.policy import SMTP as SMTP_POLICY
 from email.utils import formatdate, make_msgid, parseaddr
@@ -37,6 +37,11 @@ log = get_logger(__name__)
 
 class MailNotConfiguredError(RuntimeError):
     """The worker has no SMTP host or sender address to send with."""
+
+
+class MailDeliveryError(RuntimeError):
+    """Sending failed; carries only the underlying error's type name, never its text
+    (an SMTP error can quote the recipient's address)."""
 
 
 def single_line(value: str) -> str:
@@ -78,15 +83,19 @@ class Mailer(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class AppLinks:
-    """Links in mails, opened by the mobile and admin apps."""
+    """Links in mails, opened by the mobile and admin apps.
+
+    The token travels in the fragment (``#token=...``), which browsers never send
+    to a server or put in a Referer header; the app reads it and posts it to the API.
+    """
 
     base_url: str
 
     def verify_email(self, token: str) -> str:
-        return f"{self.base_url}/verify-email?{urlencode({'token': token})}"
+        return f"{self.base_url}/verify-email#{urlencode({'token': token})}"
 
     def reset_password(self, token: str) -> str:
-        return f"{self.base_url}/reset-password?{urlencode({'token': token})}"
+        return f"{self.base_url}/reset-password#{urlencode({'token': token})}"
 
 
 class CeleryMailer:
@@ -140,7 +149,8 @@ class SmtpSender:
     sender: str
     security: SmtpSecurity
     username: str | None = None
-    password: str | None = None
+    # Kept out of repr, so a logged or printed sender never shows it.
+    password: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "SmtpSender":

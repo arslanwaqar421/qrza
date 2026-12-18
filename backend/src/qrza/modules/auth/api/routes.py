@@ -67,6 +67,9 @@ REFRESH_PER_IP = 60
 # verification mail: per IP and per email (the signed-in user, for a resend).
 EMAIL_FLOW_PER_IP = 5
 EMAIL_FLOW_PER_EMAIL = 5
+# And over an hour, so a steady trickle cannot fill someone's inbox.
+EMAIL_FLOW_PER_EMAIL_HOURLY = 10
+HOUR_SECONDS = 3600
 # Verifying needs a token from a mail, so it is only limited per IP.
 VERIFY_PER_IP = 10
 
@@ -260,6 +263,12 @@ async def resend_verification(
         [
             RateRule("resend:ip", ip, EMAIL_FLOW_PER_IP),
             RateRule("resend:user", str(user.user_id), EMAIL_FLOW_PER_EMAIL),
+            RateRule(
+                "resend:user:hour",
+                str(user.user_id),
+                EMAIL_FLOW_PER_EMAIL_HOURLY,
+                window_seconds=HOUR_SECONDS,
+            ),
         ],
     )
     await verification.resend_verification(sessions, mail, links, user.user_id)
@@ -292,6 +301,12 @@ async def forgot_password(
         [
             RateRule("forgot:ip", ip, EMAIL_FLOW_PER_IP),
             RateRule("forgot:email", body.email, EMAIL_FLOW_PER_EMAIL),
+            RateRule(
+                "forgot:email:hour",
+                body.email,
+                EMAIL_FLOW_PER_EMAIL_HOURLY,
+                window_seconds=HOUR_SECONDS,
+            ),
         ],
     )
     background.add_task(_request_password_reset, sessions, mail, links, body.email)

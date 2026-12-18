@@ -9,7 +9,7 @@ SHA-256 in ``auth_tokens`` and decides how long it lives:
 
 - ``guard_auth_token_write`` (runs as the caller) makes the expiry, creation time
   and used_at server-owned on insert: 24 hours for an email verification, 30
-  minutes for a password reset. Afterwards a token can only be used once, while it
+  minutes for a password reset. No other purpose can be issued. Afterwards a token can only be used once, while it
   is live (used_at set to now()), or have its expiry brought forward (which is how
   issuing a new token retires the earlier ones). Nothing else about it changes.
 - ``auth_tokens.email`` records the address a verification token was sent to, so
@@ -21,8 +21,12 @@ SHA-256 in ``auth_tokens`` and decides how long it lives:
   token is unused and unexpired, and its row lock lets one transaction win.
 - ``qrza_app`` may now write ``users.email_verified_at``, but
   ``guard_user_update`` accepts the change only when this transaction redeemed a
-  verification token of that user for their current email, and stamps now(). A
-  verified email stays verified (at its first time) whatever is sent.
+  verification token of that user for their current email, issued by an earlier
+  transaction, and stamps now(). A verified email stays verified (at its first
+  time) whatever is sent. This is defence in depth behind the API, which never
+  writes the column otherwise: qrza_app can insert its own user's tokens (own_rows),
+  so a token it minted in the same transaction must not count, and the insert
+  guard stamps created_at with that transaction's now().
 
 A password reset needs nothing new: with the user in context the app already
 replaces the password hash, raises token_version and revokes sessions.
@@ -69,6 +73,10 @@ BEGIN
             NEW.expires_at := now() + interval '24 hours';
         ELSIF NEW.purpose = 'password_reset' THEN
             NEW.expires_at := now() + interval '30 minutes';
+        ELSE
+            -- No lifetime is defined for any other purpose yet, so none is issued.
+            RAISE EXCEPTION 'no token of purpose % can be issued', NEW.purpose
+                USING ERRCODE = 'insufficient_privilege';
         END IF;
         RETURN NEW;
     END IF;
@@ -111,6 +119,9 @@ BEGIN
             WHERE t.user_id = OLD.id
               AND t.purpose = 'email_verification'
               AND t.used_at = now()
+              -- Issued by an earlier transaction: one that mints its own token
+              -- and redeems it at once proves nothing.
+              AND t.created_at < now()
               AND t.email OPERATOR(public.=) OLD.email
         ) OR NEW.email::text IS DISTINCT FROM OLD.email::text THEN
             RAISE EXCEPTION 'an email is verified only with a verification token'

@@ -146,3 +146,9 @@ async def mark_email_verified(session: AsyncSession) -> None:
     await session.execute(
         text("UPDATE users SET email_verified_at = now() WHERE id = app.current_user_id()")
     )
+
+
+async def lock_own_row(session: AsyncSession) -> None:
+    """Lock the context user's row until the transaction ends, so work that must not
+    run twice at once for one user (issuing a single-use token) takes turns."""
+    await session.execute(text("SELECT id FROM users WHERE id = app.current_user_id() FOR UPDATE"))

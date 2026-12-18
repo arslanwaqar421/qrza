@@ -5,21 +5,30 @@ the mail it was sent, as a person would.
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+import uuid
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 import pytest
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from structlog.testing import capture_logs
 
+from qrza.core import rate_limit
 from qrza.core.config import Settings
+from qrza.core.db import TenantContext, tenant_session
 from qrza.core.mail import DisabledMailer, EmailMessage
 from qrza.main import create_app
-from qrza.modules.auth.api.routes import EMAIL_FLOW_PER_EMAIL, EMAIL_FLOW_PER_IP
+from qrza.modules.auth.api.routes import (
+    EMAIL_FLOW_PER_EMAIL,
+    EMAIL_FLOW_PER_EMAIL_HOURLY,
+    EMAIL_FLOW_PER_IP,
+)
 from qrza.modules.auth.service import tokens
 
 from .helpers import Sessions, make_user, run
@@ -84,7 +93,9 @@ def link_token(message: EmailMessage, path: str) -> str:
     parts = urlsplit(links[0])
     assert f"{parts.scheme}://{parts.netloc}" == "http://localhost:3000"
     assert parts.path == path
-    (token,) = parse_qs(parts.query)["token"]
+    # In the fragment, which never reaches a server or a Referer header.
+    assert parts.query == ""
+    (token,) = parse_qs(parts.fragment)["token"]
     assert len(token) == 43
     return token
 
@@ -411,6 +422,66 @@ async def test_resend_is_limited_per_user(api: MailApi) -> None:
     assert statuses == [202] * EMAIL_FLOW_PER_EMAIL + [429]
 
 
+@pytest.fixture
+def minutes_pass(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """A rate-limit clock at the start of an hour; each call moves it a minute on,
+    so the per-minute windows reset while the hourly one keeps counting."""
+    clock = [(rate_limit.time.time() // 3600 + 1) * 3600]
+    monkeypatch.setattr(rate_limit, "time", SimpleNamespace(time=lambda: clock[0]))
+
+    def tick() -> None:
+        clock[0] += 61
+
+    return tick
+
+
+async def test_resend_is_limited_per_user_per_hour(
+    minutes_pass: Callable[[], None], api: MailApi
+) -> None:
+    registered = await api.register()
+    statuses = []
+    for _ in range(EMAIL_FLOW_PER_EMAIL_HOURLY + 1):
+        minutes_pass()
+        async with api.client() as http:
+            response = await http.post(
+                "/api/v1/auth/email/resend-verification",
+                headers={"Authorization": f"Bearer {registered['access_token']}"},
+            )
+            statuses.append(response.status_code)
+    assert statuses == [202] * EMAIL_FLOW_PER_EMAIL_HOURLY + [429]
+
+
+async def test_forgot_is_limited_per_email_per_hour(
+    minutes_pass: Callable[[], None], api: MailApi
+) -> None:
+    email = new_email()
+    statuses = []
+    for _ in range(EMAIL_FLOW_PER_EMAIL_HOURLY + 1):
+        minutes_pass()
+        async with api.client() as http:
+            # Counted by the normalised address, however it is written.
+            statuses.append((await api.forgot(f"  {email.upper()} ", http)).status_code)
+    assert statuses == [202] * EMAIL_FLOW_PER_EMAIL_HOURLY + [429]
+
+
+# ---------------------------------------------------------------- concurrency
+
+
+async def test_concurrent_resends_leave_one_live_token(
+    api: MailApi, app_sessions: Sessions
+) -> None:
+    registered = await api.register()
+    responses = await asyncio.gather(*(api.resend(registered["access_token"]) for _ in range(4)))
+    assert [r.status_code for r in responses] == [202] * 4
+    live = await run(
+        app_sessions,
+        "SELECT count(*) FROM auth_tokens WHERE user_id = app.current_user_id()"
+        " AND purpose = 'email_verification' AND used_at IS NULL AND expires_at > now()",
+        user=uuid.UUID(registered["user"]["id"]),
+    )
+    assert live[0][0] == 1
+
+
 # ---------------------------------------------------------------- database rules
 
 
@@ -422,6 +493,51 @@ async def test_the_app_cannot_verify_an_email_without_a_token(app_sessions: Sess
             "UPDATE users SET email_verified_at = now() WHERE id = :id",
             user=alice,
             id=alice,
+        )
+
+
+async def test_a_token_minted_in_the_same_transaction_cannot_verify(
+    app_sessions: Sessions,
+) -> None:
+    alice = await make_user(app_sessions)
+    email = f"{alice}@example.test"
+    insert = (
+        "INSERT INTO auth_tokens (id, user_id, purpose, token_hash, email)"
+        " VALUES (gen_random_uuid(), :me, 'email_verification', :hash, :email)"
+    )
+    redeem = "UPDATE auth_tokens SET used_at = now() WHERE token_hash = :hash"
+    verify = "UPDATE users SET email_verified_at = now() WHERE id = :me"
+
+    # Minted, redeemed and used to verify all in one transaction: refused.
+    _, fresh = tokens.new_single_use_token()
+    with pytest.raises(DBAPIError, match="verified only with a verification token"):
+        async with tenant_session(app_sessions, TenantContext(user_id=alice)) as session:
+            for sql in (insert, redeem, verify):
+                await session.execute(text(sql), {"me": alice, "hash": fresh, "email": email})
+
+    # The same steps with the token issued by an earlier transaction go through.
+    _, earlier = tokens.new_single_use_token()
+    await run(app_sessions, insert, user=alice, me=alice, hash=earlier, email=email)
+    async with tenant_session(app_sessions, TenantContext(user_id=alice)) as session:
+        for sql in (redeem, verify):
+            await session.execute(text(sql), {"me": alice, "hash": earlier})
+    rows = await run(
+        app_sessions, "SELECT email_verified_at FROM app.current_user_profile()", user=alice
+    )
+    assert rows[0][0] is not None
+
+
+async def test_only_known_token_purposes_can_be_issued(app_sessions: Sessions) -> None:
+    alice = await make_user(app_sessions)
+    _, token_hash = tokens.new_single_use_token()
+    with pytest.raises(DBAPIError, match="no token of purpose account_link can be issued"):
+        await run(
+            app_sessions,
+            "INSERT INTO auth_tokens (id, user_id, purpose, token_hash, expires_at)"
+            " VALUES (gen_random_uuid(), :me, 'account_link', :hash, now() + interval '1 year')",
+            user=alice,
+            me=alice,
+            hash=token_hash,
         )
 
 

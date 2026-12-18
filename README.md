@@ -70,7 +70,9 @@ defaults to `local`. Staging and production also need, among others:
   and `QRZA_SMTP_PORT` overrides the port. `none` (plain text) is refused
   outside local and test. Without a host, local runs send no mail.
 - `QRZA_APP_BASE_URL`: an https base for the links in mails
-  (`{base}/verify-email?token=...`, `{base}/reset-password?token=...`).
+  (`{base}/verify-email#token=...`, `{base}/reset-password#token=...`). The token
+  is in the fragment, so it never reaches a server or a Referer header; the app
+  reads it from there and posts it to the API.
 
 Optional: `QRZA_PASSWORD_HASH_CONCURRENCY` (default 4 per process) and
 `QRZA_PASSWORD_HASH_WAIT_SECONDS` (default 5) bound password hashing; past the
