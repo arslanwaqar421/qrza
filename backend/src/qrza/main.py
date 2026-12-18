@@ -26,6 +26,7 @@ from qrza.modules.debts.http import router as debts_router
 from qrza.modules.expenses.public import router as expenses_router
 from qrza.modules.groups.public import router as groups_router
 from qrza.modules.membership.public import router as membership_router
+from qrza.modules.notifications.public import router as notifications_router
 from qrza.modules.settlements.public import router as settlements_router
 from qrza.modules.tenancy.public import router as tenancy_router
 from qrza.modules.users.public import router as users_router
@@ -126,14 +127,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health_router)
     # Domain module routers are mounted under /api/v1 as they are built.
     api_v1 = APIRouter(prefix=API_PREFIX)
-    api_v1.include_router(auth_router)
-    api_v1.include_router(users_router)
-    api_v1.include_router(tenancy_router)
-    api_v1.include_router(membership_router)
-    api_v1.include_router(groups_router)
-    api_v1.include_router(expenses_router)
-    api_v1.include_router(settlements_router)
-    api_v1.include_router(debts_router)
+    for module_router in (
+        auth_router,
+        users_router,
+        notifications_router,
+        tenancy_router,
+        membership_router,
+        groups_router,
+        expenses_router,
+        settlements_router,
+        debts_router,
+    ):
+        api_v1.include_router(module_router)
     app.include_router(api_v1)
 
     return app

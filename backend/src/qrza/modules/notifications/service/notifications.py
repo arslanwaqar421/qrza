@@ -1,0 +1,106 @@
+"""The signed-in user's notification inbox and preferences (API spec 11.1).
+
+Each use case opens one transaction with only the user in context: both tables
+are the user's own across workspaces, and row-level security keeps every other
+user's rows out of reach.
+"""
+
+import uuid
+from collections.abc import Mapping
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from qrza.core.db import TenantContext, tenant_session
+from qrza.core.paging import split_page
+from qrza.modules.notifications.domain.errors import NotificationNotFoundError
+from qrza.modules.notifications.domain.model import (
+    CHANNELS,
+    MANDATORY,
+    CategoryPreference,
+    Notification,
+    preference_matrix,
+)
+from qrza.modules.notifications.repo import notifications as repo
+
+Sessions = async_sessionmaker[AsyncSession]
+
+
+def _own(user_id: uuid.UUID) -> TenantContext:
+    return TenantContext(user_id=user_id)
+
+
+async def inbox(
+    sessions: Sessions,
+    user_id: uuid.UUID,
+    *,
+    unread_only: bool,
+    workspace_id: uuid.UUID | None,
+    limit: int,
+    offset: int,
+) -> tuple[list[Notification], int | None]:
+    """One page of the user's notifications, newest first, and the next offset."""
+    async with tenant_session(sessions, _own(user_id)) as session:
+        rows = await repo.page(
+            session,
+            unread_only=unread_only,
+            workspace_id=workspace_id,
+            limit=limit + 1,
+            offset=offset,
+        )
+    found, following = split_page(rows, limit, offset)
+    return [
+        Notification(
+            id=r.id,
+            workspace_id=r.workspace_id,
+            category=r.category,
+            title=r.title,
+            body=r.body,
+            entity_type=r.entity_type,
+            entity_id=r.entity_id,
+            data=r.data,
+            read_at=r.read_at,
+            created_at=r.created_at,
+        )
+        for r in found
+    ], following
+
+
+async def unread_count(sessions: Sessions, user_id: uuid.UUID) -> int:
+    async with tenant_session(sessions, _own(user_id)) as session:
+        return await repo.unread_count(session)
+
+
+async def mark_read(sessions: Sessions, user_id: uuid.UUID, notification_id: uuid.UUID) -> None:
+    """Someone else's notification is not found, the same as one that does not exist."""
+    async with tenant_session(sessions, _own(user_id)) as session:
+        if not await repo.mark_read(session, notification_id):
+            raise NotificationNotFoundError
+
+
+async def mark_all_read(
+    sessions: Sessions, user_id: uuid.UUID, workspace_id: uuid.UUID | None
+) -> None:
+    async with tenant_session(sessions, _own(user_id)) as session:
+        await repo.mark_all_read(session, workspace_id)
+
+
+async def preferences(sessions: Sessions, user_id: uuid.UUID) -> list[CategoryPreference]:
+    async with tenant_session(sessions, _own(user_id)) as session:
+        stored = await repo.preferences(session)
+    return preference_matrix(stored)
+
+
+async def replace_preferences(
+    sessions: Sessions, user_id: uuid.UUID, wanted: Mapping[str, Mapping[str, bool]]
+) -> list[CategoryPreference]:
+    """Store the full matrix; what is given for a mandatory category is ignored."""
+    choices = [
+        (category, channel, channels[channel])
+        for category, channels in wanted.items()
+        if category not in MANDATORY
+        for channel in CHANNELS
+    ]
+    async with tenant_session(sessions, _own(user_id)) as session:
+        await repo.save_preferences(session, choices)
+        stored = await repo.preferences(session)
+    return preference_matrix(stored)
