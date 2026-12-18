@@ -112,6 +112,7 @@ export default function MembersPage() {
           </tbody>
         </table>
       )}
+      {load.state === "ready" && load.data.next_offset !== null && <p className="muted">Showing the first 200.</p>}
       {canLeaveWorkspace(workspace) && <LeaveWorkspace />}
     </section>
   );

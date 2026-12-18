@@ -50,6 +50,12 @@ describe("members page", () => {
     expect(screen.queryByRole("button", { name: "Leave workspace" })).toBeNull();
   });
 
+  it("says when only the first 200 are shown", async () => {
+    stubFetch({ [LIST]: () => Response.json({ items: MEMBERS, next_offset: 200 }) });
+    renderAs(workspace());
+    expect(await screen.findByText("Showing the first 200.")).toBeTruthy();
+  });
+
   it("shows an Admin only what they may change", async () => {
     stubFetch({ [LIST]: () => Response.json({ items: MEMBERS, next_offset: null }) });
     renderAs(workspace({ role: "admin" }));
