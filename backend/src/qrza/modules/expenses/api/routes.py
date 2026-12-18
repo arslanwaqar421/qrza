@@ -88,7 +88,10 @@ SPLIT_PREVIEW_PER_USER = 120
 
 Oversight = Annotated[bool, Query(description="Owner/Admin read of groups they are not in")]
 IfMatch = Annotated[str | None, Header(alias="If-Match")]
-_ETAG = re.compile(r'^(?:W/)?"([1-9][0-9]{0,8})"$')
+# If-Match compares strongly: a weak tag (W/"1") never matches.
+_ETAG = re.compile(r'^"([1-9][0-9]{0,8})"$')
+# Expense reads are personal (my_share, my_net) and private to the group.
+_NO_STORE = "private, no-store"
 
 # HTTP status and stable code for each expense refusal.
 _STATUS: dict[type[ExpenseError], tuple[int, str]] = {
@@ -328,6 +331,7 @@ async def create_expense(
 async def list_expenses(
     *,
     scope: WorkspaceSession,
+    response: Response,
     limit: Limit = 50,
     offset: Offset = 0,
     oversight: Oversight = False,
@@ -354,13 +358,16 @@ async def list_expenses(
         )
     except (ExpenseError, GroupsError) as error:
         raise _api_error(error) from None
+    response.headers["Cache-Control"] = _NO_STORE
     return ExpenseListResponse(items=[_summary(e) for e in found], next_offset=following)
 
 
 @router.get("/groups/{group_id}/expenses", response_model=ExpenseListResponse)
 async def list_group_expenses(
+    *,
     group_id: uuid.UUID,
     scope: WorkspaceSession,
+    response: Response,
     limit: Limit = 50,
     offset: Offset = 0,
     oversight: Oversight = False,
@@ -371,6 +378,7 @@ async def list_group_expenses(
         )
     except (ExpenseError, GroupsError) as error:
         raise _api_error(error) from None
+    response.headers["Cache-Control"] = _NO_STORE
     return ExpenseListResponse(items=[_summary(e) for e in found], next_offset=following)
 
 
@@ -383,17 +391,19 @@ async def get_expense(
     except (ExpenseError, GroupsError) as error:
         raise _api_error(error) from None
     _etag(response, detail)
+    response.headers["Cache-Control"] = _NO_STORE
     return _detail(detail)
 
 
 @router.get("/expenses/{expense_id}/history", response_model=HistoryResponse)
 async def expense_history(
-    expense_id: uuid.UUID, scope: WorkspaceSession, oversight: Oversight = False
+    expense_id: uuid.UUID, scope: WorkspaceSession, response: Response, oversight: Oversight = False
 ) -> HistoryResponse:
     try:
         found = await expenses.expense_history(scope, expense_id, oversight=oversight)
     except (ExpenseError, GroupsError) as error:
         raise _api_error(error) from None
+    response.headers["Cache-Control"] = _NO_STORE
     return HistoryResponse(items=[_revision(r) for r in found])
 
 

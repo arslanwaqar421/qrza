@@ -1,7 +1,7 @@
 """Expenses through the API, against the real database."""
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx2
@@ -224,3 +224,147 @@ async def test_the_list_is_paged_newest_first(api: Api, team: Team, seed: AsyncE
             text("SELECT count(*) FROM expenses WHERE group_id = :g"), {"g": uuid.UUID(group)}
         )
     assert count == 3
+
+
+async def test_if_match_compares_strongly_and_refuses_malformed_tags(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    created = await post(api, team, group, team.owner, body(team.owner, team.owner))
+    path = f"/api/v1{team.path}/expenses/{created.json()['id']}"
+    change = body(team.owner, team.owner, reason="Fix")
+    for tag in ('W/"1"', "1", '"0"', '"1", "2"'):
+        response = await api.http.put(
+            path, json=change, headers={**team.owner.headers, "If-Match": tag}
+        )
+        assert codes(response) == [(412, "version_conflict")], tag
+
+
+async def test_admins_outside_the_group_neither_edit_nor_read_without_oversight(
+    api: Api, team: Team
+) -> None:
+    group = await trip(api, team)
+    created = await post(api, team, group, team.owner, body(team.owner, team.owner))
+    path = f"{team.path}/expenses/{created.json()['id']}"
+    edited = await api.http.put(
+        f"/api/v1{path}",
+        json=body(team.owner, team.owner, reason="x"),
+        headers={**team.admin.headers, "If-Match": '"1"'},
+    )
+    assert codes(edited) == [(404, "expense_not_found")]
+    assert codes(await api.call("GET", f"{path}/history", team.admin)) == [
+        (404, "expense_not_found")
+    ]
+    history = await api.ok("GET", f"{path}/history", team.admin, oversight="true")
+    assert [r["revision_no"] for r in history["items"]] == [1]
+
+
+async def test_expenses_in_an_archived_group_cannot_be_edited(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    # Nobody owes anything, so the group can be archived.
+    created = await post(api, team, group, team.owner, body(team.owner, team.owner))
+    await api.ok("POST", f"{team.path}/groups/{group}/archive", team.owner)
+    edited = await api.http.put(
+        f"/api/v1{team.path}/expenses/{created.json()['id']}",
+        json=body(team.owner, team.owner, reason="x"),
+        headers={**team.owner.headers, "If-Match": '"1"'},
+    )
+    assert codes(edited) == [(409, "group_archived")]
+
+
+async def test_text_keeps_joiners_and_line_breaks_but_refuses_bidi_controls(
+    api: Api, team: Team
+) -> None:
+    group = await trip(api, team)
+    urdu = "\u0645\u06cc\u200c\u0631\u06cc \u062e\u0631\u06cc\u062f\u0627\u0631\u06cc"
+    family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+    kept = await post(
+        api,
+        team,
+        group,
+        team.owner,
+        body(team.owner, team.owner, title=f"{urdu} {family}", description="Milk\r\nEggs\rBread"),
+    )
+    assert kept.status_code == 201, kept.text
+    assert kept.json()["title"] == f"{urdu} {family}"
+    assert kept.json()["description"] == "Milk\nEggs\nBread"
+    for title in ("Rent\u202etxt.exe", "Rent\u2066x\u2069", "Rent\nDue", "Rent\ue000"):
+        refused = await post(
+            api, team, group, team.owner, body(team.owner, team.owner, title=title)
+        )
+        assert refused.status_code == 422, title
+
+
+async def test_expense_dates_stay_between_2000_and_tomorrow_anywhere(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    # Today in the furthest-ahead time zone (UTC+14).
+    furthest = (datetime.now(UTC) + timedelta(hours=14)).date()
+    for day, wanted in (
+        (furthest + timedelta(days=1), 201),
+        (furthest + timedelta(days=2), 422),
+        (date(2000, 1, 1), 201),
+        (date(1999, 12, 31), 422),
+    ):
+        dated = body(team.owner, team.owner)
+        dated["expense_date"] = day.isoformat()
+        response = await post(api, team, group, team.owner, dated)
+        assert response.status_code == wanted, (day, response.text)
+
+
+async def test_a_reversed_expense_shows_what_it_was_but_nobody_owes(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    created = await post(api, team, group, team.owner, body(team.owner, team.owner, team.other))
+    expense_id = created.json()["id"]
+    path = f"/api/v1{team.path}/expenses/{expense_id}"
+    reversed_ = await api.http.post(
+        f"{path}/reverse",
+        json={"reason": "Duplicate"},
+        headers={**team.owner.headers, "If-Match": '"1"'},
+    )
+    assert reversed_.status_code == 200, reversed_.text
+
+    for who in (team.owner, team.other):
+        shown = await api.ok("GET", f"{team.path}/expenses/{expense_id}", who)
+        assert shown["status"] == "reversed"
+        assert shown["revision_no"] == 2
+        assert shown["amount"] == {"amount": "300.00", "currency": "PKR"}
+        assert shown["payers"] == [{"user_id": str(team.owner.id), "amount": "300.00"}]
+        assert len(shown["splits"]) == 2
+        assert shown["debts"] == []
+        assert (shown["my_share"], shown["my_net"]) == ("0.00", "0.00")
+    [item] = (await api.ok("GET", f"{team.path}/groups/{group}/expenses", team.other))["items"]
+    assert (item["status"], item["amount"]["amount"]) == ("reversed", "300.00")
+    assert (item["my_share"], item["my_net"]) == ("0.00", "0.00")
+
+
+async def test_preview_refuses_another_currency_and_people_outside_the_group(
+    api: Api, team: Team
+) -> None:
+    group = await trip(api, team)
+
+    def preview(currency: str, *sharing: Person) -> dict[str, Any]:
+        return {
+            "group_id": group,
+            "amount": {"amount": "100.00", "currency": currency},
+            "payers": [{"user_id": str(team.owner.id), "amount": "100.00"}],
+            "split": {"method": "equal", "participants": [{"user_id": str(p.id)} for p in sharing]},
+        }
+
+    url = f"{team.path}/expenses/preview-split"
+    other_currency = await api.call("POST", url, team.owner, preview("USD", team.owner))
+    assert codes(other_currency) == [(422, "invalid_expense")]
+    outsider = await api.call("POST", url, team.owner, preview("PKR", team.owner, team.admin))
+    assert codes(outsider) == [(422, "invalid_expense")]
+
+
+async def test_expense_reads_are_not_cached(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    created = await post(api, team, group, team.owner, body(team.owner, team.owner))
+    path = f"{team.path}/expenses/{created.json()['id']}"
+    for url in (
+        path,
+        f"{path}/history",
+        f"{team.path}/expenses",
+        f"{team.path}/groups/{group}/expenses",
+    ):
+        response = await api.call("GET", url, team.owner)
+        assert response.status_code == 200, url
+        assert response.headers["cache-control"] == "private, no-store", url

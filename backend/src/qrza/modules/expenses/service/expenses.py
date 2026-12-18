@@ -10,7 +10,7 @@ and stay the last word.
 import uuid
 from collections import defaultdict
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from qrza.core.money import Money, MoneyError, currency_exponent, scaled_integer
@@ -35,16 +35,24 @@ from qrza.modules.expenses.domain.views import (
 )
 from qrza.modules.expenses.repo import reads
 from qrza.modules.expenses.service import posting
-from qrza.modules.groups.public import oversight_reading, visible_group, writable_group
-from qrza.modules.tenancy.public import WorkspaceScope
+from qrza.modules.groups.public import (
+    active_participant_ids,
+    oversight_reading,
+    visible_group,
+    writable_group,
+)
+from qrza.modules.tenancy.public import WorkspaceScope, get_workspace
 
 # Roles that may record expenses (a Viewer only reads).
 _WRITER_ROLES = ("owner", "admin", "member")
 # Roles that may edit or reverse anyone's expense in a group they take part in.
 _EDITOR_ROLES = ("owner", "admin")
-# An expense may be dated at most this far ahead of today (UTC), which covers
-# every time zone's "today".
+# An expense may be dated at most a day after today in the furthest-ahead time
+# zone (UTC+14), so "tomorrow" is accepted wherever the person is.
 FUTURE_DATE_DAYS = 1
+_FURTHEST_AHEAD = timedelta(hours=14)
+# Nothing is dated before this.
+EARLIEST_DATE = date(2000, 1, 1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,9 +92,11 @@ def _summary(row: reads.SummaryRow) -> ExpenseSummary:
 
 
 def _check_date(draft: ExpenseDraft) -> None:
-    latest = datetime.now(UTC).date() + timedelta(days=FUTURE_DATE_DAYS)
+    latest = (datetime.now(UTC) + _FURTHEST_AHEAD).date() + timedelta(days=FUTURE_DATE_DAYS)
     if draft.expense_date > latest:
         raise InvalidExpenseError("an expense cannot be dated more than a day ahead")
+    if draft.expense_date < EARLIEST_DATE:
+        raise InvalidExpenseError("an expense cannot be dated before 2000-01-01")
 
 
 def _require_writer(scope: WorkspaceScope) -> None:
@@ -130,7 +140,7 @@ async def expense_history(
 ) -> list[RevisionView]:
     """Every revision of the expense, oldest first, with its payers and splits."""
     async with oversight_reading(scope, oversight):
-        if await reads.get_summary(scope.session, expense_id) is None:
+        if not await reads.expense_exists(scope.session, expense_id):
             raise ExpenseNotFoundError
         revisions = await reads.revisions_of(scope.session, expense_id)
         ids = [r.id for r in revisions]
@@ -182,16 +192,17 @@ def _split(row: reads.SplitLineRow, currency: str) -> SplitLine:
 async def _detail(scope: WorkspaceScope, expense_id: uuid.UUID) -> ExpenseDetail:
     session = scope.session
     row = await reads.get_summary(session, expense_id)
-    revision_id = await reads.current_revision_id(session, expense_id)
-    if row is None or revision_id is None:
+    if row is None:
         raise ExpenseNotFoundError
     currency = row.currency
-    payers = await reads.payers_of(session, [revision_id])
-    splits = await reads.splits_of(session, [revision_id])
+    # A reversed expense shows the payers and splits it had; its debts are all
+    # superseded, so none is live.
+    payers = await reads.payers_of(session, [row.shown_revision_id])
+    splits = await reads.splits_of(session, [row.shown_revision_id])
     debts = await reads.live_debts_of(session, expense_id)
     return ExpenseDetail(
         summary=_summary(row),
-        description=await reads.description_of(session, expense_id),
+        description=row.description,
         payers=[_payer(p, currency) for p in payers],
         splits=[_split(s, currency) for s in splits],
         debts=[
@@ -215,8 +226,17 @@ async def _detail(scope: WorkspaceScope, expense_id: uuid.UUID) -> ExpenseDetail
 async def preview_split(
     scope: WorkspaceScope, group_id: uuid.UUID, draft: ExpenseDraft
 ) -> SplitPreview:
-    """Each share and the resulting debts for ``draft``, saving nothing."""
-    await visible_group(scope, group_id)
+    """Each share and the resulting debts for ``draft``, saving nothing.
+
+    Refused, as posting would refuse it, when the draft is not in the workspace
+    currency or names someone who is not an active participant of the group.
+    """
+    participants = await active_participant_ids(scope, group_id)
+    if draft.amount.currency != (await get_workspace(scope)).base_currency:
+        raise InvalidExpenseError(posting.CURRENCY_MESSAGE)
+    named = set(draft.payers) | {p.user_id for p in draft.participants}
+    if not named <= participants:
+        raise InvalidExpenseError(posting.PARTICIPANT_MESSAGE)
     try:
         shares = calculate_shares(draft.amount, draft.split_method, draft.participants)
         debts = allocate_debts(draft.payers, {s.user_id: s.amount for s in shares})

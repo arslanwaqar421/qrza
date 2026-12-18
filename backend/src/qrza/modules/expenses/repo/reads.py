@@ -39,6 +39,8 @@ class SummaryRow:
     my_paid: Decimal
     created_at: datetime
     updated_at: datetime
+    description: str | None
+    shown_revision_id: uuid.UUID
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,9 +94,21 @@ _CURRENT = (
     " WHERE r.expense_id = e.id AND r.revision_no = e.current_revision_no)"
 )
 
+# The revision whose figures are shown for expense row ``e``: the latest one that
+# is not a reversal. For an active expense it is the current revision; a reversed
+# one keeps showing what it was (the reversal itself records zero and nobody).
+_SHOWN = (
+    "SELECT r.id, r.title, r.description, r.amount, r.category_id, r.expense_date,"
+    " r.split_method FROM expense_revisions r"
+    " WHERE r.expense_id = e.id AND r.kind <> 'reversal'"
+    " ORDER BY r.revision_no DESC LIMIT 1"
+)
+
+# my_share and my_paid come from the current revision, so both are zero once the
+# expense is reversed: nobody owes anything on it any more.
 _SUMMARY = (
-    "SELECT e.id, e.group_id, e.status, e.title, e.amount, e.currency, e.category_id,"  # noqa: S608
-    " c.name AS category_name, e.expense_date, e.split_method,"
+    "SELECT e.id, e.group_id, e.status, sh.title, sh.amount, e.currency, sh.category_id,"  # noqa: S608
+    " c.name AS category_name, sh.expense_date, sh.split_method,"
     " e.current_revision_no AS revision_no, e.version, e.created_by,"
     " u.display_name AS created_by_name,"
     " coalesce((SELECT s.share_amount FROM expense_splits s"
@@ -103,25 +117,28 @@ _SUMMARY = (
     " coalesce((SELECT p.amount FROM expense_payers p"
     f"  WHERE p.revision_id = {_CURRENT} AND p.user_id = app.current_user_id()), 0)"
     " AS my_paid,"
-    " e.created_at, e.updated_at"
+    " e.created_at, e.updated_at, sh.description, sh.id AS shown_revision_id"
     " FROM expenses e"
-    " LEFT JOIN categories c ON c.id = e.category_id"
+    f" JOIN LATERAL ({_SHOWN}) sh ON true"
+    " LEFT JOIN categories c ON c.id = sh.category_id"
     " LEFT JOIN users u ON u.id = e.created_by"
     " WHERE e.workspace_id = app.current_workspace()"
 )
 
-# Each filter is a fixed fragment; only its value is bound.
+# Each filter is a fixed fragment; only its value is bound. Payer and participant
+# filters look at the shown revision, so a reversed expense is still found by who
+# paid and shared it.
 _FILTERS = {
     "group_id": " AND e.group_id = :group_id",
     "category_id": " AND e.category_id = :category_id",
     "paid_by": (
-        f" AND EXISTS (SELECT 1 FROM expense_payers p WHERE p.revision_id = {_CURRENT}"  # noqa: S608
+        " AND EXISTS (SELECT 1 FROM expense_payers p WHERE p.revision_id = sh.id"
         " AND p.user_id = :paid_by)"
     ),
     "involving_me": (
-        f" AND (EXISTS (SELECT 1 FROM expense_payers p WHERE p.revision_id = {_CURRENT}"  # noqa: S608
+        " AND (EXISTS (SELECT 1 FROM expense_payers p WHERE p.revision_id = sh.id"
         " AND p.user_id = app.current_user_id())"
-        f" OR EXISTS (SELECT 1 FROM expense_splits s WHERE s.revision_id = {_CURRENT}"
+        " OR EXISTS (SELECT 1 FROM expense_splits s WHERE s.revision_id = sh.id"
         " AND s.user_id = app.current_user_id()))"
     ),
     "date_from": " AND e.expense_date >= :date_from",
@@ -151,6 +168,8 @@ def _summary(row: Any) -> SummaryRow:
         my_paid=row.my_paid,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        description=row.description,
+        shown_revision_id=row.shown_revision_id,
     )
 
 
@@ -180,23 +199,16 @@ async def get_summary(session: AsyncSession, expense_id: uuid.UUID) -> SummaryRo
     return _summary(row) if row is not None else None
 
 
-async def description_of(session: AsyncSession, expense_id: uuid.UUID) -> str | None:
+async def expense_exists(session: AsyncSession, expense_id: uuid.UUID) -> bool:
+    """The caller can see the expense in the current workspace."""
     rows = await session.execute(
         text(
-            f"SELECT (SELECT r.description FROM expense_revisions r WHERE r.id = {_CURRENT})"  # noqa: S608
-            " AS d FROM expenses e WHERE e.id = :e"
+            "SELECT EXISTS (SELECT 1 FROM expenses e"
+            " WHERE e.id = :e AND e.workspace_id = app.current_workspace())"
         ),
         {"e": expense_id},
     )
-    return rows.scalar_one_or_none()
-
-
-async def current_revision_id(session: AsyncSession, expense_id: uuid.UUID) -> uuid.UUID | None:
-    rows = await session.execute(
-        text(f"SELECT {_CURRENT} AS r FROM expenses e WHERE e.id = :e"),  # noqa: S608
-        {"e": expense_id},
-    )
-    return rows.scalar_one_or_none()
+    return bool(rows.scalar_one())
 
 
 async def payers_of(session: AsyncSession, revision_ids: Sequence[uuid.UUID]) -> list[PayerRow]:
