@@ -81,7 +81,7 @@ describe("WorkspaceList", () => {
     await user.click(screen.getByRole("button", { name: "Create workspace" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Some of the details aren't valid.");
-    expect(alert.textContent).toContain("name: must not contain control characters");
+    expect(alert.textContent).toContain("must not contain control characters");
   });
 
   it("shows a load error in plain words", async () => {

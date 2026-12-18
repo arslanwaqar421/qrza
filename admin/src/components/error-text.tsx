@@ -1,26 +1,26 @@
 import { ApiError, describeError } from "@/lib/client/api";
 
-/** The API's per-field message, without pydantic's "Value error, " prefix. */
-function fieldMessage(message: string): string {
-  return message.replace(/^Value error, /, "");
-}
-
-/** A load or save error, in plain words, with the API's field errors when it gave some. */
+/**
+ * A load or save error, in plain words. When the API said which fields were
+ * wrong (a 422's errors list), their messages are listed under it as text.
+ */
 export function ErrorText({ error }: { error: unknown }) {
-  const fields = error instanceof ApiError ? error.fieldErrors : [];
+  const fieldErrors = error instanceof ApiError ? error.fieldErrors : [];
+  if (fieldErrors.length === 0) {
+    return (
+      <p role="alert" className="fail">
+        {describeError(error)}
+      </p>
+    );
+  }
   return (
     <div role="alert" className="fail">
-      {describeError(error)}
-      {fields.length > 0 && (
-        <ul>
-          {fields.map((field, index) => (
-            <li key={index}>
-              {field.pointer ? `${field.pointer}: ` : ""}
-              {fieldMessage(field.message)}
-            </li>
-          ))}
-        </ul>
-      )}
+      <p>{describeError(error)}</p>
+      <ul>
+        {fieldErrors.map((field, index) => (
+          <li key={`${field.pointer}:${index}`}>{field.message}</li>
+        ))}
+      </ul>
     </div>
   );
 }

@@ -58,7 +58,7 @@ export function ExpenseView() {
       <History path={`${path}/history${readQuery}`} revision={load.data.revision_no} />
       {/* Routes stay mounted (cacheComponents keeps them in hidden Activity boundaries), so the
           form's own state is reset whenever the revision it would send as If-Match changes. */}
-      <Reverse
+      <Changes
         key={`${load.data.id}:${load.data.revision_no}`}
         expense={load.data}
         path={path}
@@ -193,7 +193,7 @@ function History({ path, revision }: { path: string; revision: number }) {
   );
 }
 
-function Reverse({ expense, path, onReversed }: { expense: Expense; path: string; onReversed: () => void }) {
+function Changes({ expense, path, onReversed }: { expense: Expense; path: string; onReversed: () => void }) {
   const { workspace } = useWorkspace();
   const { group, oversight } = useGroup();
   const account = useAccount();
@@ -227,22 +227,27 @@ function Reverse({ expense, path, onReversed }: { expense: Expense; path: string
   }
 
   return (
-    <form onSubmit={reverse} className="stack card danger-zone" aria-label="Reverse expense">
-      <label>
-        Why reverse it?
-        <textarea name="reason" required maxLength={500} rows={2} />
-      </label>
-      {noReason && (
-        <p role="alert" className="fail">
-          Give a reason.
-        </p>
-      )}
-      {error !== null && <ErrorText error={error} />}
-      <div className="row">
-        <button type="submit" className="secondary" disabled={busy}>
-          Reverse expense
-        </button>
-      </div>
-    </form>
+    <>
+      <p>
+        <Link href={`/workspaces/${workspace.id}/groups/${group.id}/expenses/${expense.id}/edit`}>Edit expense</Link>
+      </p>
+      <form onSubmit={reverse} className="stack card danger-zone" aria-label="Reverse expense">
+        <label>
+          Why reverse it?
+          <textarea name="reason" required maxLength={500} rows={2} />
+        </label>
+        {noReason && (
+          <p role="alert" className="fail">
+            Give a reason.
+          </p>
+        )}
+        {error !== null && <ErrorText error={error} />}
+        <div className="row">
+          <button type="submit" className="secondary" disabled={busy}>
+            Reverse expense
+          </button>
+        </div>
+      </form>
+    </>
   );
 }
