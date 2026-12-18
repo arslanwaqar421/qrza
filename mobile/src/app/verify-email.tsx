@@ -31,11 +31,15 @@ export default function VerifyEmail() {
   const [busy, setBusy] = useState(false);
   // Tokens already sent from this screen, so a re-render never sends one twice.
   const sent = useRef(new Set<string>());
+  const verifying = useRef(false);
 
   const signedIn = state.status === "signedIn";
   const unverified = signedIn && !state.user.email_verified_at && Boolean(state.user.email);
 
   async function verify(value: string) {
+    // One request at a time: the token works once, so a second one would fail.
+    if (verifying.current) return;
+    verifying.current = true;
     setStatus("verifying");
     setNotice(null);
     try {
@@ -60,6 +64,8 @@ export default function VerifyEmail() {
       setNotice(message);
       setStatus("failed");
       AccessibilityInfo.announceForAccessibility(message);
+    } finally {
+      verifying.current = false;
     }
   }
 
@@ -116,7 +122,7 @@ export default function VerifyEmail() {
         )
       ) : null}
       {status === "verified" && invite ? (
-        <Button title="Back to your invitation" onPress={() => router.replace("/group-invite")} />
+        <Button title="Back to your invitation" onPress={() => router.dismissTo("/group-invite")} />
       ) : null}
       {status !== "verifying" ? (
         <Button

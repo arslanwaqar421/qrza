@@ -54,6 +54,11 @@ export class PendingLinks {
     this.resume = this.tokens.has("group-invite");
   }
 
+  /** The person came back without signing in: don't jump to the invitation later. */
+  cancelInviteResume(): void {
+    this.resume = false;
+  }
+
   /** True once, after sign-in, when the invitation should open again. */
   takeInviteResume(): boolean {
     const resume = this.resume && this.tokens.has("group-invite");

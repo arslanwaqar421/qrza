@@ -1,3 +1,4 @@
+import { router } from "expo-router";
 import { act, fireEvent, renderRouter, screen, waitFor } from "expo-router/testing-library";
 import { Alert, type AlertButton } from "react-native";
 
@@ -310,5 +311,62 @@ describe("group invitation", () => {
     await fireEvent.press(await screen.findByRole("button", { name: "Join group" }));
     expect(await screen.findByText(/sent to another email address/)).toBeTruthy();
     expect(screen.getByText("Signed in as ayesha@example.com")).toBeTruthy();
+  });
+
+  it("keeps an invitation answered by a workspace member, so it can still be declined", async () => {
+    mockSession.set({ status: "signedIn", user: { ...user, email_verified_at: "x" } });
+    mockInvites.acceptGroupInvitation.mockRejectedValueOnce(
+      new ApiError(409, "already_workspace_member", "x"),
+    );
+    await renderRouter("src/app", { initialUrl: link("group-invite") });
+    await fireEvent.press(await screen.findByRole("button", { name: "Join group" }));
+    expect(await screen.findByText(/You're already a member of this workspace/)).toBeTruthy();
+    expect(pendingLinks.get("group-invite")).toBe(TOKEN);
+    expect(screen.getByRole("button", { name: "Decline" })).toBeTruthy();
+  });
+
+  it("lets the person switch to the invited account and come back", async () => {
+    mockSession.set({ status: "signedIn", user: { ...user, email_verified_at: "x" } });
+    mockSession.signOut.mockImplementationOnce(async () => {
+      mockSession.set({ status: "signedOut" });
+    });
+    mockInvites.acceptGroupInvitation.mockRejectedValueOnce(
+      new ApiError(403, "invitation_email_mismatch", "x"),
+    );
+    await renderRouter("src/app", { initialUrl: link("group-invite") });
+    await fireEvent.press(await screen.findByRole("button", { name: "Join group" }));
+    await fireEvent.press(
+      await screen.findByRole("button", { name: "Sign in with another account" }),
+    );
+    expect(mockSession.signOut).toHaveBeenCalled();
+    await waitFor(() => expect(screen).toHavePathname("/sign-in"));
+    expect(pendingLinks.get("group-invite")).toBe(TOKEN);
+    await act(async () => {
+      mockSession.set({ status: "signedIn", user: { ...user, email_verified_at: "x" } });
+    });
+    await waitFor(() => expect(screen).toHavePathname("/group-invite"));
+  });
+
+  it("doesn't jump to the invitation on a later sign-in after backing out", async () => {
+    await renderRouter("src/app", { initialUrl: link("group-invite") });
+    await fireEvent.press(await screen.findByRole("button", { name: "Sign in to answer" }));
+    expect(screen).toHavePathname("/sign-in");
+    await act(async () => router.back());
+    expect(screen).toHavePathname("/group-invite");
+    expect(pendingLinks.takeInviteResume()).toBe(false);
+  });
+});
+
+describe("verify email retries", () => {
+  it("sends the token once however fast Try again is pressed", async () => {
+    mockAccount.verifyEmail.mockRejectedValueOnce(new NetworkError());
+    await renderRouter("src/app", { initialUrl: link("verify-email") });
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    await act(async () => {
+      fireEvent.press(retry);
+      fireEvent.press(retry);
+    });
+    expect(await screen.findByText("Your email address is verified.")).toBeTruthy();
+    expect(mockAccount.verifyEmail).toHaveBeenCalledTimes(2);
   });
 });

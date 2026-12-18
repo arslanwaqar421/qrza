@@ -111,6 +111,14 @@ describe("redirectSystemPath", () => {
     );
   });
 
+  it("never passes a token on in a link it doesn't know", () => {
+    const path = redirectSystemPath({
+      path: `qrza://Verify-Email/x#token=${TOKEN}`,
+      initial: true,
+    });
+    expect(path).toBe("qrza://Verify-Email/x");
+  });
+
   it("drops a held invitation when a broken invitation link arrives", () => {
     pendingLinks.hold("group-invite", TOKEN);
     expect(redirectSystemPath({ path: "qrza://group-invite", initial: false })).toBe(

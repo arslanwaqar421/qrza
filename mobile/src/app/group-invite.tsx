@@ -1,5 +1,5 @@
-import { Stack, useRouter } from "expo-router";
-import { useEffect, useRef, useState } from "react";
+import { Stack, useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, ActivityIndicator, Alert, StyleSheet, Text, View } from "react-native";
 
 import { resendVerification } from "../api/account";
@@ -11,6 +11,7 @@ import {
   previewGroupInvitation,
   rejectGroupInvitation,
 } from "../api/groupInvitations";
+import { session } from "../auth/session";
 import { useSession } from "../auth/useSession";
 import { formatMoment } from "../data/dates";
 import { pendingLinks, useLinkToken } from "../links/pendingLinks";
@@ -29,8 +30,8 @@ type Preview =
 
 type Outcome = { kind: "joined"; groupName: string } | { kind: "declined" } | null;
 
-/** The API's answers after which the invitation can't be used by anyone. */
-const SPENT = new Set(["invitation_invalid", "already_workspace_member"]);
+/** The account answering isn't the one the invitation was sent to. */
+const WRONG_ACCOUNT = "invitation_email_mismatch";
 
 /**
  * Opened from the link in a group invitation mail. Anyone can see what the
@@ -50,6 +51,7 @@ export default function GroupInvite() {
   const setPreview = (next: Preview) => setLoaded({ key, preview: next });
   const [notice, setNotice] = useState<string | null>(null);
   const [needsVerifying, setNeedsVerifying] = useState(false);
+  const [wrongAccount, setWrongAccount] = useState(false);
   const [resent, setResent] = useState(false);
   const [busy, setBusy] = useState<"accept" | "decline" | "resend" | null>(null);
   const [outcome, setOutcome] = useState<Outcome>(null);
@@ -102,10 +104,8 @@ export default function GroupInvite() {
       pendingLinks.clear("group-invite", token);
     } catch (error) {
       if (error instanceof SignedOutError) return;
-      if (error instanceof ApiError && SPENT.has(error.code)) {
-        pendingLinks.clear("group-invite", token);
-      }
       if (error instanceof ApiError && error.code === "invitation_invalid") {
+        pendingLinks.clear("group-invite", token);
         setPreview({ status: "invalid" });
         announce(INVALID);
         return;
@@ -113,6 +113,7 @@ export default function GroupInvite() {
       if (error instanceof ApiError && error.code === "email_not_verified") {
         setNeedsVerifying(true);
       }
+      setWrongAccount(error instanceof ApiError && error.code === WRONG_ACCOUNT);
       const message = messageFor(error);
       setNotice(message);
       announce(message);
@@ -165,10 +166,26 @@ export default function GroupInvite() {
     }
   }
 
+  // Coming back here (from sign-in, say) cancels any wish to return after sign-in.
+  useFocusEffect(
+    useCallback(() => {
+      pendingLinks.cancelInviteResume();
+    }, []),
+  );
+
   function signInFirst(path: "/sign-in" | "/sign-up") {
     // Back here once signed in; the token itself stays in memory only.
     pendingLinks.resumeInviteAfterSignIn();
     router.push(path);
+  }
+
+  async function switchAccount() {
+    if (inFlight.current) return;
+    setWrongAccount(false);
+    setNotice(null);
+    pendingLinks.resumeInviteAfterSignIn();
+    await session.signOut();
+    router.push("/sign-in");
   }
 
   function notNow() {
@@ -253,6 +270,14 @@ export default function GroupInvite() {
                     onPress={() => void resend()}
                   />
                 )
+              ) : null}
+              {wrongAccount ? (
+                <Button
+                  title="Sign in with another account"
+                  variant="secondary"
+                  disabled={busy !== null}
+                  onPress={() => void switchAccount()}
+                />
               ) : null}
               <Button
                 title="Join group"

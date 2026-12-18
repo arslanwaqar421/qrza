@@ -10,7 +10,9 @@ import { pendingLinks } from "../links/pendingLinks";
 export function redirectSystemPath({ path }: { path: string; initial: boolean }): string {
   try {
     const link = parseAccountLink(path);
-    if (!link) return path;
+    // A fragment carrying a token on any other link is dropped, so a token
+    // never reaches the router whatever the link looks like.
+    if (!link) return /#.*token=/i.test(path) ? path.slice(0, path.indexOf("#")) : path;
     pendingLinks.hold(link.kind, link.token);
     return link.path;
   } catch {
