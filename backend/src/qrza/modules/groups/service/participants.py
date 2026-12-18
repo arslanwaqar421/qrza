@@ -51,6 +51,13 @@ async def list_participants(
     return [_participant(r) for r in found], following
 
 
+async def active_participant_ids(scope: WorkspaceScope, group_id: uuid.UUID) -> set[uuid.UUID]:
+    """Ids of the group's active participants, as the ledger counts them (members
+    while still active in the workspace, and external participants)."""
+    await visible(scope, group_id)
+    return set(await repo.profiles(scope.session, group_id))
+
+
 async def add_participant(
     scope: WorkspaceScope, group_id: uuid.UUID, user_id: uuid.UUID
 ) -> Participant:

@@ -474,7 +474,9 @@ CREATE POLICY own_rows ON qrza.auth_tokens FOR ALL
     USING (user_id = app.current_user_id()) WITH CHECK (user_id = app.current_user_id());
 
 -- Workspaces: visible to their active members (so "my workspaces" can be
--- listed), and to their creator until the Owner row exists.
+-- listed), and to their creator until the Owner row exists. A new workspace
+-- starts active, unlocked, at version 1 and stamped now: archive, lock and
+-- history columns only move through the guarded UPDATE paths.
 CREATE POLICY workspaces_select ON qrza.workspaces FOR SELECT
     USING (app.member_role(id) IS NOT NULL OR app.workspace_is_unclaimed(id));
 CREATE POLICY workspaces_insert ON qrza.workspaces FOR INSERT
@@ -482,6 +484,9 @@ CREATE POLICY workspaces_insert ON qrza.workspaces FOR INSERT
         created_by = app.current_user_id()
         AND owner_user_id = app.current_user_id()
         AND (personal_owner_id IS NULL OR personal_owner_id = app.current_user_id())
+        AND status = 'active' AND archived_at IS NULL AND archived_by IS NULL
+        AND currency_locked_at IS NULL AND version = 1
+        AND created_at = now() AND updated_at = now()
     );
 CREATE POLICY workspaces_update ON qrza.workspaces FOR UPDATE
     USING (id = app.current_workspace() AND app.has_role(ARRAY['owner', 'admin']))

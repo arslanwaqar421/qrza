@@ -28,3 +28,7 @@ class NotAuthenticatedError(AuthError):
 
 class PasswordHashingBusyError(AuthError):
     """No password-hashing slot came free in time; the caller should retry shortly."""
+
+
+class InvalidSingleUseTokenError(AuthError):
+    """Unknown, expired or already used email verification or password reset token."""

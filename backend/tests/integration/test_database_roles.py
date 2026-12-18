@@ -132,6 +132,26 @@ async def test_app_role_cannot_create_objects(
             await session.execute(text("CREATE TABLE qrza.sneaky (id int)"))
 
 
+async def test_app_role_has_no_temp_tables_and_no_schema_to_create_in(
+    app_engine: AsyncEngine,
+) -> None:
+    """Without TEMP or CREATE, qrza_app cannot make a trigger or function of its own,
+    so only the migrations' triggers run at a trigger depth above zero (migration
+    0017's notifications_insert policy depends on it)."""
+    async with app_engine.connect() as conn:
+        temp = await conn.scalar(
+            text("SELECT has_database_privilege('qrza_app', current_database(), 'TEMP')")
+        )
+        creatable = await conn.scalars(
+            text(
+                "SELECT nspname FROM pg_namespace"
+                " WHERE has_schema_privilege('qrza_app', oid, 'CREATE')"
+            )
+        )
+        assert temp is False
+        assert list(creatable) == []
+
+
 async def test_no_context_means_null_identity(
     app_sessions: async_sessionmaker[AsyncSession],
 ) -> None:
