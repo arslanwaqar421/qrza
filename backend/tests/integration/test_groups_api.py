@@ -69,7 +69,10 @@ class Api:
 
     async def join(self, ws: str, owner: Person, who: Person, role: str) -> None:
         invited = await self.ok(
-            "POST", f"/workspaces/{ws}/invitations", owner, {"kind": "link", "role": role}
+            "POST",
+            f"/workspaces/{ws}/invitations",
+            owner,
+            {"kind": "link", "role": role, "max_uses": 1},
         )
         await self.ok("POST", "/invitations/accept", who, {"token": invited["token"]})
 
