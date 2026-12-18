@@ -129,8 +129,16 @@ cd admin
 cp .env.example .env.local
 npm install
 npm run dev          # http://localhost:3000
-npm run lint && npm run typecheck && npm run build
+npm run lint && npm run typecheck && npm test && npm run build
 ```
+
+The browser never holds an API token. Sign-in goes through the admin server
+(`/api/session/*`), which keeps the access and refresh tokens in httpOnly,
+SameSite=Strict cookies (`__Host-` and Secure in production) and forwards the
+UI's calls to the API through `/api/bff/*`, adding the bearer token there.
+State-changing calls must come from the admin's own origin with the
+`X-QRZA-CSRF: 1` header. Settings (server-side only, see `admin/.env.example`):
+`QRZA_API_URL` and `QRZA_ADMIN_FORWARD_CLIENT_IP`.
 
 ## Mobile app
 
@@ -153,7 +161,7 @@ every pull request:
 
 - Backend: ruff, mypy, import-linter, and pytest against real PostgreSQL and Redis
   (including an Alembic upgrade and downgrade round trip).
-- Admin: ESLint, TypeScript and a production build.
+- Admin: ESLint, TypeScript, Vitest unit tests and a production build.
 - Mobile: ESLint and TypeScript.
 
 ## Decisions and specs
