@@ -5,6 +5,10 @@ else gets the same 404 as for a workspace that does not exist):
 
 - ``POST /groups/{group_id}/expenses`` creates an expense in a group the caller
   takes part in; Viewers cannot. The expense must be in the workspace currency.
+  An optional ``Idempotency-Key`` (per user and workspace) makes retries safe:
+  the same key, group and body replays with ``Idempotent-Replayed: true``,
+  returning the expense as it stands now; the same key with another group or
+  body is 409 idempotency_key_reused.
 - ``GET /expenses`` and ``GET /groups/{group_id}/expenses`` list what the caller
   can see, newest expense date first. ``GET /expenses/{id}`` gives the current
   revision with payers, splits, live debts, the caller's share and net.
@@ -17,8 +21,15 @@ else gets the same 404 as for a workspace that does not exist):
 - ``POST /expenses/preview-split`` computes shares and debts without saving.
 - Reads take ``?oversight=true`` for Owners and Admins reading groups they are
   not in; it is never honoured on a write. Writes are rate limited per user.
+
+External participants (in one group by invitation, no members of the workspace)
+reach only ``POST`` and ``GET /groups/{group_id}/expenses`` of their group and
+``GET /expenses/{id}``, which shows them only expenses of groups they take part
+in; every other route here answers them 404.
 """
 
+import hashlib
+import json
 import re
 import uuid
 from datetime import date
@@ -61,6 +72,7 @@ from qrza.modules.expenses.domain.errors import (
     ExpensePermissionError,
     ExpenseReversedError,
     GroupArchivedError,
+    IdempotencyKeyReusedError,
     InvalidExpenseError,
     RevisionConflictError,
     SettlementsExistError,
@@ -75,8 +87,9 @@ from qrza.modules.expenses.domain.views import (
     RevisionView,
     SplitLine,
 )
+from qrza.modules.expenses.repo.ledger import Idempotency
 from qrza.modules.expenses.service import expenses
-from qrza.modules.groups.public import GroupsError
+from qrza.modules.groups.public import GroupsError, GroupSession, ParticipantSession
 from qrza.modules.tenancy.public import WorkspaceSession
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["expenses"])
@@ -88,6 +101,10 @@ SPLIT_PREVIEW_PER_USER = 120
 
 Oversight = Annotated[bool, Query(description="Owner/Admin read of groups they are not in")]
 IfMatch = Annotated[str | None, Header(alias="If-Match")]
+IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key")]
+# API spec 1.4: a UUID or 16 to 128 safe characters (as for settlements).
+_KEY = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+_KEY_RULE = "Idempotency-Key must be 16 to 128 letters, digits, - or _"
 # If-Match compares strongly: a weak tag (W/"1") never matches.
 _ETAG = re.compile(r'^"([1-9][0-9]{0,8})"$')
 # Expense reads are personal (my_share, my_net) and private to the group.
@@ -102,6 +119,7 @@ _STATUS: dict[type[ExpenseError], tuple[int, str]] = {
     SettlementsExistError: (409, "settlements_exist"),
     GroupArchivedError: (409, "group_archived"),
     ExpenseReversedError: (409, "expense_reversed"),
+    IdempotencyKeyReusedError: (409, "idempotency_key_reused"),
 }
 
 
@@ -119,6 +137,25 @@ def _api_error(error: ExpenseError | GroupsError) -> ApiError:
 async def _limit(request: Request, user_id: uuid.UUID, action: str, limit: int) -> None:
     redis: Redis = request.app.state.redis
     await enforce(redis, [RateRule(f"{action}:user", str(user_id), limit)])
+
+
+def _idempotency_key(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if not _KEY.fullmatch(value):
+        raise ApiError(422, "invalid_idempotency_key", _KEY_RULE)
+    return value
+
+
+def _request_hash(group_id: uuid.UUID, body: CreateExpenseRequest) -> bytes:
+    """SHA-256 of the validated body and the group, as canonical JSON."""
+    canonical = json.dumps(
+        {"group_id": str(group_id), "body": body.model_dump(mode="json")},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode()).digest()
 
 
 def _expected_revision(if_match: str | None) -> int:
@@ -314,17 +351,23 @@ async def preview_split(
 async def create_expense(
     group_id: uuid.UUID,
     body: CreateExpenseRequest,
-    scope: WorkspaceSession,
+    scope: GroupSession,
     request: Request,
     response: Response,
+    *,
+    idempotency_key: IdempotencyKey = None,
 ) -> ExpenseResponse:
+    key = _idempotency_key(idempotency_key)
     await _limit(request, scope.user_id, "expense_create", EXPENSE_CREATE_PER_USER)
+    idempotency = Idempotency(key, _request_hash(group_id, body)) if key is not None else None
     try:
-        detail = await expenses.create_expense(scope, group_id, _draft(body))
+        created = await expenses.create_expense(scope, group_id, _draft(body), idempotency)
     except (ExpenseError, GroupsError) as error:
         raise _api_error(error) from None
-    _etag(response, detail)
-    return _detail(detail)
+    if created.replayed:
+        response.headers["Idempotent-Replayed"] = "true"
+    _etag(response, created.detail)
+    return _detail(created.detail)
 
 
 @router.get("/expenses", response_model=ExpenseListResponse)
@@ -366,7 +409,7 @@ async def list_expenses(
 async def list_group_expenses(
     *,
     group_id: uuid.UUID,
-    scope: WorkspaceSession,
+    scope: GroupSession,
     response: Response,
     limit: Limit = 50,
     offset: Offset = 0,
@@ -384,7 +427,10 @@ async def list_group_expenses(
 
 @router.get("/expenses/{expense_id}", response_model=ExpenseResponse)
 async def get_expense(
-    expense_id: uuid.UUID, scope: WorkspaceSession, response: Response, oversight: Oversight = False
+    expense_id: uuid.UUID,
+    scope: ParticipantSession,
+    response: Response,
+    oversight: Oversight = False,
 ) -> ExpenseResponse:
     try:
         detail = await expenses.get_expense(scope, expense_id, oversight=oversight)
