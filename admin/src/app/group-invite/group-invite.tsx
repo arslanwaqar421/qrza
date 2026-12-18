@@ -61,7 +61,7 @@ interface Preview {
 type State =
   | { kind: "loading" }
   | { kind: "no-token" }
-  | { kind: "unusable"; message: string }
+  | { kind: "unusable"; message: string; final: boolean }
   | { kind: "open"; token: string; preview: Preview; account: Account | null }
   | { kind: "accepted"; preview: Preview }
   | { kind: "declined" };
@@ -74,8 +74,9 @@ async function open(token: string): Promise<State> {
   try {
     preview = await publicCall<Preview>("group-invitation-preview", { token });
   } catch (caught) {
-    if (caught instanceof ApiError && caught.code === "invitation_invalid") forget();
-    return { kind: "unusable", message: describeError(caught) };
+    const final = caught instanceof ApiError && caught.code === "invitation_invalid";
+    if (final) forget();
+    return { kind: "unusable", message: describeError(caught), final };
   }
   let account: Account | null = null;
   try {
@@ -93,15 +94,31 @@ export function GroupInvite() {
   const [resent, setResent] = useState(false);
   // The API said the email still needs verifying (the session's copy may be older).
   const [unverified, setUnverified] = useState(false);
-  const started = useRef(false);
+  // The token, once read from the link (undefined until then). Kept here too,
+  // so the page works even where sessionStorage is off.
+  const token = useRef<string | null | undefined>(undefined);
+  // Set once the invitation is answered or gone: nothing to load again.
+  const finished = useRef(false);
 
+  // Runs again each time the page is shown: after signing in elsewhere, Next.js
+  // brings this page back with its old state, so the session is read again.
   useEffect(() => {
-    if (started.current) return;
-    started.current = true;
-    const fromLink = takeFragmentToken();
-    if (fromLink) store(fromLink);
-    const token = fromLink ?? stored();
-    void (token ? open(token) : Promise.resolve<State>({ kind: "no-token" })).then(setState);
+    if (token.current === undefined) {
+      const fromLink = takeFragmentToken();
+      if (fromLink) store(fromLink);
+      token.current = fromLink ?? stored();
+    }
+    if (finished.current) return;
+    const current = token.current ?? stored();
+    let cancelled = false;
+    void (current ? open(current) : Promise.resolve<State>({ kind: "no-token" })).then((next) => {
+      if (cancelled) return;
+      if (next.kind === "unusable" && next.final) finished.current = true;
+      setState(next);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   async function answer(accept: boolean) {
@@ -114,11 +131,13 @@ export function GroupInvite() {
         body: { token: state.token },
       });
       forget();
+      finished.current = true;
       setState(accept ? { kind: "accepted", preview: state.preview } : { kind: "declined" });
     } catch (caught) {
       if (caught instanceof ApiError && caught.code === "invitation_invalid") {
         forget();
-        setState({ kind: "unusable", message: describeError(caught) });
+        finished.current = true;
+        setState({ kind: "unusable", message: describeError(caught), final: true });
       } else if (caught instanceof ApiError && caught.status === 401) {
         setState({ ...state, account: null });
       } else {

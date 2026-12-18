@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Activity } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GroupInvite, INVITATION_KEY } from "../group-invite";
@@ -137,5 +138,64 @@ describe("GroupInvite", () => {
     render(<GroupInvite />);
     expect((await screen.findByRole("alert")).textContent).toContain("incomplete");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("GroupInvite shown again", () => {
+  it("reads the session again when the page comes back after signing in", async () => {
+    window.history.replaceState(null, "", "/group-invite#token=tok_1");
+    let session: () => Response = signedOut["/api/session"];
+    mockFetch({ ...preview, "/api/session": () => session() });
+    const view = render(
+      <Activity mode="visible">
+        <GroupInvite />
+      </Activity>,
+    );
+    expect(await screen.findByRole("link", { name: "Sign in" })).toBeTruthy();
+    // Next.js hides the page while the visitor signs in, then shows it again.
+    await act(async () =>
+      view.rerender(
+        <Activity mode="hidden">
+          <GroupInvite />
+        </Activity>,
+      ),
+    );
+    session = signedIn["/api/session"];
+    await act(async () =>
+      view.rerender(
+        <Activity mode="visible">
+          <GroupInvite />
+        </Activity>,
+      ),
+    );
+    expect(await screen.findByRole("button", { name: "Join the group" })).toBeTruthy();
+  });
+
+  it("keeps the answer when shown again after joining", async () => {
+    window.sessionStorage.setItem(INVITATION_KEY, "tok_1");
+    const fetchMock = mockFetch({
+      ...preview,
+      ...signedIn,
+      "/api/bff/group-invitations/accept": () => Response.json({ workspace_id: "w1", group_id: "g1" }),
+    });
+    const view = render(
+      <Activity mode="visible">
+        <GroupInvite />
+      </Activity>,
+    );
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Join the group" }));
+    await screen.findByRole("status");
+    const calls = fetchMock.mock.calls.length;
+    for (const mode of ["hidden", "visible"] as const) {
+      await act(async () =>
+        view.rerender(
+          <Activity mode={mode}>
+            <GroupInvite />
+          </Activity>,
+        ),
+      );
+    }
+    expect(screen.getByRole("status").textContent).toBe("You've joined Hunza trip in Friends.");
+    expect(fetchMock.mock.calls.length).toBe(calls);
   });
 });
