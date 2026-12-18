@@ -15,6 +15,7 @@ from decimal import Decimal
 
 from qrza.core.money import Money, MoneyError, currency_exponent, scaled_integer
 from qrza.core.paging import split_page
+from qrza.modules.attachments.public import expense_attachments
 from qrza.modules.debts.public import AllocationError, Debt, allocate_debts
 from qrza.modules.expenses.domain.drafts import ExpenseDraft
 from qrza.modules.expenses.domain.errors import (
@@ -221,6 +222,7 @@ async def _detail(scope: WorkspaceScope, expense_id: uuid.UUID) -> ExpenseDetail
             for d in debts
         ],
         has_settlements=await reads.has_settlements(session, expense_id),
+        attachments=await expense_attachments(session, expense_id),
     )
 
 

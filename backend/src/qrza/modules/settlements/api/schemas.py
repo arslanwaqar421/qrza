@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from qrza.core.text import clean_multiline
+from qrza.modules.attachments.public import AttachmentResponse
 from qrza.modules.settlements.domain.model import NOTE_MAX
 
 _AMOUNT = r"^[0-9]{1,16}(\.[0-9]{1,2})?$"
@@ -85,6 +86,7 @@ class StatusChangeResponse(BaseModel):
 
 class SettlementDetailResponse(SettlementResponse):
     history: list[StatusChangeResponse]
+    attachments: list[AttachmentResponse]
 
 
 class SettlementListResponse(BaseModel):
