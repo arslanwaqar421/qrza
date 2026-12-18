@@ -647,6 +647,7 @@ async def test_a_group_with_open_debts_cannot_be_archived(
     assert archived["status"] == "archived"
 
 
+@pytest.mark.usefixtures("one_window")
 async def test_group_writes_are_rate_limited_per_user(
     api: Api, team: Team, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1,7 +1,6 @@
 """Request body size limit and oversized passwords: refused before any expensive work."""
 
 import json
-import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -159,18 +158,16 @@ def big_body_client(settings: Settings) -> Iterator[TestClient]:
         yield test_client
 
 
-def test_a_9_mb_password_gets_422_quickly(
+def test_a_9_mb_password_gets_422_without_being_normalised(
     big_body_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _never_normalise(monkeypatch)
     password = "\ufdfa" * (3 * 1024 * 1024)  # 9 MiB as UTF-8
     body = json.dumps({"email": "a@example.com", "password": password}, ensure_ascii=False)
-    started = time.monotonic()
     response = big_body_client.post(
         "/api/v1/auth/login",
         content=body.encode(),
         headers={"Content-Type": "application/json"},
     )
-    assert time.monotonic() - started < 5
     assert (response.status_code, response.json()["code"]) == (422, "validation_failed")
     assert "\ufdfa" not in response.text

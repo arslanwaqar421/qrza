@@ -343,6 +343,7 @@ async def test_the_workspace_list_is_paged(api: Api) -> None:
         assert (response.status_code, response.json()["code"]) == (422, "validation_failed")
 
 
+@pytest.mark.usefixtures("one_window")
 async def test_workspace_writes_are_rate_limited(api: Api, team: Team) -> None:
     creator = await api.person()
     for _ in range(WORKSPACE_CREATE_PER_USER):
@@ -382,6 +383,7 @@ async def test_the_member_list_is_paged(api: Api, team: Team) -> None:
         assert (response.status_code, response.json()["code"]) == (422, "validation_failed")
 
 
+@pytest.mark.usefixtures("one_window")
 async def test_membership_writes_are_rate_limited(api: Api, team: Team) -> None:
     ws = f"/workspaces/{team.ws}"
     member = f"{ws}/members/{team.member.id}"
@@ -946,6 +948,7 @@ async def test_only_the_owner_revokes_an_admin_invitation(
     assert (revoked.status_code, revoked.json()["status"]) == (200, "revoked")
 
 
+@pytest.mark.usefixtures("one_window")
 async def test_creating_invitations_is_rate_limited(api: Api) -> None:
     owner = await api.person()
     ws = (await api.workspace(owner))["id"]
@@ -982,6 +985,7 @@ async def test_creating_invitations_is_rate_limited(api: Api) -> None:
     assert (await api.invite((await api.workspace(other))["id"], other)).status_code == 201
 
 
+@pytest.mark.usefixtures("one_window")
 async def test_accepting_is_rate_limited_per_user(api: Api, seed: AsyncEngine) -> None:
     me = await api.person()
     await verify(seed, me)

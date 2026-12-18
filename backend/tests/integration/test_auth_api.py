@@ -1,13 +1,11 @@
 """Sign-up, sign-in, refresh, sign-out and /me against the real database and Redis."""
 
 import asyncio
-import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from secrets import randbelow, token_bytes
-from types import SimpleNamespace
 from typing import Any
 
 import httpx2
@@ -20,7 +18,6 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from structlog.testing import capture_logs
 
-from qrza.core import rate_limit
 from qrza.core.config import Settings
 from qrza.core.db import TenantContext, tenant_session
 from qrza.core.signing_keys import SigningKeys, generate_signing_keys
@@ -493,14 +490,6 @@ async def test_logout_needs_a_valid_access_token(api: Api) -> None:
 
 
 # ---------------------------------------------------------------- rate limits
-
-
-@pytest.fixture
-def one_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every hit of the test lands in the same rate-limit window, so a minute
-    boundary in the middle of it cannot reset the counts."""
-    frozen = time.time()
-    monkeypatch.setattr(rate_limit, "time", SimpleNamespace(time=lambda: frozen))
 
 
 @pytest.mark.usefixtures("one_window")
