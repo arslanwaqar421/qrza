@@ -5,7 +5,8 @@ Reads run on the caller's session, so row-level security decides what is seen.
 The list and the balances keep to debts where the caller is a party; one debt
 also shows to anyone who reads its group (Owners and Admins with oversight
 included). A write-off never uses oversight: the Owner must see the debt as a
-participant of its group or a party to it.
+participant of its group or a party to it, and never writes off a debt they
+owe (that would cancel money owed to someone else without their consent).
 """
 
 import uuid
@@ -15,7 +16,13 @@ from decimal import Decimal
 from sqlalchemy.exc import DBAPIError
 
 from qrza.core.db import db_message, sqlstate
-from qrza.core.money import Money, MoneyError, currency_exponent, scaled_integer
+from qrza.core.money import (
+    CurrencyMismatchError,
+    Money,
+    MoneyError,
+    currency_exponent,
+    scaled_integer,
+)
 from qrza.core.paging import split_page
 from qrza.modules.debts.domain.errors import (
     DebtError,
@@ -116,11 +123,11 @@ async def my_balances(scope: WorkspaceScope) -> MyBalances:
     workspace = await get_workspace(scope)
     currency = workspace.base_currency
     rows = await repo.my_totals(scope.session)
-    people = [
-        PersonNet(Person(r.user_id, r.display_name), _units(r.net, r.currency))
-        for r in rows
-        if r.currency == currency
-    ]
+    if any(r.currency != currency for r in rows):
+        # Every debt is in the workspace currency (it is locked once money moves);
+        # a stray one would be dropped from the totals, so refuse instead.
+        raise CurrencyMismatchError("a debt is not in the workspace currency")
+    people = [PersonNet(Person(r.user_id, r.display_name), _units(r.net, currency)) for r in rows]
     owed = sum(p.net for p in people if p.net > 0)
     owing = -sum(p.net for p in people if p.net < 0)
     return MyBalances(
@@ -138,6 +145,10 @@ _CHECK_MESSAGES: dict[str, type[DebtError]] = {
     "the group is archived": GroupArchivedError,
 }
 _FORBIDDEN_MESSAGE = "only the owner writes off, and only the whole balance"
+# insufficient_privilege: only row-level security refusing the caller's own write
+# (migration 0013: the Owner does not write off a debt they owe).
+_RLS_PREFIX = "new row violates row-level security policy"
+_OWN_DEBT_MESSAGE = "you cannot write off a debt you owe"
 
 
 async def write_off(scope: WorkspaceScope, debt_id: uuid.UUID) -> DebtDetail:
@@ -150,6 +161,8 @@ async def write_off(scope: WorkspaceScope, debt_id: uuid.UUID) -> DebtDetail:
         raise DebtNotFoundError()
     if scope.role != "owner":
         raise WriteOffForbiddenError()
+    if scope.user_id == row.debtor_user_id:
+        raise WriteOffForbiddenError(_OWN_DEBT_MESSAGE)
     if row.status not in ("open", "partially_settled"):
         raise DebtNotOpenError()
     try:
@@ -162,6 +175,8 @@ async def write_off(scope: WorkspaceScope, debt_id: uuid.UUID) -> DebtDetail:
         if state == "42501" and message == _FORBIDDEN_MESSAGE:
             # The balance moved (a payment completed) since it was read.
             raise DebtNotOpenError("the debt changed; reload it and try again") from error
+        if state == "42501" and message.startswith(_RLS_PREFIX):
+            raise WriteOffForbiddenError(_OWN_DEBT_MESSAGE) from error
         if state == "P0002":
             raise DebtNotFoundError() from error
         raise

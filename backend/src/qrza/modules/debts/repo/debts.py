@@ -3,7 +3,8 @@
 Row-level security decides what is seen: a debt shows to its debtor and
 creditor and to anyone who can read its group. The list and the balances read
 only debts where the caller is a party. The triggers of migration 0005 own the
-write-off rules (Owner only, the whole outstanding amount, no pending payment).
+write-off rules (Owner only, the whole outstanding amount, no pending payment)
+and the policy of migration 0013 refuses an Owner writing off a debt they owe.
 All values are bound parameters; the only SQL assembled here is from fixed
 fragments.
 """
@@ -147,7 +148,8 @@ async def entries(session: AsyncSession, debt_id: uuid.UUID) -> list[EntryRow]:
         text(
             "SELECT l.entry_type, l.amount, l.outstanding_after, l.settlement_id,"
             " l.actor_user_id, l.created_at FROM debt_ledger_entries l"
-            " WHERE l.debt_id = :id ORDER BY l.created_at, l.entry_type <> 'origination', l.id"
+            " WHERE l.debt_id = :id AND l.workspace_id = app.current_workspace()"
+            " ORDER BY l.created_at, l.entry_type <> 'origination', l.id"
         ),
         {"id": debt_id},
     )

@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from .test_expenses_api import body, post
+from .test_expenses_api import body, post, trip
 from .test_groups_api import Api, Team, add, api, codes, create_group, team
 from .test_settlements_api import owing, pay, payment, policy
 
@@ -193,7 +193,17 @@ async def test_an_admin_with_oversight_still_cannot_write_off(api: Api, team: Te
         f"/api/v1{team.path}/debts/{debt['id']}/write-off?oversight=true",
         headers=team.admin.headers,
     )
-    assert response.status_code in {403, 404}, response.text
+    assert codes(response) == [(404, "debt_not_found")]
+    # Nor does oversight bring a group the Owner is not in into reach.
+    flat = await create_group(api, team, team.member, name="Flat")
+    await add(api, team, flat, team.member, team.other)
+    created = await post(api, team, flat, team.member, body(team.member, team.member, team.other))
+    [outside] = created.json()["debts"]
+    response = await api.http.post(
+        f"/api/v1{team.path}/debts/{outside['id']}/write-off?oversight=true",
+        headers=team.owner.headers,
+    )
+    assert codes(response) == [(404, "debt_not_found")]
 
 
 async def test_the_owner_outside_the_group_cannot_write_off(api: Api, team: Team) -> None:
@@ -203,6 +213,29 @@ async def test_the_owner_outside_the_group_cannot_write_off(api: Api, team: Team
     [debt] = created.json()["debts"]
     response = await api.call("POST", f"{team.path}/debts/{debt['id']}/write-off", team.owner)
     assert codes(response) == [(404, "debt_not_found")]
+
+
+async def test_the_owner_cannot_write_off_a_debt_they_owe(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    created = await post(api, team, group, team.member, body(team.member, team.member, team.owner))
+    assert created.status_code == 201, created.text
+    [debt] = created.json()["debts"]
+    assert debt["debtor_id"] == str(team.owner.id)
+    path = f"{team.path}/debts/{debt['id']}/write-off"
+    response = await api.call("POST", path, team.owner)
+    assert codes(response) == [(403, "forbidden")]
+    found = await api.ok("GET", f"{team.path}/debts/{debt['id']}", team.owner)
+    assert (found["status"], found["outstanding"]["amount"]) == ("open", "150.00")
+
+
+async def test_the_owner_writes_off_a_debt_owed_to_them(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    created = await post(api, team, group, team.owner, body(team.owner, team.owner, team.member))
+    assert created.status_code == 201, created.text
+    [debt] = created.json()["debts"]
+    assert debt["creditor_id"] == str(team.owner.id)
+    off = await api.ok("POST", f"{team.path}/debts/{debt['id']}/write-off", team.owner)
+    assert (off["status"], off["outstanding"]["amount"]) == ("written_off", "0.00")
 
 
 async def test_no_write_off_while_a_payment_is_pending(api: Api, team: Team) -> None:
