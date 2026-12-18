@@ -113,6 +113,9 @@ function CreateInvitation({ onCreated }: { onCreated: (invitation: CreatedInvita
   const { workspace } = useWorkspace();
   const roles = invitableRoles(workspace);
   const [kind, setKind] = useState<"email" | "link">("email");
+  // The API only takes an Admin link that can be used once, so links offer the
+  // other roles; Admins are invited by email.
+  const offered = kind === "link" ? roles.filter((role) => role !== "admin") : roles;
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
 
@@ -174,8 +177,12 @@ function CreateInvitation({ onCreated }: { onCreated: (invitation: CreatedInvita
       )}
       <label>
         Role
-        <select name="role" defaultValue={roles.includes("member") ? "member" : roles[0]}>
-          {roles.map((role) => (
+        <select
+          key={kind}
+          name="role"
+          defaultValue={offered.includes("member") ? "member" : offered[0]}
+        >
+          {offered.map((role) => (
             <option key={role} value={role}>
               {ROLE_LABEL[role]}
             </option>

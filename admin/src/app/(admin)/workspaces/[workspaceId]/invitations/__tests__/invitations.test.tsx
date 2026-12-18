@@ -58,6 +58,18 @@ describe("invitations page", () => {
     expect(screen.queryByText("tok-123")).toBeNull();
   });
 
+  it("offers an Owner Admin only for email invitations, not for links", async () => {
+    stubFetch({ [`GET ${BASE}`]: () => Response.json({ items: [] }) });
+    renderAs(workspace());
+    await screen.findByText("No invitations yet.");
+    const roleNames = () =>
+      Array.from((screen.getByLabelText("Role") as HTMLSelectElement).options).map((o) => o.value);
+    expect(roleNames()).toContain("admin");
+    await userEvent.setup().click(screen.getByLabelText("A link anyone can use"));
+    expect(roleNames()).not.toContain("admin");
+    expect((screen.getByLabelText("Role") as HTMLSelectElement).value).toBe("member");
+  });
+
   it("offers an Admin only member and viewer and revokes a pending invitation", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const calls = stubFetch({
