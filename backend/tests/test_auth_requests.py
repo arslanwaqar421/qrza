@@ -23,6 +23,7 @@ class _DownRedis:
         {"email": "a@example.com", "password": "x" * 12, "display_name": "x" * 61},
         {"email": "a@example.com", "password": "x" * 12, "display_name": "A\u0000B"},
         {"email": "a@example.com", "password": "x" * 12, "display_name": "A", "role": "admin"},
+        {"email": "a\u200bb@example.com", "password": "x" * 12, "display_name": "A"},
     ],
 )
 def test_register_rejects_bad_input(client: TestClient, body: dict[str, Any]) -> None:
@@ -30,6 +31,39 @@ def test_register_rejects_bad_input(client: TestClient, body: dict[str, Any]) ->
     assert response.status_code == 422
     assert response.json()["code"] == "validation_failed"
     assert "x" * 9 not in response.text  # passwords are not echoed back
+
+
+# As JSON text, so a lone surrogate can be sent at all.
+_CONTROL_EMAILS = [
+    r"a\u0000@example.com",
+    r"a@exa\u0007mple.com",
+    r"a\u0085@example.com",
+    r"\ud800",
+]
+
+
+@pytest.mark.parametrize("email", _CONTROL_EMAILS)
+def test_login_refuses_control_characters_in_the_email(client: TestClient, email: str) -> None:
+    # Refused before the rate limits, the database or any password work.
+    client.app.state.redis = _DownRedis()  # type: ignore[attr-defined]
+    response = client.post(
+        "/api/v1/auth/login",
+        content=f'{{"email": "{email}", "password": "whatever"}}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert (response.status_code, response.json()["code"]) == (422, "validation_failed")
+    assert response.json()["errors"][0]["pointer"] == "email"
+
+
+def test_register_refuses_a_lone_surrogate_in_the_email(client: TestClient) -> None:
+    response = client.post(
+        "/api/v1/auth/register",
+        content=r'{"email": "a\ud800b@example.com", "password": "'
+        + "x" * 12
+        + '", "display_name": "A"}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert (response.status_code, response.json()["code"]) == (422, "validation_failed")
 
 
 @pytest.mark.parametrize(
