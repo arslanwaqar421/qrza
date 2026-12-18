@@ -9,6 +9,10 @@ session ever rotated away is kept there until the session is deleted, so any of
 them coming back, however many rotations later, is recognised as reuse. Only
 SHA-256 hashes of tokens are stored.
 
+The one exception to "a used token is reuse": a token rotated away moments ago,
+whose successor is still the session's current token, may be presented again
+(a lost response, two requests racing); ``rotated_moments_ago`` recognises it.
+
 Lookups by token hash run before any user is known, so they go through the
 definer function ``app.auth_session_for_refresh``; every write runs with the
 session's user in context, under row-level security.
@@ -121,6 +125,37 @@ async def rotate(
         {"id": session_id, "new": new_hash, "ip": ip_address},
     )
     return True
+
+
+async def rotated_moments_ago(
+    session: AsyncSession,
+    session_id: uuid.UUID,
+    presented_hash: bytes,
+    successor_hash: bytes,
+    window_seconds: int,
+) -> bool:
+    """The presented token was used within the last ``window_seconds``, the token
+    that replaced it is still the session's current one, and the session is live."""
+    row = (
+        await session.execute(
+            text(
+                "SELECT 1 FROM auth_refresh_tokens t"
+                " JOIN auth_sessions s ON s.id = t.session_id AND s.user_id = t.user_id"
+                " WHERE t.token_hash = :presented AND t.session_id = :id"
+                " AND t.user_id = app.current_user_id()"
+                " AND t.used_at > now() - make_interval(secs => :window)"
+                " AND s.refresh_token_hash = :successor"
+                " AND s.revoked_at IS NULL AND s.expires_at > now()"
+            ),
+            {
+                "presented": presented_hash,
+                "id": session_id,
+                "successor": successor_hash,
+                "window": window_seconds,
+            },
+        )
+    ).one_or_none()
+    return row is not None
 
 
 async def revoke_family(session: AsyncSession, family_id: uuid.UUID, reason: str) -> None:
