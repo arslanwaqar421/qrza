@@ -307,6 +307,40 @@ async def test_someone_elses_notification_is_not_found(api: Api, team: Team) -> 
     assert (await api.http.get(f"/api/v1{INBOX}")).status_code == 401
 
 
+async def test_a_removed_member_sees_nothing_from_that_workspace_until_they_rejoin(
+    api: Api, team: Team
+) -> None:
+    await api.ok("PATCH", f"{team.path}/members/{team.member.id}", team.owner, {"role": "viewer"})
+    elsewhere = (await api.ok("POST", "/workspaces", team.admin, {"name": "Office"}))["id"]
+    await api.join(elsewhere, team.admin, team.member, "member")
+    await api.ok(
+        "PATCH", f"/workspaces/{elsewhere}/members/{team.member.id}", team.admin, {"role": "viewer"}
+    )
+    before = await inbox(api, team.member)
+    here = [n["id"] for n in before if n["workspace_id"] == team.ws]
+    there = [n["id"] for n in before if n["workspace_id"] == elsewhere]
+    assert here and there
+    assert await unread(api, team.member) == len(before)
+
+    removed = await api.call("DELETE", f"{team.path}/members/{team.member.id}", team.owner)
+    assert removed.status_code == 204, removed.text
+    # Only the other workspace's, in the inbox, the count and its filters.
+    assert [n["id"] for n in await inbox(api, team.member)] == there
+    assert await inbox(api, team.member, workspace_id=team.ws) == []
+    assert await unread(api, team.member) == len(there)
+    # Nor can they mark one read: it is not theirs to see.
+    hidden = await api.call("POST", f"{INBOX}/{here[0]}/read", team.member)
+    assert codes(hidden) == [(404, "notification_not_found")]
+    await api.ok("POST", f"{INBOX}/read-all", team.member)
+    assert await unread(api, team.member) == 0
+
+    # Back in the workspace by a new invitation: they show again, still unread.
+    await api.join(team.ws, team.owner, team.member, "member")
+    shown = [n for n in await inbox(api, team.member) if n["id"] in here]
+    assert [n["id"] for n in shown] == here
+    assert all(n["read_at"] is None for n in shown)
+
+
 async def test_preferences_default_replace_and_keep_mandatory_on(api: Api, team: Team) -> None:
     got = await api.call("GET", PREFERENCES, team.member)
     assert got.headers["cache-control"] == "private, no-store"

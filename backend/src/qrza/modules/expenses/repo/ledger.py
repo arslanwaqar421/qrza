@@ -92,16 +92,65 @@ async def workspace_currency(session: AsyncSession) -> tuple[uuid.UUID | None, s
     return row.ws, (str(row.currency) if row.currency is not None else None)
 
 
-async def insert_expense(session: AsyncSession, revision: RevisionRow, group_id: uuid.UUID) -> None:
+@dataclass(frozen=True, slots=True)
+class Idempotency:
+    """An Idempotency-Key and the hash of the request it came with."""
+
+    key: str
+    request_hash: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class KeyedExpense:
+    id: uuid.UUID
+    request_hash: bytes
+
+
+async def lock_key(session: AsyncSession, key: str) -> None:
+    """Hold the caller's Idempotency-Key in this workspace until the transaction
+    ends, so a retry still in flight waits for the first and then replays it."""
+    await session.execute(
+        text(
+            "SELECT pg_advisory_xact_lock(hashtextextended('qrza.expense-key:'"
+            " || app.current_workspace()::text || ':' || app.current_user_id()::text"
+            " || ':' || :k, 0))"
+        ),
+        {"k": key},
+    )
+
+
+async def by_key(session: AsyncSession, key: str) -> KeyedExpense | None:
+    """The caller's own expense in this workspace created with this
+    Idempotency-Key, if they can still see it."""
+    rows = await session.execute(
+        text(
+            "SELECT e.id, e.request_hash FROM expenses e"
+            " WHERE e.workspace_id = app.current_workspace()"
+            " AND e.created_by = app.current_user_id() AND e.idempotency_key = :k"
+        ),
+        {"k": key},
+    )
+    row = rows.one_or_none()
+    return KeyedExpense(row.id, bytes(row.request_hash)) if row is not None else None
+
+
+async def insert_expense(
+    session: AsyncSession,
+    revision: RevisionRow,
+    group_id: uuid.UUID,
+    idempotency: Idempotency | None = None,
+) -> None:
     """The expense header; the database mirrors its first revision into it."""
     await session.execute(
         text(
             "INSERT INTO expenses (id, workspace_id, group_id, title, amount, currency,"
-            " category_id, expense_date, split_method, created_by)"
-            " VALUES (:id, :ws, :g, :title, :amount, :cur, :cat, :day, :method,"
-            " app.current_user_id())"
+            " category_id, expense_date, split_method, created_by, idempotency_key,"
+            " request_hash) VALUES (:id, :ws, :g, :title, :amount, :cur, :cat, :day, :method,"
+            " app.current_user_id(), :key, :hash)"
         ),
         {
+            "key": idempotency.key if idempotency is not None else None,
+            "hash": idempotency.request_hash if idempotency is not None else None,
             "id": revision.expense_id,
             "ws": revision.workspace_id,
             "g": group_id,

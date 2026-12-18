@@ -11,9 +11,15 @@ import uuid
 from typing import Any
 
 from celery import Celery, Task
+from celery.signals import worker_init
 
 from qrza.core.config import get_settings
-from qrza.core.db import create_engine, create_session_factory
+from qrza.core.db import (
+    UnsafeDatabaseRoleError,
+    assert_role_respects_rls,
+    create_engine,
+    create_session_factory,
+)
 from qrza.core.logging import get_logger
 from qrza.core.mail import (
     MAIL_QUEUE,
@@ -52,6 +58,36 @@ celery_app.conf.update(
         CHECK_TASK: {"queue": CHECK_QUEUE},
     },
 )
+
+
+async def _check_database_role() -> str:
+    engine = create_engine(settings)
+    try:
+        return await assert_role_respects_rls(engine)
+    finally:
+        await engine.dispose()
+
+
+@worker_init.connect
+def refuse_an_unsafe_database_role(**_: Any) -> None:
+    """Before the worker starts its pool (any pool, so once for every process it
+    forks): refuse to start, as the API does, when the database role could bypass
+    row-level security, e.g. a superuser or the migrator's URL set by mistake.
+
+    Celery logs and swallows an exception from a signal handler, so a failed check
+    exits instead.
+    """
+    if not settings.database_startup_check:
+        return
+    try:
+        role = asyncio.run(_check_database_role())
+    except UnsafeDatabaseRoleError as error:
+        log.critical("worker_database_role_refused", error=str(error))
+        raise SystemExit(1) from None
+    except Exception as error:  # cannot tell: do not start unchecked
+        log.critical("worker_database_role_check_failed", error=type(error).__name__)
+        raise SystemExit(1) from None
+    log.info("database_role_checked", role=role)
 
 
 @celery_app.task(name="qrza.ping")

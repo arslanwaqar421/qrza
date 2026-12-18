@@ -61,11 +61,10 @@ log = get_logger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class IssuedInvitation:
-    """A new invitation, its token (for the mail only) and the inviter's name."""
+    """A new invitation and its token (for the mail only)."""
 
     invitation: GroupInvitation
     token: str = field(repr=False)
-    inviter_name: str
 
 
 def _invitation(row: repo.InvitationRow) -> GroupInvitation:
@@ -95,8 +94,7 @@ async def create_invitation(
         invitation_id=str(invitation.id),
         by=str(scope.user_id),
     )
-    name = await repo.inviter_name(scope.session)
-    return IssuedInvitation(invitation=invitation, token=token, inviter_name=name)
+    return IssuedInvitation(invitation=invitation, token=token)
 
 
 async def list_invitations(
