@@ -43,6 +43,13 @@ async def lock_uploads(session: AsyncSession) -> None:
     )
 
 
+async def caller_role(session: AsyncSession) -> str | None:
+    """The caller's role in the workspace in context; None unless an active member."""
+    result = await session.execute(text("SELECT app.member_role(app.current_workspace())"))
+    role: str | None = result.scalar_one()
+    return role
+
+
 async def count_pending(session: AsyncSession) -> int:
     """The caller's uploads in this workspace still waiting for their bytes."""
     result = await session.execute(

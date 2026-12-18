@@ -1,7 +1,6 @@
 """File uploads through the API and the worker's check, against the real database,
 with object storage and the check queue faked."""
 
-import hashlib
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -35,21 +34,17 @@ class Stored:
     data: bytes
     content_type: str | None
 
-    @property
-    def etag(self) -> str:
-        return hashlib.sha256(self.data).hexdigest()
-
 
 @dataclass
 class FakeStorage:
     """In-memory ``ObjectStorage``. ``failing`` makes every call raise
-    ``StorageError``; ``replace_after_read`` swaps an object's bytes after its
-    first bytes were read, as a second upload in the window would."""
+    ``StorageError``; ``replace_after_copy`` swaps the copied source's bytes
+    right after the copy, as a second upload in the window would."""
 
     objects: dict[str, Stored] = field(default_factory=dict)
     posts: list[tuple[str, str, int, int]] = field(default_factory=list)
     failing: bool = False
-    replace_after_read: bytes | None = None
+    replace_after_copy: bytes | None = None
 
     def put(self, key: str, data: bytes, content_type: str | None) -> None:
         self.objects[key] = Stored(data, content_type)
@@ -80,26 +75,22 @@ class FakeStorage:
         found = self.objects.get(key)
         if found is None:
             return None
-        return StoredObject(len(found.data), found.content_type, found.etag)
+        return StoredObject(len(found.data), found.content_type)
 
-    def read_prefix(self, key: str, length: int, etag: str) -> bytes:
+    def read_prefix(self, key: str, length: int) -> bytes:
         self._check()
         found = self.objects.get(key)
-        if found is None:
-            return b""
-        if found.etag != etag:
-            raise StorageError("PreconditionFailed")
-        head = found.data[:length]
-        if self.replace_after_read is not None:
-            found.data = self.replace_after_read
-        return head
+        return b"" if found is None else found.data[:length]
 
-    def copy(self, source: str, target: str, etag: str) -> None:
+    def copy(self, source: str, target: str) -> bool:
         self._check()
         found = self.objects.get(source)
-        if found is None or found.etag != etag:
-            raise StorageError("PreconditionFailed")
+        if found is None:
+            return False
         self.objects[target] = Stored(found.data, found.content_type)
+        if self.replace_after_copy is not None:
+            found.data = self.replace_after_copy
+        return True
 
     def delete(self, key: str) -> None:
         self._check()
@@ -450,18 +441,44 @@ async def test_storage_errors_leave_the_file_uploaded_for_a_retry(
     assert await check_upload(app_sessions, fakes.storage, request) == "ready"
 
 
-async def test_bytes_replaced_after_the_check_are_never_served(
+async def test_bytes_replaced_after_the_copy_are_never_checked_or_served(
     api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
 ) -> None:
     request = await uploaded(api, team, fakes, team.member)
-    fakes.storage.replace_after_read = b"<html>not an image</html>"
-    with pytest.raises(StorageError):
-        await check_upload(app_sessions, fakes.storage, request)
+    fakes.storage.replace_after_copy = b"<html>not an image</html>"
+    assert await check_upload(app_sessions, fakes.storage, request) == "ready"
+    assert await status(app_sessions, request) == ("ready", len(PNG))
+    # What was checked and is served is the copy; the replaced upload is gone.
+    assert set(fakes.storage.objects) == {f"ws/{team.ws}/{request.file_id}"}
+    assert fakes.storage.objects[f"ws/{team.ws}/{request.file_id}"].data == PNG
+
+
+async def test_a_member_made_viewer_can_neither_complete_nor_be_checked(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    upload = await request_upload(api, team, team.member, ask())
+    fakes.storage.put(upload["fields"]["key"], PNG, "image/png")
+    checked = await uploaded(api, team, fakes, team.member)
+    await api.ok("PATCH", f"{team.path}/members/{team.member.id}", team.owner, {"role": "viewer"})
+
+    response = await complete(api, team, team.member, upload["file_id"])
+    assert codes(response) == [(404, "file_not_found")]
+
+    assert await check_upload(app_sessions, fakes.storage, checked) is None
+    assert await status(app_sessions, checked) == ("uploaded", None)
+    assert f"ws/{team.ws}/{checked.file_id}" not in fakes.storage.objects
+    assert f"uploads/ws/{team.ws}/{checked.file_id}" not in fakes.storage.objects
+
+
+async def test_a_removed_uploader_has_the_upload_deleted_not_checked(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    request = await uploaded(api, team, fakes, team.member)
+    removed = await api.call("DELETE", f"{team.path}/members/{team.member.id}", team.owner)
+    assert removed.status_code == 204, removed.text
+    assert await check_upload(app_sessions, fakes.storage, request) is None
     assert await status(app_sessions, request) == ("uploaded", None)
-    assert f"ws/{team.ws}/{request.file_id}" not in fakes.storage.objects
-    fakes.storage.replace_after_read = None
-    # The retry checks what is there now, and refuses it.
-    assert await check_upload(app_sessions, fakes.storage, request) == "quarantined"
+    assert fakes.storage.objects == {}
 
 
 async def test_a_check_for_another_user_or_workspace_does_nothing(

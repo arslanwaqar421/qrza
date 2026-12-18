@@ -29,8 +29,11 @@ uploader, in the workspace in context. Attaching files to expenses and
 settlements widens it to whoever can see the parent record by replacing that
 one function. Inserting needs an Owner, Admin or Member of the workspace (a
 Viewer only reads). Reports have no user, so qrza_readonly gets nothing.
-qrza_app deletes nothing: expired pending rows stay until a maintenance role
-cleans them up.
+Updating also needs the caller to still be an Owner, Admin or Member there, so
+someone removed or made a Viewer can neither complete nor have a file checked.
+
+Known follow-up: qrza_app deletes nothing, so expired pending rows (and rows
+never completed) stay in the table; no maintenance job removes them yet.
 """
 
 from collections.abc import Sequence
@@ -132,7 +135,11 @@ CREATE POLICY files_insert ON qrza.files FOR INSERT TO qrza_app
         AND app.member_role(workspace_id) IN ('owner', 'admin', 'member')
     );
 CREATE POLICY files_update ON qrza.files FOR UPDATE TO qrza_app
-    USING (uploader_id = app.current_user_id() AND workspace_id = app.current_workspace())
+    USING (
+        uploader_id = app.current_user_id()
+        AND workspace_id = app.current_workspace()
+        AND app.member_role(workspace_id) IN ('owner', 'admin', 'member')
+    )
     WITH CHECK (uploader_id = app.current_user_id() AND workspace_id = app.current_workspace());
 """
 

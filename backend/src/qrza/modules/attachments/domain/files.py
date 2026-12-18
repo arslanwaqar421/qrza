@@ -8,10 +8,10 @@ virus scan; images are only ever served back as attachments of the stored type.
 
 Clients upload to ``upload_key`` (under ``uploads/``), never to the file's
 own key. The presigned POST stays valid for its whole window, so the bytes
-there could change after the check; the worker therefore copies exactly the
-version it checked (by ETag) to the file's key, which only the server writes,
-and downloads are served from there. A bucket lifecycle rule can expire
-whatever is left under ``uploads/``.
+there could change at any time; the worker therefore first copies them to the
+file's key, which only the server writes, checks that copy, and downloads are
+served from there. The bucket's lifecycle rule expires whatever is left under
+``uploads/`` after a day.
 """
 
 from dataclasses import dataclass

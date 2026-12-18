@@ -7,14 +7,19 @@
 2. ``complete`` marks the caller's own pending upload uploaded; the route then
    queues the check (``qrza.check_upload``) once that has committed.
 3. ``check_upload`` (the worker) runs as the uploader in the file's workspace:
-   it reads the uploaded object's size, type and first bytes; if it is what was
-   declared, it copies that exact version (by ETag) to the file's own key and
-   marks the file ready, otherwise it deletes the upload and marks the file
-   quarantined.
+   unless they may no longer upload there, it copies the uploaded object to the
+   file's own key (which only the server writes) and reads that copy's size,
+   type and first bytes; if it is what was declared it marks the file ready,
+   otherwise it deletes both objects and marks the file quarantined.
 4. ``download_url`` gives a 5-minute presigned GET for a ready file the caller
    can see.
 
 Presigned URLs, form fields and object keys are never logged.
+
+Known follow-up: ``qrza_app`` deletes no rows, so pending rows whose upload
+window expired (and rows never completed) stay in ``files`` until a
+maintenance job, which does not exist yet, removes them. Their objects under
+``uploads/`` are expired by the bucket's lifecycle rule.
 """
 
 import uuid
@@ -191,36 +196,40 @@ async def check_upload(
 ) -> str | None:
     """The worker's check of one uploaded file, as its uploader. Returns the new
     status, or None when there was nothing to check (not found, or not
-    uploaded: checked already, or never completed). ``StorageError`` is raised
-    for the caller to retry; the file then stays uploaded."""
+    uploaded: checked already, or never completed) or the verdict could not be
+    recorded (the uploader may no longer upload there). ``StorageError`` is
+    raised for the caller to retry; the file then stays uploaded."""
     context = TenantContext(user_id=request.user_id, workspace_id=request.workspace_id)
     async with tenant_session(sessions, context) as session:
         row = await repo.get(session, request.file_id)
+        allowed = row is not None and await repo.caller_role(session) in _UPLOADERS
     if row is None or row.status != "uploaded":
         return None
     source = upload_key(row.object_key)
-    stored = await _off_loop(lambda: storage.head(source))
+    target = row.object_key
+    # Copy first, then check the copy: only the server writes to ``target``, so
+    # what is checked is exactly what is served, whatever happens in ``source``.
+    copied = allowed and await _off_loop(lambda: storage.copy(source, target))
+    stored = await _off_loop(lambda: storage.head(target)) if copied else None
     head = b""
     if stored is not None and stored.size >= 1:
-        etag = stored.etag
-        head = await _off_loop(lambda: storage.read_prefix(source, SIGNATURE_BYTES, etag))
+        head = await _off_loop(lambda: storage.read_prefix(target, SIGNATURE_BYTES))
     facts = StoredFacts(
         size=stored.size if stored else None,
         content_type=stored.content_type if stored else None,
         head=head,
     )
     ready = stored is not None and verdict(row.content_type, row.size_bytes, facts)
-    if stored is not None and ready:
-        etag = stored.etag
-        await _off_loop(lambda: storage.copy(source, row.object_key, etag))
-    else:
+    if not ready:
         # Deleted before the verdict is recorded: if recording fails, the retry
         # finds no object and quarantines the file again.
+        await _off_loop(lambda: storage.delete(target))
         await _off_loop(lambda: storage.delete(source))
     async with tenant_session(sessions, context) as session:
         moved = await repo.mark_checked(session, row.id, ready=ready, actual_size=facts.size)
     status = "ready" if ready else "quarantined"
     if ready:
+        # Kept until the verdict is recorded, so a retry can copy it again.
         try:  # the checked copy is what is served; what is left here is never read
             await _off_loop(lambda: storage.delete(source))
         except StorageError as error:

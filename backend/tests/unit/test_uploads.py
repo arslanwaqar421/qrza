@@ -7,12 +7,13 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from botocore.exceptions import ClientError
 from celery.exceptions import Retry
 from structlog.testing import capture_logs
 
 from qrza import worker
 from qrza.core.config import Settings
-from qrza.core.storage import S3ObjectStorage, StorageError
+from qrza.core.storage import S3ObjectStorage, StorageError, ensure_bucket
 from qrza.modules.attachments.domain.files import (
     MAX_FILE_BYTES,
     StoredFacts,
@@ -109,6 +110,125 @@ def test_a_presigned_get_serves_the_stored_type_as_an_attachment(settings: Setti
 def test_without_a_public_url_links_use_the_endpoint(settings: Settings) -> None:
     signed = storage(settings).presign_post("uploads/k", "image/png", 10, 60)
     assert signed.url == "http://localhost:9000/qrza-local"
+
+
+def client_error(code: str, status: int) -> ClientError:
+    return ClientError(
+        {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status}}, "Op"
+    )
+
+
+class StubClient:
+    """The few S3 client calls ``ensure_bucket`` and ``S3ObjectStorage`` make."""
+
+    def __init__(self, *, exists: bool = True, lifecycle: ClientError | None = None) -> None:
+        self.exists = exists
+        self.lifecycle_error = lifecycle
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.body = Body(b"\x89PNG" + b"\x00" * 100)
+        self.copy_error: ClientError | None = None
+
+    def head_bucket(self, **kwargs: Any) -> None:
+        self.calls.append(("head_bucket", kwargs))
+        if not self.exists:
+            raise client_error("404", 404)
+
+    def create_bucket(self, **kwargs: Any) -> None:
+        self.calls.append(("create_bucket", kwargs))
+
+    def put_bucket_lifecycle_configuration(self, **kwargs: Any) -> None:
+        self.calls.append(("lifecycle", kwargs))
+        if self.lifecycle_error is not None:
+            raise self.lifecycle_error
+
+    def get_object(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("get_object", kwargs))
+        return {"Body": self.body}
+
+    def copy_object(self, **kwargs: Any) -> None:
+        self.calls.append(("copy_object", kwargs))
+        if self.copy_error is not None:
+            raise self.copy_error
+
+
+class Body:
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.closed = False
+
+    def read(self, length: int) -> bytes:
+        return self.data[:length]
+
+    def close(self) -> None:
+        self.closed = True
+
+
+UPLOADS_RULE = {
+    "Rules": [
+        {
+            "ID": "expire-uploads",
+            "Filter": {"Prefix": "uploads/"},
+            "Status": "Enabled",
+            "Expiration": {"Days": 1},
+        }
+    ]
+}
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_the_bucket_expires_leftover_uploads_after_a_day(settings: Settings, exists: bool) -> None:
+    client = StubClient(exists=exists)
+    assert ensure_bucket(settings, client) is not exists  # type: ignore[arg-type]
+    names = [name for name, _ in client.calls]
+    expected = (
+        ["head_bucket", "lifecycle"] if exists else ["head_bucket", "create_bucket", "lifecycle"]
+    )
+    assert names == expected
+    assert client.calls[-1][1] == {
+        "Bucket": settings.s3_bucket,
+        "LifecycleConfiguration": UPLOADS_RULE,
+    }
+
+
+def test_storage_without_lifecycle_support_is_only_warned_about(settings: Settings) -> None:
+    client = StubClient(lifecycle=client_error("NotImplemented", 501))
+    with capture_logs() as logs:
+        assert ensure_bucket(settings, client) is False  # type: ignore[arg-type]
+    assert [(e["event"], e["error"]) for e in logs] == [
+        ("storage_lifecycle_unsupported", "NotImplemented")
+    ]
+
+
+def test_other_lifecycle_errors_are_raised(settings: Settings) -> None:
+    client = StubClient(lifecycle=client_error("AccessDenied", 403))
+    with pytest.raises(ClientError):
+        ensure_bucket(settings, client)  # type: ignore[arg-type]
+
+
+def test_reading_a_prefix_closes_the_body() -> None:
+    client = StubClient()
+    stored = S3ObjectStorage(client, client, "b")  # type: ignore[arg-type]
+    assert stored.read_prefix("ws/a/b", 4) == b"\x89PNG"
+    assert client.body.closed
+    assert client.calls == [("get_object", {"Bucket": "b", "Key": "ws/a/b", "Range": "bytes=0-3"})]
+
+
+def test_a_copy_is_unconditional_and_reports_a_missing_source() -> None:
+    client = StubClient()
+    stored = S3ObjectStorage(client, client, "b")  # type: ignore[arg-type]
+    assert stored.copy("uploads/k", "k") is True
+    assert client.calls[-1][1] == {
+        "Bucket": "b",
+        "Key": "k",
+        "CopySource": {"Bucket": "b", "Key": "uploads/k"},
+        "MetadataDirective": "COPY",
+    }
+    client.copy_error = client_error("NoSuchKey", 404)
+    assert stored.copy("uploads/k", "k") is False
+    for code, status in (("NoSuchBucket", 404), ("AccessDenied", 403)):
+        client.copy_error = client_error(code, status)
+        with pytest.raises(StorageError):
+            stored.copy("uploads/k", "k")
 
 
 # ---------------------------------------------------------------- worker task
