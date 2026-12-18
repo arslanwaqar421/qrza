@@ -330,6 +330,31 @@ async def test_ledger_entries_cannot_be_forged(app_sessions: Sessions, team: Tea
                 a=Decimal(amount),
                 me=team.ali,
             )
+    # Naming a real settlement of the debt doesn't help: settlement entries come
+    # only from the settlement itself, whether it is still pending or completed.
+    other = (await debts_of(app_sessions, team, team.ali, expense))[1]
+    completed = await settle(app_sessions, team, other.debtor_user_id, other, "10.00")
+    await set_policy(app_sessions, team, "recipient_confirmation")
+    pending = await settle(app_sessions, team, other.debtor_user_id, other, "5.00")
+    await set_policy(app_sessions, team, "automatic")
+    assert (completed.status, pending.status) == ("completed", "pending")
+    for settlement, amount in ((pending, "-5.00"), (completed, "-10.00")):
+        with pytest.raises(DBAPIError, match="settlement entries are written by the settlement"):
+            await run(
+                app_sessions,
+                "INSERT INTO debt_ledger_entries (workspace_id, debt_id, entry_type, amount,"
+                " outstanding_after, settlement_id, actor_user_id)"
+                " VALUES (:ws, :d, 'settlement', :a, 0, :s, :me)",
+                user=team.ali,
+                workspace=team.ws,
+                ws=team.ws,
+                d=other.id,
+                a=Decimal(amount),
+                s=settlement.id,
+                me=team.ali,
+            )
+    [still] = [d for d in await debts_of(app_sessions, team, team.ali, expense) if d.id == other.id]
+    assert still.outstanding_amount == Decimal("23.33")
     # A member cannot write off; the owner can, in full.
     write_off = (
         "INSERT INTO debt_ledger_entries (workspace_id, debt_id, entry_type, amount,"
@@ -830,6 +855,103 @@ async def test_currency_change_and_first_expense_are_serialised(
         assert not posting.done()  # waits for the currency change to commit
     with pytest.raises(DBAPIError, match="workspace currency"):
         await posting
+
+
+async def test_expenses_in_one_workspace_do_not_wait_for_each_other(
+    app_sessions: Sessions, team: Team
+) -> None:
+    """Posting holds the currency key shared: other expenses go through, and only
+    a currency change waits for the open transaction."""
+    first = lunch(team)
+    # Another group, so nothing but the workspace-wide currency key is shared.
+    other = replace(team, group=await make_group(app_sessions, team.ws, team.sara, "Rent"))
+    await add_participant(app_sessions, team.sara, team.ws, other.group, team.ali)
+    rent = Draft(
+        amount="50.00",
+        payers={team.sara: "50.00"},
+        shares={team.sara: "25.00", team.ali: "25.00"},
+        debts=[(team.ali, team.sara, "25.00")],
+    )
+    async with tenant_session(
+        app_sessions, TenantContext(user_id=team.ali, workspace_id=team.ws)
+    ) as s:
+        await _exec(
+            s,
+            "INSERT INTO expenses (id, workspace_id, group_id, title, amount, currency,"
+            " category_id, expense_date, split_method, created_by)"
+            " VALUES (:id, :ws, :g, 'Dinner', 100, 'PKR', :cat, '2026-12-18', 'exact', :me)",
+            id=first.expense_id,
+            ws=team.ws,
+            g=team.group,
+            cat=FOOD,
+            me=team.ali,
+        )
+        await write_revision(s, team, team.ali, first, revision_no=1, kind="original")
+        # Still open here: a second expense posts and commits without waiting.
+        await asyncio.wait_for(post_expense(app_sessions, other, team.sara, rent), 5)
+        changing = asyncio.create_task(
+            run(
+                app_sessions,
+                "UPDATE workspaces SET base_currency = 'USD' WHERE id = :ws",
+                user=team.owner,
+                workspace=team.ws,
+                ws=team.ws,
+            )
+        )
+        await asyncio.sleep(0.5)
+        assert not changing.done()  # the currency change waits for this expense
+    with pytest.raises(DBAPIError, match="currency is fixed"):
+        await changing
+
+
+async def test_expense_idempotency_keys(app_sessions: Sessions, team: Team) -> None:
+    """A key comes with its request hash, is unique per author and workspace, and
+    never changes."""
+    sql = (
+        "INSERT INTO expenses (id, workspace_id, group_id, title, amount, currency,"
+        " category_id, expense_date, split_method, created_by, idempotency_key, request_hash)"
+        " VALUES (:id, :ws, :g, 'Dinner', 100, 'PKR', :cat, '2026-12-18', 'exact', :me,"
+        " :key, :hash)"
+    )
+
+    async def post(by: uuid.UUID, key: str | None, digest: bytes | None) -> uuid.UUID:
+        draft = lunch(team)
+        async with tenant_session(
+            app_sessions, TenantContext(user_id=by, workspace_id=team.ws)
+        ) as s:
+            await _exec(
+                s,
+                sql,
+                id=draft.expense_id,
+                ws=team.ws,
+                g=team.group,
+                cat=FOOD,
+                me=by,
+                key=key,
+                hash=digest,
+            )
+            await write_revision(s, team, by, draft, revision_no=1, kind="original")
+        return draft.expense_id
+
+    key, digest = "k" * 16, b"\x01" * 32
+    expense = await post(team.ali, key, digest)
+    with pytest.raises(DBAPIError, match="uq_expenses_idempotency"):
+        await post(team.ali, key, b"\x02" * 32)
+    await post(team.sara, key, digest)  # another author's keys are their own
+    for bad_key, bad_hash in ((key + "x", None), (None, digest), ("short", digest)):
+        with pytest.raises(DBAPIError, match="check constraint"):
+            await post(team.ali, bad_key, bad_hash)
+    with pytest.raises(DBAPIError, match="check constraint"):
+        await post(team.ali, "k" * 16 + "x", b"\x03" * 31)
+    for assignment in ("idempotency_key = 'z' || idempotency_key", "request_hash = NULL"):
+        with pytest.raises(DBAPIError, match="identity cannot be changed"):
+            await run(
+                app_sessions,
+                f"UPDATE expenses SET {assignment} WHERE id = :e",  # noqa: S608
+                user=team.ali,
+                workspace=team.ws,
+                e=expense,
+            )
 
 
 @pytest.mark.parametrize("who", ["owner", "viewer"])
