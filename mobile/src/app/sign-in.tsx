@@ -1,10 +1,10 @@
 import { Link } from "expo-router";
-import { useState } from "react";
-import { StyleSheet, Text } from "react-native";
+import { useRef, useState } from "react";
+import { AccessibilityInfo, StyleSheet, Text } from "react-native";
 
-import { messageFor } from "../api/errors";
+import { ApiError, messageFor } from "../api/errors";
 import { session } from "../auth/session";
-import { emailError, normaliseEmail } from "../auth/validation";
+import { EMAIL_MAX, emailError, normaliseEmail, SIGN_IN_PASSWORD_MAX } from "../auth/validation";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { Screen } from "../ui/Screen";
@@ -17,22 +17,37 @@ export default function SignIn() {
   const [errors, setErrors] = useState<{ email?: string; password?: string }>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Set at once, unlike state, so a second tap or Enter can't send twice.
+  const inFlight = useRef(false);
 
   async function submit() {
+    if (inFlight.current) return;
     const found = {
       email: emailError(email),
       password: password ? undefined : "Enter your password.",
     };
     setErrors(found);
     setNotice(null);
-    if (found.email || found.password) return;
+    const firstError = found.email ?? found.password;
+    if (firstError) {
+      AccessibilityInfo.announceForAccessibility(firstError);
+      return;
+    }
+    inFlight.current = true;
     setBusy(true);
+    let signedIn = false;
     try {
       // The router moves to the app once the session is signed in.
       await session.signIn(normaliseEmail(email), password);
+      signedIn = true;
     } catch (error) {
-      setNotice(messageFor(error));
+      const message = messageFor(error);
+      if (error instanceof ApiError && error.code === "invalid_credentials") setPassword("");
+      setNotice(message);
       setBusy(false);
+      AccessibilityInfo.announceForAccessibility(message);
+    } finally {
+      if (!signedIn) inFlight.current = false;
     }
   }
 
@@ -50,7 +65,7 @@ export default function SignIn() {
         autoComplete="email"
         keyboardType="email-address"
         textContentType="username"
-        maxLength={254}
+        maxLength={EMAIL_MAX}
       />
       <TextField
         label="Password"
@@ -62,7 +77,7 @@ export default function SignIn() {
         autoCorrect={false}
         autoComplete="current-password"
         textContentType="password"
-        maxLength={512}
+        maxLength={SIGN_IN_PASSWORD_MAX}
         onSubmitEditing={submit}
       />
       <Button title="Sign in" onPress={submit} busy={busy} />
@@ -75,5 +90,12 @@ export default function SignIn() {
 
 const styles = StyleSheet.create({
   title: { fontSize: 26, fontWeight: "700", color: colors.text },
-  link: { fontSize: 15, color: colors.primary, textAlign: "center", paddingVertical: 8 },
+  link: {
+    minHeight: 44,
+    paddingVertical: 12,
+    fontSize: 15,
+    color: colors.primary,
+    textAlign: "center",
+    textAlignVertical: "center",
+  },
 });

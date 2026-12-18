@@ -7,9 +7,13 @@ type Props = TextInputProps & { label: string; error?: string };
 export function TextField({ label, error, style, ...input }: Props) {
   return (
     <View style={styles.field}>
-      <Text style={styles.label}>{label}</Text>
+      {/* The input carries the label and error for screen readers. */}
+      <Text style={styles.label} accessible={false} importantForAccessibility="no">
+        {label}
+      </Text>
       <TextInput
         accessibilityLabel={label}
+        accessibilityHint={error}
         placeholderTextColor={colors.muted}
         style={[styles.input, error ? styles.inputError : null, style]}
         {...input}

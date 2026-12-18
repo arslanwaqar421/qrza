@@ -1,6 +1,7 @@
-import { fireEvent, renderRouter, screen, waitFor } from "expo-router/testing-library";
+import { act, fireEvent, renderRouter, screen, waitFor } from "expo-router/testing-library";
+import { AccessibilityInfo, Alert, type AlertButton } from "react-native";
 
-import { ApiError } from "../src/api/errors";
+import { ApiError, NetworkError } from "../src/api/errors";
 import type { SessionState } from "../src/auth/session";
 
 // A stand-in for the app's one session, driven by each test.
@@ -41,6 +42,38 @@ beforeEach(() => {
   mockSession.set({ status: "signedOut" });
 });
 
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+function pending() {
+  let release: () => void = () => {};
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+/** Press Enter twice in a row, before the first send has finished or re-rendered. */
+async function submitTwiceWithoutWaiting(input: { props: { onSubmitEditing?: () => void } }) {
+  await act(async () => {
+    input.props.onSubmitEditing?.();
+    input.props.onSubmitEditing?.();
+  });
+}
+
+/** Press "Sign out everywhere", then the alert's destructive button. */
+async function confirmSignOutEverywhere() {
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  await fireEvent.press(screen.getByRole("button", { name: "Sign out everywhere" }));
+  const buttons = (alert.mock.calls[0]?.[2] ?? []) as AlertButton[];
+  const destructive = buttons.find((button) => button.style === "destructive");
+  expect(destructive).toBeDefined();
+  await act(async () => {
+    destructive?.onPress?.();
+  });
+}
+
 describe("routing by session", () => {
   it("sends a signed-out person to sign in", async () => {
     await renderRouter("src/app", { initialUrl: "/" });
@@ -53,6 +86,24 @@ describe("routing by session", () => {
     await renderRouter("src/app", { initialUrl: "/sign-in" });
     expect(screen).toHavePathname("/");
     expect(screen.getByText("Salaam, Ayesha")).toBeTruthy();
+  });
+
+  it("sends a signed-out deep link to the account screen to sign in", async () => {
+    await renderRouter("src/app", { initialUrl: "/account" });
+    expect(screen).toHavePathname("/sign-in");
+  });
+
+  it("keeps a signed-in person out of the sign-up screen", async () => {
+    mockSession.set({ status: "signedIn", user });
+    await renderRouter("src/app", { initialUrl: "/sign-up" });
+    expect(screen).toHavePathname("/");
+  });
+
+  it("signs out from the start-up error screen", async () => {
+    mockSession.set({ status: "unreachable" });
+    await renderRouter("src/app", { initialUrl: "/" });
+    await fireEvent.press(screen.getByRole("button", { name: "Sign out" }));
+    expect(mockSession.signOut).toHaveBeenCalled();
   });
 
   it("offers a retry when the API cannot be reached at start", async () => {
@@ -92,6 +143,33 @@ describe("sign in", () => {
     await fireEvent.press(screen.getByRole("button", { name: "Sign in" }));
     expect(await screen.findByText("The email or password is incorrect.")).toBeTruthy();
     expect(screen.queryByText("server words")).toBeNull();
+    expect(screen.getByLabelText("Password").props.value).toBe("");
+  });
+
+  it("says when QRZA can't be reached, and announces it", async () => {
+    const announce = jest.spyOn(AccessibilityInfo, "announceForAccessibility");
+    mockSession.signIn.mockRejectedValueOnce(new NetworkError());
+    await renderRouter("src/app", { initialUrl: "/sign-in" });
+    await fireEvent.changeText(screen.getByLabelText("Email"), "ayesha@example.com");
+    await fireEvent.changeText(screen.getByLabelText("Password"), "correct horse battery");
+    await fireEvent.press(screen.getByRole("button", { name: "Sign in" }));
+    const message = "Can't reach QRZA. Check your connection and try again.";
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(announce).toHaveBeenCalledWith(message);
+    expect(screen.getByLabelText("Password").props.value).toBe("correct horse battery");
+  });
+
+  it("sends once while a sign-in is in flight", async () => {
+    const gate = pending();
+    mockSession.signIn.mockImplementationOnce(() => gate.promise);
+    await renderRouter("src/app", { initialUrl: "/sign-in" });
+    await fireEvent.changeText(screen.getByLabelText("Email"), "ayesha@example.com");
+    const password = screen.getByLabelText("Password");
+    await fireEvent.changeText(password, "correct horse battery");
+    await submitTwiceWithoutWaiting(password);
+    await fireEvent.press(screen.getByRole("button", { name: "Sign in" }));
+    expect(mockSession.signIn).toHaveBeenCalledTimes(1);
+    await act(async () => gate.release());
   });
 
   it("moves to the app once signed in", async () => {
@@ -132,18 +210,59 @@ describe("sign up", () => {
     );
   });
 
-  it("puts the API's field errors under their fields", async () => {
-    mockSession.register.mockRejectedValueOnce(
-      new ApiError(422, "validation_failed", null, [
-        { pointer: "/email", message: "must be a valid email address" },
-      ]),
-    );
-    await renderRouter("src/app", { initialUrl: "/sign-up" });
+  async function fillSignUp() {
     await fireEvent.changeText(screen.getByLabelText("Your name"), "Ayesha");
     await fireEvent.changeText(screen.getByLabelText("Email"), "ayesha@example.com");
     await fireEvent.changeText(screen.getByLabelText("Password"), "correct horse battery");
+  }
+
+  it("marks the field the API refused, in the app's own words", async () => {
+    const serverText = "Value error, must be a valid email address";
+    mockSession.register.mockRejectedValueOnce(
+      new ApiError(422, "validation_failed", null, [{ pointer: "/email", message: serverText }]),
+    );
+    await renderRouter("src/app", { initialUrl: "/sign-up" });
+    await fillSignUp();
     await fireEvent.press(screen.getByRole("button", { name: "Create account" }));
-    expect(await screen.findByText("must be a valid email address")).toBeTruthy();
+    expect(await screen.findByText("Enter a valid email, like name@example.com.")).toBeTruthy();
+    expect(screen.queryByText(serverText)).toBeNull();
+    expect(screen.getByText("Some details aren't right. Check the form and try again.")).toBeTruthy();
+  });
+
+  it("shows a refused name under \"Your name\"", async () => {
+    mockSession.register.mockRejectedValueOnce(
+      new ApiError(422, "validation_failed", null, [
+        { pointer: "/display_name", message: "Value error, bad name" },
+      ]),
+    );
+    await renderRouter("src/app", { initialUrl: "/sign-up" });
+    await fillSignUp();
+    await fireEvent.press(screen.getByRole("button", { name: "Create account" }));
+    const words = "Use at most 60 characters, without hidden characters.";
+    expect(await screen.findByText(words)).toBeTruthy();
+    expect(screen.getByLabelText("Your name").props.accessibilityHint).toBe(words);
+    expect(screen.queryByText("Value error, bad name")).toBeNull();
+  });
+
+  it("says when the email can't be used", async () => {
+    mockSession.register.mockRejectedValueOnce(new ApiError(409, "email_unavailable", "taken"));
+    await renderRouter("src/app", { initialUrl: "/sign-up" });
+    await fillSignUp();
+    await fireEvent.press(screen.getByRole("button", { name: "Create account" }));
+    expect(await screen.findByText("This email can't be used to create an account.")).toBeTruthy();
+    expect(screen.queryByText("taken")).toBeNull();
+  });
+
+  it("sends once while a sign-up is in flight", async () => {
+    const gate = pending();
+    mockSession.register.mockImplementationOnce(() => gate.promise);
+    await renderRouter("src/app", { initialUrl: "/sign-up" });
+    await fillSignUp();
+    const password = screen.getByLabelText("Password");
+    await submitTwiceWithoutWaiting(password);
+    await fireEvent.press(screen.getByRole("button", { name: "Create account" }));
+    expect(mockSession.register).toHaveBeenCalledTimes(1);
+    await act(async () => gate.release());
   });
 });
 
@@ -153,5 +272,42 @@ describe("account", () => {
     await renderRouter("src/app", { initialUrl: "/account" });
     await fireEvent.press(screen.getByRole("button", { name: "Sign out" }));
     expect(mockSession.signOut).toHaveBeenCalled();
+  });
+
+  it("leaves the account screen once signed out", async () => {
+    mockSession.signOut.mockImplementationOnce(async () => {
+      mockSession.set({ status: "signedOut" });
+    });
+    mockSession.set({ status: "signedIn", user });
+    await renderRouter("src/app", { initialUrl: "/account" });
+    expect(screen.getByText("ayesha@example.com")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(screen).toHavePathname("/sign-in"));
+    expect(screen.queryByText("ayesha@example.com")).toBeNull();
+  });
+
+  it("signs out everywhere after confirming", async () => {
+    mockSession.signOutEverywhere.mockImplementationOnce(async () => {
+      mockSession.set({ status: "signedOut" });
+    });
+    mockSession.set({ status: "signedIn", user });
+    await renderRouter("src/app", { initialUrl: "/account" });
+    await confirmSignOutEverywhere();
+    expect(mockSession.signOutEverywhere).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen).toHavePathname("/sign-in"));
+  });
+
+  it("stays on the account screen and says so when signing out everywhere fails", async () => {
+    mockSession.signOutEverywhere.mockRejectedValueOnce(new NetworkError());
+    mockSession.set({ status: "signedIn", user });
+    await renderRouter("src/app", { initialUrl: "/account" });
+    await confirmSignOutEverywhere();
+    expect(
+      await screen.findByText(
+        "Couldn't sign out your other devices. Check your connection and try again.",
+      ),
+    ).toBeTruthy();
+    expect(screen).toHavePathname("/account");
+    expect(screen.getByRole("button", { name: "Sign out everywhere" })).toBeEnabled();
   });
 });

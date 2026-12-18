@@ -1,6 +1,6 @@
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 
 import { session } from "../auth/session";
@@ -10,10 +10,20 @@ import { colors, space } from "../ui/theme";
 
 export default function RootLayout() {
   const state = useSession();
+  const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
     void session.restore();
   }, []);
+
+  async function retry() {
+    setRetrying(true);
+    try {
+      await session.restore();
+    } finally {
+      setRetrying(false);
+    }
+  }
 
   if (state.status === "loading") {
     return (
@@ -28,7 +38,7 @@ export default function RootLayout() {
       <View style={styles.center}>
         <Text style={styles.title}>{"Can't reach QRZA"}</Text>
         <Text style={styles.muted}>Check your connection, then try again.</Text>
-        <Button title="Try again" onPress={() => void session.restore()} />
+        <Button title="Try again" busy={retrying} onPress={() => void retry()} />
         <Button title="Sign out" variant="secondary" onPress={() => void session.signOut()} />
         <StatusBar style="auto" />
       </View>

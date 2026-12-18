@@ -85,13 +85,16 @@ export function messageFor(error: unknown): string {
   return "Something went wrong. Try again.";
 }
 
-/** Field errors keyed by the last part of their JSON pointer, e.g. "email". */
-export function fieldMessages(error: unknown): Record<string, string> {
-  if (!(error instanceof ApiError)) return {};
-  const out: Record<string, string> = {};
+/**
+ * Which fields the API refused, by the last part of their JSON pointer, e.g.
+ * "email". Only the names are given: the server's wording is never shown.
+ */
+export function failedFields(error: unknown): string[] {
+  if (!(error instanceof ApiError)) return [];
+  const out = new Set<string>();
   for (const item of error.fieldErrors) {
     const key = item.pointer.split("/").filter(Boolean).pop();
-    if (key && !(key in out)) out[key] = item.message;
+    if (key) out.add(key);
   }
-  return out;
+  return [...out];
 }

@@ -24,5 +24,11 @@ export default function Home() {
 const styles = StyleSheet.create({
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
-  link: { fontSize: 16, color: colors.primary, paddingVertical: 8 },
+  link: {
+    minHeight: 44,
+    paddingVertical: 12,
+    fontSize: 16,
+    color: colors.primary,
+    textAlignVertical: "center",
+  },
 });

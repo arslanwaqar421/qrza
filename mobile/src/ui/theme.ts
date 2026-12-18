@@ -7,7 +7,6 @@ export const colors = {
   primary: "#0f766e",
   onPrimary: "#ffffff",
   danger: "#b91c1c",
-  positive: "#15803d",
 };
 
-export const space = { xs: 4, sm: 8, md: 16, lg: 24 };
+export const space = { xs: 4, md: 16, lg: 24 };

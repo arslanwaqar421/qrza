@@ -1,14 +1,17 @@
 import { Link } from "expo-router";
-import { useState } from "react";
-import { StyleSheet, Text } from "react-native";
+import { useRef, useState } from "react";
+import { AccessibilityInfo, StyleSheet, Text } from "react-native";
 
-import { fieldMessages, messageFor } from "../api/errors";
+import { failedFields, messageFor } from "../api/errors";
 import { session } from "../auth/session";
 import {
+  DISPLAY_NAME_MAX,
   displayNameError,
+  EMAIL_MAX,
   emailError,
   newPasswordError,
   normaliseEmail,
+  PASSWORD_MAX,
   PASSWORD_MIN,
 } from "../auth/validation";
 import { Button } from "../ui/Button";
@@ -19,6 +22,13 @@ import { colors } from "../ui/theme";
 
 type Errors = { name?: string; email?: string; password?: string };
 
+// The app's own words for a field the API refused; the server's are never shown.
+const FIELD_WORDS = {
+  email: "Enter a valid email, like name@example.com.",
+  password: `Use ${PASSWORD_MIN} to ${PASSWORD_MAX} characters.`,
+  name: `Use at most ${DISPLAY_NAME_MAX} characters, without hidden characters.`,
+};
+
 export default function SignUp() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -26,8 +36,11 @@ export default function SignUp() {
   const [errors, setErrors] = useState<Errors>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Set at once, unlike state, so a second tap or Enter can't send twice.
+  const inFlight = useRef(false);
 
   async function submit() {
+    if (inFlight.current) return;
     const found: Errors = {
       name: displayNameError(name),
       email: emailError(email),
@@ -35,15 +48,30 @@ export default function SignUp() {
     };
     setErrors(found);
     setNotice(null);
-    if (found.name || found.email || found.password) return;
+    const firstError = found.name ?? found.email ?? found.password;
+    if (firstError) {
+      AccessibilityInfo.announceForAccessibility(firstError);
+      return;
+    }
+    inFlight.current = true;
     setBusy(true);
+    let registered = false;
     try {
       await session.register(normaliseEmail(email), password, name.trim());
+      registered = true;
     } catch (error) {
-      const fields = fieldMessages(error);
-      setErrors({ name: fields.display_name, email: fields.email, password: fields.password });
-      setNotice(messageFor(error));
+      const failed = failedFields(error);
+      setErrors({
+        name: failed.includes("display_name") ? FIELD_WORDS.name : undefined,
+        email: failed.includes("email") ? FIELD_WORDS.email : undefined,
+        password: failed.includes("password") ? FIELD_WORDS.password : undefined,
+      });
+      const message = messageFor(error);
+      setNotice(message);
       setBusy(false);
+      AccessibilityInfo.announceForAccessibility(message);
+    } finally {
+      if (!registered) inFlight.current = false;
     }
   }
 
@@ -58,7 +86,6 @@ export default function SignUp() {
         error={errors.name}
         autoComplete="name"
         textContentType="name"
-        maxLength={60}
       />
       <TextField
         label="Email"
@@ -70,7 +97,7 @@ export default function SignUp() {
         autoComplete="email"
         keyboardType="email-address"
         textContentType="username"
-        maxLength={254}
+        maxLength={EMAIL_MAX}
       />
       <TextField
         label="Password"
@@ -82,7 +109,7 @@ export default function SignUp() {
         autoCorrect={false}
         autoComplete="new-password"
         textContentType="newPassword"
-        maxLength={128}
+        passwordRules={`minlength: ${PASSWORD_MIN}; maxlength: ${PASSWORD_MAX};`}
         placeholder={`At least ${PASSWORD_MIN} characters`}
         onSubmitEditing={submit}
       />
@@ -96,5 +123,12 @@ export default function SignUp() {
 
 const styles = StyleSheet.create({
   title: { fontSize: 26, fontWeight: "700", color: colors.text },
-  link: { fontSize: 15, color: colors.primary, textAlign: "center", paddingVertical: 8 },
+  link: {
+    minHeight: 44,
+    paddingVertical: 12,
+    fontSize: 15,
+    color: colors.primary,
+    textAlign: "center",
+    textAlignVertical: "center",
+  },
 });

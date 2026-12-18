@@ -2,19 +2,38 @@ import { Stack } from "expo-router";
 import { useState } from "react";
 import { Alert, StyleSheet, Text, View } from "react-native";
 
+import { SignedOutError } from "../../api/errors";
 import { session } from "../../auth/session";
 import { useSession } from "../../auth/useSession";
 import { Button } from "../../ui/Button";
+import { Notice } from "../../ui/Notice";
 import { Screen } from "../../ui/Screen";
 import { colors, space } from "../../ui/theme";
 
+const EVERYWHERE_FAILED = "Couldn't sign out your other devices. Check your connection and try again.";
+
 export default function Account() {
   const state = useSession();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"signOut" | "everywhere" | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   if (state.status !== "signedIn") return null;
   const { user } = state;
 
-  function signOutEverywhere() {
+  async function endEverywhere() {
+    setBusy("everywhere");
+    setNotice(null);
+    try {
+      // The router leaves this screen once the session ends.
+      await session.signOutEverywhere();
+    } catch (error) {
+      // SignedOutError: the session already ended, and the router moves on.
+      if (error instanceof SignedOutError) return;
+      setNotice(EVERYWHERE_FAILED);
+      setBusy(null);
+    }
+  }
+
+  function confirmEverywhere() {
     Alert.alert(
       "Sign out everywhere?",
       "You'll be signed out on every phone and computer, including this one.",
@@ -23,10 +42,7 @@ export default function Account() {
         {
           text: "Sign out everywhere",
           style: "destructive",
-          onPress: () => {
-            setBusy(true);
-            void session.signOutEverywhere();
-          },
+          onPress: () => void endEverywhere(),
         },
       ],
     );
@@ -39,16 +55,24 @@ export default function Account() {
         <Text style={styles.name}>{user.display_name}</Text>
         {user.email ? <Text style={styles.muted}>{user.email}</Text> : null}
       </View>
+      <Notice message={notice} />
       <Button
         title="Sign out"
         variant="secondary"
-        busy={busy}
+        busy={busy === "signOut"}
+        disabled={busy !== null}
         onPress={() => {
-          setBusy(true);
+          setBusy("signOut");
           void session.signOut();
         }}
       />
-      <Button title="Sign out everywhere" variant="danger" disabled={busy} onPress={signOutEverywhere} />
+      <Button
+        title="Sign out everywhere"
+        variant="danger"
+        busy={busy === "everywhere"}
+        disabled={busy !== null}
+        onPress={confirmEverywhere}
+      />
     </Screen>
   );
 }

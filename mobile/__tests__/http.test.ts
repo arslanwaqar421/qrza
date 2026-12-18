@@ -1,4 +1,4 @@
-import { AbortedError, ApiError, NetworkError, fieldMessages, messageFor } from "../src/api/errors";
+import { AbortedError, ApiError, NetworkError, failedFields, messageFor } from "../src/api/errors";
 import { REQUEST_TIMEOUT_MS, buildUrl, request, segment } from "../src/api/http";
 
 const fetchMock = jest.fn();
@@ -76,7 +76,7 @@ describe("request", () => {
     expect(error).toBeInstanceOf(ApiError);
     expect(error.code).toBe("validation_failed");
     expect(error.requestId).toBe("req-1");
-    expect(fieldMessages(error)).toEqual({ email: "must be a valid email address" });
+    expect(failedFields(error)).toEqual(["email"]);
   });
 
   it("gives a code even when the error body is not JSON", async () => {

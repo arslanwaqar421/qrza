@@ -12,6 +12,8 @@
  *   server errors never do.
  * - Signing out ends the session on this device at once; telling the API is
  *   best effort and happens in the background.
+ * - Signing out everywhere waits for the API: the session ends here only once
+ *   the API confirms, so a failure never looks like a success.
  * - Every secure-store read, write and clear runs in order through one queue,
  *   so a slow write can never land after a sign-out cleared the store.
  * - Nothing here logs tokens or personal data.
@@ -155,9 +157,16 @@ export class Session {
     await this.endThenRevoke("/auth/logout");
   }
 
-  /** Sign out on every device. */
+  /**
+   * Sign out on every device. The API is told first, with a fresh access token
+   * if needed; only once it confirms does the session end here. On any failure
+   * the session is kept and the error is thrown (SignedOutError means the
+   * session had already ended).
+   */
   async signOutEverywhere(): Promise<void> {
-    await this.endThenRevoke("/auth/logout-all");
+    const generation = this.generation;
+    await this.send<void>("/auth/logout-all", { method: "POST" }, false);
+    if (generation === this.generation) await this.endLocally();
   }
 
   private async endThenRevoke(path: string): Promise<void> {
