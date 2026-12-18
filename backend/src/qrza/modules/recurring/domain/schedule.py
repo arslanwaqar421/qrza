@@ -14,7 +14,6 @@ from datetime import date, timedelta
 from typing import Literal
 
 Rule = Literal["daily", "weekly", "monthly", "yearly"]
-RULES: tuple[Rule, ...] = ("daily", "weekly", "monthly", "yearly")
 INTERVAL_MAX = 12
 # Missed occurrences older than this many days are skipped, not posted (catch-up).
 CATCH_UP_DAYS = 30
