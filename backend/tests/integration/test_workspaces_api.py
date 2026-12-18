@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from qrza.core.config import Settings
 from qrza.core.db import TenantContext, sqlstate, tenant_session
 from qrza.main import create_app
+from qrza.modules.membership.api import routes
 from qrza.modules.membership.api.routes import (
     ACCEPT_PER_USER,
     INVITE_PER_USER,
@@ -572,8 +573,8 @@ async def test_only_owner_and_admin_manage_invitations(api: Api, team: Team) -> 
         response = await api.call("POST", f"{path}/{invitation}/revoke", who)
         assert response.status_code == 403
     # Only the Owner invites Admins.
-    assert (await api.invite(team.ws, team.admin, role="admin")).status_code == 403
-    assert (await api.invite(team.ws, team.owner, role="admin")).status_code == 201
+    assert (await api.invite(team.ws, team.admin, role="admin", max_uses=1)).status_code == 403
+    assert (await api.invite(team.ws, team.owner, role="admin", max_uses=1)).status_code == 201
 
 
 async def test_invitation_input_is_checked(api: Api, team: Team) -> None:
@@ -591,6 +592,51 @@ async def test_invitation_input_is_checked(api: Api, team: Team) -> None:
     ):
         response = await api.call("POST", f"/workspaces/{team.ws}/invitations", team.owner, body)
         assert response.status_code == 422, body
+
+
+async def test_an_invitation_can_last_the_longest_documented_expiry(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    created = await api.invite(team.ws, team.owner, expires_in_days=30)
+    assert created.status_code == 201, created.text
+    # Counted from the database's clock, the one its 30-day check uses.
+    exact = await scalar(
+        seed,
+        "SELECT expires_at = created_at + interval '30 days'"
+        " FROM qrza.workspace_invitations WHERE id = :id",
+        id=uuid.UUID(created.json()["id"]),
+    )
+    assert exact is True
+    one_day = await api.invite(team.ws, team.owner, expires_in_days=1)
+    assert one_day.status_code == 201, one_day.text
+
+
+async def test_an_admin_link_invitation_is_single_use(api: Api, team: Team) -> None:
+    for fields in ({}, {"max_uses": None}, {"max_uses": 2}, {"max_uses": 1000}):
+        response = await api.invite(team.ws, team.owner, role="admin", **fields)
+        assert response.status_code == 422, fields
+        assert [e["pointer"] for e in response.json()["errors"]] == ["max_uses"], fields
+    single = await api.invite(team.ws, team.owner, role="admin", max_uses=1)
+    assert (single.status_code, single.json()["max_uses"]) == (201, 1)
+    # Other roles may still have unlimited links.
+    assert (await api.invite(team.ws, team.owner, role="member")).status_code == 201
+
+
+async def test_a_failed_create_gives_back_the_workspace_budget(
+    api: Api, team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refunded: list[object] = []
+
+    async def broken(*_: object) -> None:
+        raise RuntimeError("boom")
+
+    async def record(_: object, reservation: object) -> None:
+        refunded.append(reservation)
+
+    monkeypatch.setattr(routes.invitations, "create_invitation", broken)
+    monkeypatch.setattr(routes, "refund", record)
+    assert (await api.invite(team.ws, team.owner)).status_code == 500
+    assert len(refunded) == 1
 
 
 async def test_revoke_only_pending_invitations(api: Api, team: Team) -> None:
@@ -930,7 +976,7 @@ async def test_an_invitation_from_a_former_manager_cannot_be_accepted(
 async def test_only_the_owner_revokes_an_admin_invitation(
     api: Api, team: Team, app_sessions: Sessions
 ) -> None:
-    invitation = (await api.invite(team.ws, team.owner, role="admin")).json()
+    invitation = (await api.invite(team.ws, team.owner, role="admin", max_uses=1)).json()
     path = f"/workspaces/{team.ws}/invitations/{invitation['id']}/revoke"
     refused = await api.call("POST", path, team.admin)
     assert (refused.status_code, refused.json()["code"]) == (403, "forbidden")

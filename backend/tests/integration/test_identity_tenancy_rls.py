@@ -11,6 +11,8 @@ from sqlalchemy import Row, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from qrza.core.db import TenantContext, tenant_session
+
 from .helpers import Sessions, add_member, make_user, make_workspace, run
 
 pytestmark = pytest.mark.integration
@@ -424,7 +426,9 @@ async def test_an_admin_can_rename_but_not_archive_or_hand_over(
             await as_admin(change)
 
 
-async def test_an_archived_workspace_still_needs_an_owner(app_sessions: Sessions) -> None:
+async def test_an_archived_workspace_still_needs_an_owner(
+    app_sessions: Sessions, seed: AsyncEngine
+) -> None:
     alice = await make_user(app_sessions)
     workspace = await make_workspace(app_sessions, alice)
     await run(
@@ -436,15 +440,50 @@ async def test_an_archived_workspace_still_needs_an_owner(app_sessions: Sessions
         ws=workspace,
         me=alice,
     )
+    # The app role can't insert an archived workspace at all, so seed one past RLS.
     with pytest.raises(DBAPIError, match="exactly one active owner"):
-        await run(
-            app_sessions,
-            "INSERT INTO workspaces (id, type, name, owner_user_id, created_by, status,"
-            " archived_at) VALUES (:id, 'organization', 'No owner', :me, :me, 'archived', now())",
-            user=alice,
-            id=uuid.uuid4(),
-            me=alice,
-        )
+        async with seed.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO qrza.workspaces (id, type, name, owner_user_id, created_by,"
+                    " status, archived_at) VALUES (:id, 'organization', 'No owner', :me, :me,"
+                    " 'archived', now())"
+                ),
+                {"id": uuid.uuid4(), "me": alice},
+            )
+
+
+@pytest.mark.parametrize(
+    ("columns", "values"),
+    [
+        ("status, archived_at, archived_by", "'archived', now(), :victim"),
+        ("currency_locked_at", "now()"),
+        ("version", "7"),
+        ("created_at", "now() - interval '1 year'"),
+        ("updated_at", "now() + interval '1 day'"),
+    ],
+)
+async def test_a_new_workspace_cannot_be_inserted_with_forged_state(
+    app_sessions: Sessions, columns: str, values: str
+) -> None:
+    alice, bilal = await make_user(app_sessions), await make_user(app_sessions)
+    workspace = uuid.uuid4()
+    with pytest.raises(DBAPIError, match="row-level security"):
+        async with tenant_session(app_sessions, TenantContext(user_id=alice)) as s:
+            await s.execute(
+                text(
+                    f"INSERT INTO workspaces (id, type, name, owner_user_id, created_by, {columns})"  # noqa: S608
+                    f" VALUES (:id, 'organization', 'Forged', :me, :me, {values})"
+                ),
+                {"id": workspace, "me": alice, "victim": bilal},
+            )
+            await s.execute(
+                text(
+                    "INSERT INTO workspace_members (workspace_id, user_id, role, joined_via)"
+                    " VALUES (:ws, :me, 'owner', 'created')"
+                ),
+                {"ws": workspace, "me": alice},
+            )
 
 
 async def test_token_version_can_only_increase(app_sessions: Sessions) -> None:

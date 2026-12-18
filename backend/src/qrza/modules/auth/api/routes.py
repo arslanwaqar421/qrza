@@ -2,10 +2,12 @@
 and password reset.
 
 Sign-up, sign-in and refresh are rate limited per client IP (every attempt
-counts), and sign-in also per email (only failed attempts count, so a user's own
-successful sign-ins never use up the budget), in fixed one-minute windows kept in
-Redis. Token responses are never cached. Every failed sign-in or refresh gets the
-same response whatever the cause.
+counts), and sign-in also per email from one client IP (tight) and per email from
+anywhere (looser), where only failed attempts count, so a user's own successful
+sign-ins never use up the budget. A stranger guessing from one address therefore
+cannot lock the owner out; only many addresses together can reach the per-email
+limit. Windows are fixed, one minute, kept in Redis. Token responses are never
+cached. Every failed sign-in or refresh gets the same response whatever the cause.
 
 Asking for a password reset answers 202 with no body before anything is looked
 up (the work runs after the response), so neither the answer nor its timing says
@@ -59,7 +61,8 @@ from qrza.modules.auth.service.passwords import PasswordWork
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 # Per minute.
-LOGIN_PER_EMAIL = 10
+LOGIN_PER_EMAIL_AND_IP = 10
+LOGIN_PER_EMAIL = 50
 LOGIN_PER_IP = 30
 REGISTER_PER_IP = 10
 REFRESH_PER_IP = 60
@@ -185,8 +188,15 @@ async def login(
     redis = _redis(request)
     await enforce(redis, [RateRule("login:ip", ip, LOGIN_PER_IP)])
     # Reserved before the password check so parallel guesses cannot overshoot the
-    # limit, and given back unless the attempt fails.
-    email_slot = await reserve(redis, RateRule("login:email", body.email, LOGIN_PER_EMAIL))
+    # limits, and given back unless the attempt fails.
+    pair_slot = await reserve(
+        redis, RateRule("login:email-ip", f"{ip}\n{body.email}", LOGIN_PER_EMAIL_AND_IP)
+    )
+    try:
+        email_slot = await reserve(redis, RateRule("login:email", body.email, LOGIN_PER_EMAIL))
+    except ApiError:
+        await refund(redis, pair_slot)
+        raise
     failed = False
     try:
         signed_in = await accounts.login(
@@ -199,6 +209,7 @@ async def login(
         raise _busy() from None
     finally:
         if not failed:
+            await refund(redis, pair_slot)
             await refund(redis, email_slot)
     response.headers.update(NO_STORE)
     return _sign_in_response(signed_in)
