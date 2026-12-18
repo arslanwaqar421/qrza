@@ -139,16 +139,26 @@ def _keys() -> dict[str, str]:
     return {"jwt_private_key": private, "jwt_public_key": public}
 
 
-def test_openapi_hidden_in_production() -> None:
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+def test_api_docs_hidden_when_deployed(environment: Environment) -> None:
     settings = Settings(
-        environment=Environment.PRODUCTION,
+        environment=environment,
         database_url=DEPLOYED_DATABASE_URL,
         **_keys(),  # type: ignore[arg-type]
         _env_file=None,  # type: ignore[call-arg]
     )
     # No `with`: the lifespan (and its database role check) is not entered.
     client = TestClient(create_app(settings))
-    assert client.get("/openapi.json").status_code == 404
+    for path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(path).status_code == 404
+
+
+@pytest.mark.parametrize("environment", [Environment.LOCAL, Environment.TEST])
+def test_api_docs_served_locally(environment: Environment) -> None:
+    settings = Settings(environment=environment, database_startup_check=False, _env_file=None)  # type: ignore[call-arg]
+    client = TestClient(create_app(settings))
+    assert client.get("/openapi.json").status_code == 200
+    assert client.get("/docs").status_code == 200
 
 
 @pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
