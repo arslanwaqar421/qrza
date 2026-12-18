@@ -21,7 +21,7 @@ class CommentRow:
     id: uuid.UUID
     expense_id: uuid.UUID
     parent_id: uuid.UUID | None
-    author_id: uuid.UUID
+    author_id: uuid.UUID | None  # None once deleted
     author_name: str | None
     body: str | None
     deleted: bool
@@ -29,10 +29,13 @@ class CommentRow:
     edited_at: datetime | None
 
 
+# A deleted comment's placeholder names no author.
 _SELECT = (
-    "SELECT c.id, c.expense_id, c.parent_id, c.author_id,"
-    " coalesce(u.display_name, (SELECT p.display_name FROM app.group_profiles(e.group_id) p"
-    "  WHERE p.user_id = c.author_id)) AS author_name,"
+    "SELECT c.id, c.expense_id, c.parent_id,"
+    " CASE WHEN c.deleted_at IS NULL THEN c.author_id END AS author_id,"
+    " CASE WHEN c.deleted_at IS NULL THEN coalesce(u.display_name,"
+    "  (SELECT p.display_name FROM app.group_profiles(e.group_id) p"
+    "  WHERE p.user_id = c.author_id)) END AS author_name,"
     " c.body, c.deleted_at IS NOT NULL AS deleted, c.created_at, c.edited_at"
     " FROM expense_comments c JOIN expenses e ON e.id = c.expense_id"
     " LEFT JOIN users u ON u.id = c.author_id"

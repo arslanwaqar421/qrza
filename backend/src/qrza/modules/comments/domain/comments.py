@@ -1,7 +1,7 @@
 """A comment on an expense, as the API shows it.
 
-A deleted comment stays as a placeholder (``body`` None, ``deleted`` True), so
-the replies under it keep their place.
+A deleted comment stays as a placeholder (``body`` and the author None,
+``deleted`` True), so the replies under it keep their place.
 """
 
 import uuid
@@ -17,7 +17,7 @@ class Comment:
     id: uuid.UUID
     expense_id: uuid.UUID
     parent_id: uuid.UUID | None
-    author_id: uuid.UUID
+    author_id: uuid.UUID | None
     author_name: str | None
     body: str | None
     deleted: bool

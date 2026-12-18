@@ -19,6 +19,9 @@ the row stays as a placeholder so threads keep their shape.
   (column privileges allow ``body``, ``edited_at`` and ``deleted_at``).
 - Deleting: the author only, while they can see the expense. Once deleted, a
   comment never changes again (no edit, no un-delete).
+- An author who is no longer on the expense's current revision (an edit took
+  them off it) but is still in the group may still edit or delete their own
+  comments: only their own words, and posting new ones needs them on it again.
 
 The guard trigger runs as the caller, so it reads only rows the caller can
 see, and sets the author and the times. ``notify_expense_comment`` tells the

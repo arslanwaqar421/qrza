@@ -165,3 +165,30 @@ async def own(session: AsyncSession, notification_id: uuid.UUID) -> Notification
     )
     r = result.first()
     return None if r is None else _row(r)
+
+
+async def has_recent_like(
+    session: AsyncSession, note: NotificationRow, window_seconds: int
+) -> bool:
+    """Whether the caller has another notification of ``note``'s category about
+    the same entity, created in the ``window_seconds`` before it."""
+    if note.entity_type is None or note.entity_id is None:
+        return False
+    result = await session.execute(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM notifications n"
+            " WHERE n.user_id = app.current_user_id() AND n.id <> :id"
+            " AND n.category = :category AND n.entity_type = :type AND n.entity_id = :entity"
+            " AND n.created_at <= :at"
+            " AND n.created_at > CAST(:at AS timestamptz) - make_interval(secs => :window))"
+        ),
+        {
+            "id": note.id,
+            "category": note.category,
+            "type": note.entity_type,
+            "entity": note.entity_id,
+            "at": note.created_at,
+            "window": window_seconds,
+        },
+    )
+    return bool(result.scalar_one())

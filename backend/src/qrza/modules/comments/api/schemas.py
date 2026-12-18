@@ -31,12 +31,13 @@ class AuthorResponse(BaseModel):
 
 
 class CommentResponse(BaseModel):
-    """A deleted comment keeps its place with ``body`` null and ``deleted`` true."""
+    """A deleted comment keeps its place with ``body`` and ``author`` null and
+    ``deleted`` true."""
 
     id: uuid.UUID
     expense_id: uuid.UUID
     parent_id: uuid.UUID | None
-    author: AuthorResponse
+    author: AuthorResponse | None
     body: str | None
     deleted: bool
     created_at: datetime

@@ -102,15 +102,15 @@ async def post_comment(
 
 
 async def _own(scope: WorkspaceScope, comment_id: uuid.UUID) -> repo.CommentRow:
-    """The caller's own live comment: 404 when unseen, 403 for someone else's,
-    409 once deleted."""
+    """The caller's own live comment: 404 when unseen, 409 once deleted (a
+    placeholder names no author), 403 for someone else's."""
     row = await repo.one(scope.session, comment_id)
     if row is None:
         raise CommentNotFoundError
-    if row.author_id != scope.user_id:
-        raise NotAuthorError
     if row.deleted:
         raise CommentDeletedError
+    if row.author_id != scope.user_id:
+        raise NotAuthorError
     return row
 
 

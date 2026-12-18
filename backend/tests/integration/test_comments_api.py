@@ -186,7 +186,9 @@ async def test_only_the_author_edits_or_deletes(api: Api, team: Team) -> None:
         (top, None, True),
         (reply, "Paid in cash", False),
     ]
-    assert items[0]["author"]["id"] == str(team.member.id)
+    # The placeholder names no author; the author gets 409, not 403, from now on.
+    assert items[0]["author"] is None
+    assert items[1]["author"]["id"] == str(team.other.id)
     assert codes(await edit(api, team, team.member, top, "Back")) == [(409, "comment_deleted")]
     assert codes(await delete(api, team, team.member, top)) == [(409, "comment_deleted")]
 
@@ -270,6 +272,24 @@ async def test_posting_and_changing_are_rate_limited_per_user(
     assert (await delete(api, team, team.member, top)).status_code == 429
 
 
+async def test_posting_is_rate_limited_per_user_and_expense(
+    api: Api, team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    group, spent = await shared(api, team)
+    elsewhere = await expense(
+        api, team, group, team.member, body(team.member, team.member, team.other)
+    )
+    assert routes.POSTS_PER_MINUTE == 10
+    assert routes.POSTS_PER_EXPENSE_PER_MINUTE == 5
+    monkeypatch.setattr(routes, "POSTS_PER_EXPENSE_PER_MINUTE", 2)
+    for _ in range(2):
+        await said(api, team, team.member, spent)
+    assert (await say(api, team, team.member, spent)).status_code == 429
+    # Another expense, or someone else on the same one, is counted apart.
+    assert (await say(api, team, team.member, elsewhere)).status_code == 201
+    assert (await say(api, team, team.other, spent)).status_code == 201
+
+
 async def test_an_external_participant_on_the_expense_comments(
     api: Api, team: Team, seed: AsyncEngine
 ) -> None:
@@ -293,3 +313,69 @@ async def test_an_external_participant_on_the_expense_comments(
     assert codes(await say(api, team, team.outsider, apart)) == [(403, "forbidden")]
     [note] = [n for n in await inbox(api, team.outsider) if n["category"] == "comment"]
     assert note["entity_id"] == spent
+
+
+@pytest.mark.parametrize("how", ["left", "removed"])
+async def test_someone_out_of_the_group_reaches_no_comment_and_is_not_told(
+    api: Api, team: Team, how: str
+) -> None:
+    group = await create_group(api, team, team.member)
+    await add(api, team, group, team.member, team.other)
+    # Other pays for themselves alone: on the expense, owing nothing.
+    spent = await expense(api, team, group, team.member, body(team.other, team.other))
+    theirs = await said(api, team, team.other, spent)
+    base = f"{team.path}/groups/{group}"
+    if how == "left":
+        gone = await api.call("POST", f"{base}/leave", team.other)
+    else:
+        gone = await api.call("DELETE", f"{base}/participants/{team.other.id}", team.member)
+    assert gone.status_code == 204, gone.text
+    await said(api, team, team.member, spent)
+
+    listed = await api.call("GET", thread(team, spent), team.other)
+    assert codes(listed) == [(404, "expense_not_found")]
+    assert codes(await say(api, team, team.other, spent)) == [(404, "expense_not_found")]
+    assert codes(await edit(api, team, team.other, theirs, "Hi")) == [(404, "comment_not_found")]
+    assert codes(await delete(api, team, team.other, theirs)) == [(404, "comment_not_found")]
+    assert [n for n in await inbox(api, team.other) if n["category"] == "comment"] == []
+    # Their comment is untouched.
+    [kept, _] = (await read(api, team, team.member, spent))["items"]
+    assert (kept["id"], kept["body"]) == (theirs, "Paid in cash")
+
+
+async def test_an_external_of_one_group_reaches_no_comment_of_another(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    group = await create_group(api, team, team.member)
+    await verify(seed, team.outsider)
+    token = await invited_token(api, team, group, team.member, team.outsider)
+    assert (await answer(api, "accept", team.outsider, token)).status_code == 200
+    hidden_group = await create_group(api, team, team.member, "Hidden")
+    hidden = await expense(api, team, hidden_group, team.member, body(team.member, team.member))
+    note = await said(api, team, team.member, hidden)
+    me = team.outsider
+
+    assert codes(await api.call("GET", thread(team, hidden), me)) == [(404, "expense_not_found")]
+    assert codes(await say(api, team, me, hidden)) == [(404, "expense_not_found")]
+    assert codes(await edit(api, team, me, note, "Hi")) == [(404, "comment_not_found")]
+    assert codes(await delete(api, team, me, note)) == [(404, "comment_not_found")]
+    assert len((await read(api, team, team.member, hidden))["items"]) == 1
+
+
+async def test_owners_outside_the_group_cannot_post_even_with_oversight(
+    api: Api, team: Team
+) -> None:
+    group = await create_group(api, team, team.member)
+    spent = await expense(api, team, group, team.member, body(team.member, team.member))
+    note = await said(api, team, team.member, spent)
+    for who in (team.owner, team.admin):
+        for params in ({}, {"oversight": "true"}):
+            made = await api.call("POST", thread(team, spent), who, {"body": "Hi"}, **params)
+            assert codes(made) == [(404, "expense_not_found")], (who.name, params)
+            changed = await api.call(
+                "PATCH", f"{team.path}/comments/{note}", who, {"body": "Hi"}, **params
+            )
+            assert codes(changed) == [(404, "comment_not_found")], (who.name, params)
+    # Oversight reads, and nothing was posted or changed.
+    [only] = (await read(api, team, team.owner, spent, oversight="true"))["items"]
+    assert (only["id"], only["body"]) == (note, "Paid in cash")

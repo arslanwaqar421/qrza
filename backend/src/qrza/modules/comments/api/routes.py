@@ -2,7 +2,8 @@
 
 - ``GET /expenses/{id}/comments`` -> 200 page, oldest first, for whoever can
   see the expense (``?oversight=true`` for Owners and Admins). A deleted
-  comment stays as a placeholder (``body`` null, ``deleted`` true).
+  comment stays as a placeholder (``body`` and ``author`` null, ``deleted``
+  true).
 - ``POST /expenses/{id}/comments`` {body, parent_id?} -> 201: someone on the
   expense (creator, payer or sharing it) who can still write in the group,
   never a Viewer. A reply names a live top-level comment of the same expense.
@@ -18,7 +19,8 @@ expense_not_found, 403 forbidden, 422 invalid_parent.
 External participants reach all four for expenses of groups they take part in;
 the database confines them as it does for the expense itself. Bodies are text
 1 to 2000 characters, cleaned of control characters; they are never logged.
-Answers are never cached; posts and changes are rate limited per user.
+Answers are never cached; posts and changes are rate limited per user, posts
+also per user and expense.
 """
 
 import uuid
@@ -44,8 +46,11 @@ from qrza.modules.groups.public import GroupsError, ParticipantSession
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["comments"])
 
-# Per user: posts per minute and per day, edits and deletes per minute.
-POSTS_PER_MINUTE = 30
+# Per user: posts per minute and per day, edits and deletes per minute; per user
+# and expense: posts per minute, so one thread cannot be flooded (each post
+# notifies the people on the expense).
+POSTS_PER_MINUTE = 10
+POSTS_PER_EXPENSE_PER_MINUTE = 5
 POSTS_PER_DAY = 500
 CHANGES_PER_MINUTE = 60
 DAY_SECONDS = 86_400
@@ -75,7 +80,11 @@ def _response(found: Comment) -> CommentResponse:
         id=found.id,
         expense_id=found.expense_id,
         parent_id=found.parent_id,
-        author=AuthorResponse(id=found.author_id, display_name=found.author_name),
+        author=(
+            None
+            if found.author_id is None
+            else AuthorResponse(id=found.author_id, display_name=found.author_name)
+        ),
         body=found.body,
         deleted=found.deleted,
         created_at=found.created_at,
@@ -120,6 +129,7 @@ async def post_comment(
         request,
         [
             RateRule("comment_post:user", user, POSTS_PER_MINUTE),
+            RateRule("comment_post:expense", f"{user}:{expense_id}", POSTS_PER_EXPENSE_PER_MINUTE),
             RateRule("comment_post:user:day", user, POSTS_PER_DAY, DAY_SECONDS),
         ],
     )

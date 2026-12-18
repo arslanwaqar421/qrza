@@ -275,3 +275,53 @@ async def test_push_goes_out_when_the_mail_cannot_be_queued(
     [entry] = [e for e in logs if e["event"] == "notification_mail_enqueue_failed"]
     assert entry["error"] == "ConnectionError"
     assert team.admin.email not in str(logs)
+
+
+async def test_a_comment_is_queued_and_a_busy_thread_rings_once(
+    api: Api, team: Team, queue: Queue, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    tokens = await devices(api, team.other)
+    await verify(seed, team.other)
+    await api.ok("PUT", "/me/notification-preferences", team.other, matrix())
+    group = await trip(api, team)
+    created = await post(api, team, group, team.member, body(team.member, team.member, team.other))
+    assert created.status_code == 201, created.text
+    spent = created.json()["id"]
+
+    async def comment(expense_id: str) -> uuid.UUID:
+        queue.queued.clear()
+        await api.ok(
+            "POST", f"{team.path}/expenses/{expense_id}/comments", team.member, {"body": "Hi"}
+        )
+        [(note, recipient)] = queue.queued
+        assert recipient == team.other.id
+        return note
+
+    first = await comment(spent)
+    second = await comment(spent)
+    # The first goes out even when delivered after the second was made.
+    push, mail = await send(app_sessions, first, team.other)
+    assert sorted(m.to for m in push.sent) == sorted(tokens)
+    assert push.sent[0].data["category"] == "comment"
+    assert len(mail.sent) == 1
+    # The second, within five minutes of it, stays in the inbox only.
+    push, mail = await send(app_sessions, second, team.other)
+    assert (push.sent, mail.sent) == ([], [])
+    inboxed = [n["id"] for n in await inbox(api, team.other) if n["category"] == "comment"]
+    assert sorted(inboxed) == sorted([str(first), str(second)])
+
+    # A comment on another expense is not held back by these.
+    again = await post(api, team, group, team.member, body(team.member, team.member, team.other))
+    assert again.status_code == 201, again.text
+    push, _ = await send(app_sessions, await comment(again.json()["id"]), team.other)
+    assert len(push.sent) == len(tokens)
+
+    # Once the earlier one is more than five minutes older, the next goes out.
+    await execute(
+        seed,
+        "UPDATE qrza.notifications SET created_at = created_at - interval '6 minutes'"
+        " WHERE id = :n",
+        n=first,
+    )
+    push, mail = await send(app_sessions, second, team.other)
+    assert (len(push.sent), len(mail.sent)) == (len(tokens), 1)

@@ -11,8 +11,11 @@ The worker runs ``deliver`` as the recipient: it reads the notification, their
 preferences, devices and, for email, their own profile, all through the same
 row-level security as the API. An account that is not active gets nothing;
 otherwise mandatory categories always go out, push only to devices whose
-sign-in is live, email only to a verified address. A device Expo reports as no
-longer registered is removed.
+sign-in is live, email only to a verified address. A ``comment`` notification
+goes out by push and email only when the recipient has no other one about the
+same expense from the five minutes before it (a busy thread rings once; the
+inbox keeps every row). A device Expo reports as no longer registered is
+removed.
 Tokens and message text are never logged.
 """
 
@@ -37,6 +40,10 @@ from qrza.modules.notifications.service.notifications import Sessions
 
 DELIVER_TASK = "qrza.deliver_notification"
 DELIVERY_QUEUE = "notifications"
+
+# Categories sent out at most once per entity in this many seconds.
+QUIET_CATEGORIES = frozenset({"comment"})
+QUIET_SECONDS = 300
 
 Delivery = tuple[uuid.UUID, uuid.UUID]  # (notification, recipient)
 
@@ -134,6 +141,10 @@ async def deliver(
     async with tenant_session(sessions, TenantContext(user_id=user_id)) as session:
         note = await repo.own(session, notification_id)
         if note is None:
+            return
+        if note.category in QUIET_CATEGORIES and await repo.has_recent_like(
+            session, note, QUIET_SECONDS
+        ):
             return
         stored = await repo.preferences(session)
         targets = (
