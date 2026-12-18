@@ -65,6 +65,12 @@ const MESSAGES = new Map<string, string>(
     workspace_archived: "This workspace is archived, so it can't be changed.",
     currency_locked: "The currency can't change once the workspace has expenses.",
     personal_workspace: "Your personal workspace can't be archived or shared.",
+    owner_cannot_leave: "The Owner can't leave or be removed from the workspace.",
+    open_balances: "Settle the open balances in this workspace's groups first.",
+    invitation_not_pending: "Only a pending invitation can be revoked.",
+    invitation_invalid: "This invitation code isn't valid. Ask for a new one.",
+    email_unverified:
+      "This invitation couldn't be accepted. Email invitations need a verified email address.",
   }),
 );
 
