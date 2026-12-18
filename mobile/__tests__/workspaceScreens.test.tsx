@@ -56,6 +56,9 @@ function serve(workspaces: Workspace[], extra?: Handler) {
       if (!found) throw new ApiError(404, "not_found", null);
       return found;
     }
+    if (/^\/workspaces\/[^/]+\/groups$/.test(path) && !options.method) {
+      return { items: [], next_offset: null };
+    }
     throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
   };
 }
