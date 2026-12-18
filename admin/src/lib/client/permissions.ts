@@ -18,3 +18,23 @@ export function canEditWorkspace(workspace: Workspace): boolean {
 export function canArchiveWorkspace(workspace: Workspace): boolean {
   return active(workspace) && workspace.type === "organization" && workspace.role === "owner";
 }
+
+const GRANTABLE: readonly WorkspaceRole[] = ["admin", "member", "viewer"];
+const ADMIN_MANAGES: readonly WorkspaceRole[] = ["member", "viewer"];
+
+/** Roles the current user may give ``target`` (backend membership/domain/rules.py). */
+export function grantableRoles(workspace: Workspace, target: WorkspaceRole): WorkspaceRole[] {
+  if (!active(workspace) || target === "owner") return [];
+  if (workspace.role === "owner") return [...GRANTABLE];
+  if (workspace.role === "admin" && ADMIN_MANAGES.includes(target)) return [...ADMIN_MANAGES];
+  return [];
+}
+
+export function canRemoveMember(workspace: Workspace, target: WorkspaceRole): boolean {
+  if (!active(workspace) || target === "owner") return false;
+  return workspace.role === "owner" || (workspace.role === "admin" && ADMIN_MANAGES.includes(target));
+}
+
+export function canLeaveWorkspace(workspace: Workspace): boolean {
+  return active(workspace) && workspace.type === "organization" && workspace.role !== "owner";
+}

@@ -6,10 +6,9 @@ import { useState, type FormEvent } from "react";
 import { ErrorText } from "@/components/error-text";
 import { api } from "@/lib/client/api";
 import { CURRENCIES } from "@/lib/client/currencies";
+import { ROLE_LABEL } from "@/lib/client/labels";
 import type { Page, Workspace } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
-
-const ROLE_LABEL = { owner: "Owner", admin: "Admin", member: "Member", viewer: "Viewer" } as const;
 
 export function WorkspaceList() {
   const { load, reload } = useLoad<Page<Workspace>>("/workspaces?limit=200");
