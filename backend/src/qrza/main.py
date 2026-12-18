@@ -16,6 +16,7 @@ from qrza.core.config import Environment, Settings, get_settings
 from qrza.core.db import assert_role_respects_rls, create_engine, create_session_factory
 from qrza.core.errors import UnhandledErrorMiddleware, register_error_handlers
 from qrza.core.logging import configure_logging, get_logger
+from qrza.core.mail import AppLinks, CeleryMailer, DisabledMailer, Mailer
 from qrza.core.request_id import RequestIdMiddleware
 from qrza.core.signing_keys import SigningKeys, generate_signing_keys, load_configured_keys
 from qrza.health.api import router as health_router
@@ -76,10 +77,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.password_work = PasswordWork(
             settings.password_hash_concurrency, settings.password_hash_wait_seconds
         )
+        # Mail goes through the worker; with no SMTP host (local and test only,
+        # Settings refuses that when deployed) nothing is queued.
+        celery_mailer = CeleryMailer.from_settings(settings) if settings.smtp_host else None
+        mailer: Mailer = celery_mailer or DisabledMailer()
+        if celery_mailer is None:
+            log.warning("email_disabled", hint="set QRZA_SMTP_HOST and QRZA_SMTP_FROM")
+        app.state.mailer = mailer
         log.info("startup", environment=settings.environment.value)
         try:
             yield
         finally:
+            if celery_mailer is not None:
+                celery_mailer.close()
             await redis.aclose()
             await engine.dispose()
             log.info("shutdown")
@@ -111,6 +121,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(RequestIdMiddleware)
     register_error_handlers(app)
     app.state.signing_keys = keys
+    app.state.app_links = AppLinks(settings.app_base_url)
 
     app.include_router(health_router)
     # Domain module routers are mounted under /api/v1 as they are built.

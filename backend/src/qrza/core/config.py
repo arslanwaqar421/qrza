@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import lru_cache
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -30,6 +31,9 @@ LOCAL_DB_PASSWORDS = frozenset(
 LOCAL_S3_ACCESS_KEY = "qrza-local"
 LOCAL_S3_SECRET_KEY = "change-me-local-only"  # noqa: S105 - local placeholder
 LOCAL_S3_SECRET_KEYS = frozenset({LOCAL_S3_SECRET_KEY, "qrza-local-secret"})
+# Where links in mails point when nothing else is configured (local and test
+# runs only: staging and production must set QRZA_APP_BASE_URL).
+LOCAL_APP_BASE_URL = "http://localhost:3000"
 # The previous signing key verifies tokens only while ones it signed can still be
 # live (15 minutes); an expiry further ahead than this is a mistake.
 PREVIOUS_KEY_MAX_AHEAD = timedelta(hours=1)
@@ -40,6 +44,16 @@ class Environment(StrEnum):
     TEST = "test"
     STAGING = "staging"
     PRODUCTION = "production"
+
+
+class SmtpSecurity(StrEnum):
+    STARTTLS = "starttls"
+    SSL = "ssl"
+    # Plain text all the way: only for a local mail catcher.
+    NONE = "none"
+
+
+SMTP_DEFAULT_PORTS = {SmtpSecurity.STARTTLS: 587, SmtpSecurity.SSL: 465, SmtpSecurity.NONE: 25}
 
 
 class Settings(BaseSettings):
@@ -121,6 +135,47 @@ class Settings(BaseSettings):
     # Largest request body the API reads, in bytes; anything bigger gets 413 before
     # it is parsed. JSON bodies are small; files go to object storage, not here.
     max_request_body_bytes: int = Field(default=64 * 1024, ge=1024)
+
+    # Outgoing mail (verification and password reset links), sent by the worker.
+    # With no host the API sends nothing (local and test only: staging and
+    # production need QRZA_SMTP_HOST and QRZA_SMTP_FROM). No default points at a
+    # real server.
+    smtp_host: str | None = None
+    # Default: 587 for starttls, 465 for ssl, 25 for none.
+    smtp_port: int | None = Field(default=None, ge=1, le=65535)
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    # The sender address, e.g. no-reply@example.com, optionally "QRZA <...>".
+    smtp_from: str | None = None
+    smtp_security: SmtpSecurity = SmtpSecurity.STARTTLS
+    # Base of the links in mails: {base}/verify-email?token=... and
+    # {base}/reset-password?token=... (the apps open those paths). https when deployed.
+    app_base_url: str = LOCAL_APP_BASE_URL
+
+    @field_validator("smtp_host", "smtp_username", "smtp_from", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("smtp_host", "smtp_username", "smtp_from")
+    @classmethod
+    def _single_line(cls, value: str | None) -> str | None:
+        if value is not None and any(ch in value for ch in "\r\n\x00"):
+            raise ValueError("must be a single line")
+        return value
+
+    @field_validator("app_base_url")
+    @classmethod
+    def _valid_base_url(cls, value: str) -> str:
+        value = value.strip().rstrip("/")
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("app_base_url must be an http(s) URL")
+        if parts.query or parts.fragment or parts.username or parts.password:
+            raise ValueError("app_base_url must not have a query, fragment or credentials")
+        return value
 
     @field_validator("cors_origins", "trusted_proxy_ips", mode="before")
     @classmethod
@@ -240,6 +295,29 @@ class Settings(BaseSettings):
                 f" in {self.environment}"
             )
         return self
+
+    @model_validator(mode="after")
+    def _mail_settings_are_complete(self) -> "Settings":
+        if self.smtp_host is not None and self.smtp_from is None:
+            raise ValueError("smtp_from is required when smtp_host is set")
+        if (self.smtp_username is None) != (self.smtp_password is None):
+            raise ValueError("smtp_username and smtp_password go together")
+        if self.smtp_security is SmtpSecurity.NONE and self.environment not in (
+            Environment.LOCAL,
+            Environment.TEST,
+        ):
+            raise ValueError(f"smtp_security cannot be 'none' in {self.environment}")
+        if self.is_deployed:
+            if self.smtp_host is None:
+                raise ValueError(f"smtp_host and smtp_from are required in {self.environment}")
+            parts = urlsplit(self.app_base_url)
+            if self.app_base_url == LOCAL_APP_BASE_URL or parts.scheme != "https":
+                raise ValueError(f"app_base_url must be an https URL in {self.environment}")
+        return self
+
+    @property
+    def smtp_port_or_default(self) -> int:
+        return self.smtp_port or SMTP_DEFAULT_PORTS[self.smtp_security]
 
     @property
     def is_production(self) -> bool:

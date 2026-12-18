@@ -507,10 +507,8 @@ async def test_token_version_can_only_increase(app_sessions: Sessions) -> None:
         )
 
 
-@pytest.mark.parametrize(
-    "assignment", ["email_verified_at = now()", "status = 'active'", "email = 'new@example.test'"]
-)
-async def test_a_user_cannot_set_verification_or_status_on_their_own_row(
+@pytest.mark.parametrize("assignment", ["status = 'active'", "email = 'new@example.test'"])
+async def test_a_user_cannot_set_their_own_status_or_email(
     app_sessions: Sessions, assignment: str
 ) -> None:
     alice = await make_user(app_sessions)

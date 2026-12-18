@@ -100,6 +100,10 @@ DEFINER_EXECUTE = {
         "Accepting: the id and workspace of the invitation a token the caller holds names,"
         " before they are a member; nothing else about it."
     ),
+    "app.auth_token_owner": (
+        "Email verification and password reset: the active user a live single-use token"
+        " the caller holds belongs to, before any user is known; nothing else about it."
+    ),
 }
 # Reports have no user and never sign anyone in.
 NOT_FOR_REPORTS = {
@@ -112,6 +116,7 @@ NOT_FOR_REPORTS = {
     "app.current_user_profile",
     "app.auth_user_for_login",
     "app.auth_session_for_refresh",
+    "app.auth_token_owner",
 }
 
 

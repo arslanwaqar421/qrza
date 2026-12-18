@@ -8,7 +8,9 @@ skew; any failure is one ``NotAuthenticatedError``. Refresh tokens are 32 bytes 
 base64url; the database keeps only their SHA-256. A sign-in's first refresh token
 is random; each rotation's successor is an HMAC of the token it replaces, under a
 key derived from the access-token signing key, so a repeat of a just-rotated
-token can be answered with the same successor without storing it.
+token can be answered with the same successor without storing it. Email
+verification and password reset tokens are 32 random bytes made and hashed the
+same way as a first refresh token.
 """
 
 import base64
@@ -150,3 +152,14 @@ def refresh_token_hash(token: str) -> bytes | None:
     """The digest of a well-formed refresh token, or None if it cannot be one of ours."""
     raw = _decode_refresh_token(token)
     return None if raw is None else hashlib.sha256(raw).digest()
+
+
+def new_single_use_token() -> tuple[str, bytes]:
+    """A fresh email verification or password reset token (256 random bits, base64url)
+    and the SHA-256 digest the database keeps."""
+    return new_refresh_token()
+
+
+def single_use_token_hash(token: str) -> bytes | None:
+    """The digest of a well-formed single-use token, or None if it cannot be one of ours."""
+    return refresh_token_hash(token)

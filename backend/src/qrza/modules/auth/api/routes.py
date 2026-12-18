@@ -1,4 +1,5 @@
-"""/api/v1/auth: sign-up, sign-in, token refresh and sign-out.
+"""/api/v1/auth: sign-up, sign-in, token refresh, sign-out, email verification
+and password reset.
 
 Sign-up, sign-in and refresh are rate limited per client IP (every attempt
 counts), and sign-in also per email from one client IP (tight) and per email from
@@ -7,41 +8,54 @@ sign-ins never use up the budget. A stranger guessing from one address therefore
 cannot lock the owner out; only many addresses together can reach the per-email
 limit. Windows are fixed, one minute, kept in Redis. Token responses are never
 cached. Every failed sign-in or refresh gets the same response whatever the cause.
+
+Asking for a password reset answers 202 with no body before anything is looked
+up (the work runs after the response), so neither the answer nor its timing says
+whether the email has an account. An invalid, expired or used verification or
+reset token always gets the same 410.
 """
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, status
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.errors import ApiError
-from qrza.core.rate_limit import RateRule, enforce, refund, reserve
+from qrza.core.logging import get_logger
+from qrza.core.mail import AppLinks, Mailer
+from qrza.core.rate_limit import RateRule, enforce, refund, reserve, within_limits
 from qrza.core.signing_keys import SigningKeys
 from qrza.modules.auth.api.dependencies import (
     CurrentUser,
+    app_links,
     client_info,
     client_ip,
+    mailer,
     password_work,
     session_factory,
     signing_keys,
 )
 from qrza.modules.auth.api.schemas import (
     AccountResponse,
+    ForgotPasswordRequest,
     LoginRequest,
     RefreshRequest,
     RegisterRequest,
+    ResetPasswordRequest,
     SignInResponse,
     TokenResponse,
+    VerifyEmailRequest,
 )
 from qrza.modules.auth.domain.errors import (
     EmailTakenError,
     InvalidCredentialsError,
     InvalidRefreshTokenError,
+    InvalidSingleUseTokenError,
     PasswordHashingBusyError,
 )
 from qrza.modules.auth.domain.model import SignedIn, TokenPair
-from qrza.modules.auth.service import accounts
+from qrza.modules.auth.service import accounts, verification
 from qrza.modules.auth.service.passwords import PasswordWork
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -52,14 +66,27 @@ LOGIN_PER_EMAIL = 50
 LOGIN_PER_IP = 30
 REGISTER_PER_IP = 10
 REFRESH_PER_IP = 60
+# Password reset (asking and choosing the new password) and resending the
+# verification mail: per IP and per email (the signed-in user, for a resend).
+EMAIL_FLOW_PER_IP = 5
+EMAIL_FLOW_PER_EMAIL = 5
+# And over an hour, so a steady trickle cannot fill someone's inbox.
+EMAIL_FLOW_PER_EMAIL_HOURLY = 10
+HOUR_SECONDS = 3600
+# Verifying needs a token from a mail, so it is only limited per IP.
+VERIFY_PER_IP = 10
 
 Sessions = Annotated[async_sessionmaker[AsyncSession], Depends(session_factory)]
 Keys = Annotated[SigningKeys, Depends(signing_keys)]
 Client = Annotated[accounts.ClientInfo, Depends(client_info)]
 ClientIp = Annotated[str, Depends(client_ip)]
 Work = Annotated[PasswordWork, Depends(password_work)]
+Mail = Annotated[Mailer, Depends(mailer)]
+Links = Annotated[AppLinks, Depends(app_links)]
 
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+
+log = get_logger(__name__)
 
 
 def _redis(request: Request) -> Redis:
@@ -98,6 +125,10 @@ def _invalid_refresh_token() -> ApiError:
     return ApiError(401, "invalid_refresh_token", "Sign in again.")
 
 
+def _invalid_token() -> ApiError:
+    return ApiError(410, "token_invalid", "This link is invalid or has expired.")
+
+
 def _busy() -> ApiError:
     return ApiError(503, "service_unavailable", "Try again shortly.", headers={"Retry-After": "1"})
 
@@ -113,6 +144,8 @@ async def register(
     work: Work,
     client: Client,
     ip: ClientIp,
+    mail: Mail,
+    links: Links,
 ) -> SignInResponse:
     await enforce(_redis(request), [RateRule("register:ip", ip, REGISTER_PER_IP)])
     try:
@@ -124,6 +157,8 @@ async def register(
             password=body.password,
             display_name=body.display_name,
             client=client,
+            mailer=mail,
+            links=links,
         )
     except EmailTakenError:
         # Known and accepted for now: a 409 tells the caller the email has an
@@ -209,4 +244,100 @@ async def logout(user: CurrentUser, sessions: Sessions) -> Response:
 @router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
 async def logout_all(user: CurrentUser, sessions: Sessions) -> Response:
     await accounts.logout_all(sessions, user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/email/verify", status_code=status.HTTP_204_NO_CONTENT)
+async def verify_email(
+    *, body: VerifyEmailRequest, request: Request, sessions: Sessions, ip: ClientIp
+) -> Response:
+    await enforce(_redis(request), [RateRule("verify:ip", ip, VERIFY_PER_IP)])
+    try:
+        await verification.verify_email(sessions, body.token)
+    except InvalidSingleUseTokenError:
+        raise _invalid_token() from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/email/resend-verification", status_code=status.HTTP_202_ACCEPTED)
+async def resend_verification(
+    *,
+    user: CurrentUser,
+    request: Request,
+    sessions: Sessions,
+    mail: Mail,
+    links: Links,
+    ip: ClientIp,
+) -> Response:
+    await enforce(
+        _redis(request),
+        [
+            RateRule("resend:ip", ip, EMAIL_FLOW_PER_IP),
+            RateRule("resend:user", str(user.user_id), EMAIL_FLOW_PER_EMAIL),
+            RateRule(
+                "resend:user:hour",
+                str(user.user_id),
+                EMAIL_FLOW_PER_EMAIL_HOURLY,
+                window_seconds=HOUR_SECONDS,
+            ),
+        ],
+    )
+    await verification.resend_verification(sessions, mail, links, user.user_id)
+    return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+async def _request_password_reset(
+    sessions: async_sessionmaker[AsyncSession], mail: Mailer, links: AppLinks, email: str
+) -> None:
+    """Runs after the response is sent: a failure is logged, never shown."""
+    try:
+        await verification.request_password_reset(sessions, mail, links, email)
+    except Exception as error:  # the caller already has its 202
+        log.error("password_reset_request_failed", error=type(error).__name__)
+
+
+@router.post("/password/forgot", status_code=status.HTTP_202_ACCEPTED)
+async def forgot_password(
+    *,
+    body: ForgotPasswordRequest,
+    request: Request,
+    background: BackgroundTasks,
+    sessions: Sessions,
+    mail: Mail,
+    links: Links,
+    ip: ClientIp,
+) -> Response:
+    redis = _redis(request)
+    await enforce(redis, [RateRule("forgot:ip", ip, EMAIL_FLOW_PER_IP)])
+    # Over an address's own limits the answer stays 202 and no mail goes out: a 429
+    # here would let anyone use up a victim's budget and block their real reset.
+    if await within_limits(
+        redis,
+        [
+            RateRule("forgot:email", body.email, EMAIL_FLOW_PER_EMAIL),
+            RateRule(
+                "forgot:email:hour",
+                body.email,
+                EMAIL_FLOW_PER_EMAIL_HOURLY,
+                window_seconds=HOUR_SECONDS,
+            ),
+        ],
+    ):
+        background.add_task(_request_password_reset, sessions, mail, links, body.email)
+    return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+@router.post("/password/reset", status_code=status.HTTP_204_NO_CONTENT)
+async def reset_password(
+    *, body: ResetPasswordRequest, request: Request, sessions: Sessions, work: Work, ip: ClientIp
+) -> Response:
+    await enforce(_redis(request), [RateRule("reset:ip", ip, EMAIL_FLOW_PER_IP)])
+    try:
+        await verification.reset_password(
+            sessions, work, token=body.token, new_password=body.new_password
+        )
+    except InvalidSingleUseTokenError:
+        raise _invalid_token() from None
+    except PasswordHashingBusyError:
+        raise _busy() from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)
