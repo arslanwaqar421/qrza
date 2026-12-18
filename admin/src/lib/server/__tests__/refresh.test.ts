@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { refreshOnce, RefreshUnavailableError, resetRefreshState } from "../refresh";
+import { TIMEOUT_MS } from "../backend";
+import { REMEMBER_MS, refreshOnce, RefreshUnavailableError, resetRefreshState } from "../refresh";
 import { PAIR } from "./helpers";
 
 describe("refreshOnce", () => {
@@ -22,11 +23,17 @@ describe("refreshOnce", () => {
     expect(exchange).toHaveBeenCalledTimes(1);
   });
 
+  it("remembers a new pair for longer than an API call can take", () => {
+    // A request whose refresh succeeded but whose API call then timed out must
+    // not leave the browser holding a token that is no longer remembered.
+    expect(REMEMBER_MS).toBeGreaterThan(TIMEOUT_MS);
+  });
+
   it("answers a late caller from the brief memory, then forgets", async () => {
     let now = 1_000;
     const exchange = vi.fn(async () => ({ ok: true as const, pair: PAIR }));
     await refreshOnce("old", exchange, () => now);
-    now += 9_000;
+    now += REMEMBER_MS - 1_000;
     await refreshOnce("old", exchange, () => now);
     expect(exchange).toHaveBeenCalledTimes(1);
     now += 2_000;
