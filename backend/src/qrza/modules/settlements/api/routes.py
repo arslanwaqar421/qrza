@@ -5,16 +5,19 @@ else gets the same 404 as for a workspace that does not exist):
 
 - ``POST /settlements`` records a payment against one debt. Only the debtor or
   the creditor records it, never a Viewer. It needs an ``Idempotency-Key``
-  (428 without one): the same key and body replays the first result with
-  ``Idempotent-Replayed: true``, the same key with another body is 409
-  idempotency_key_reused. The workspace policy decides whether it completes at
+  (428 without one): the same key and body replays with
+  ``Idempotent-Replayed: true``, returning the settlement as it stands now (it
+  may have been confirmed since), not a stored copy of the first response; the
+  same key with another body is 409 idempotency_key_reused. Keys are per user
+  and workspace. The workspace policy decides whether it completes at
   once or waits for the recipient; a recipient recording money they received
   completes it at once.
 - ``GET /settlements`` lists what the caller can see, newest first (their own,
   and those of groups they take part in); ``role`` narrows to the caller's side.
   ``GET /settlements/{id}`` adds the status history.
 - ``POST /settlements/{id}/confirm`` and ``/reject`` are for the recipient,
-  ``/cancel`` for whoever recorded it, all only while it is pending.
+  ``/cancel`` for whoever recorded it, all only while it is pending and never
+  for a Viewer.
 - Reads take ``?oversight=true`` for Owners and Admins; writes are rate limited
   per user.
 """
@@ -74,11 +77,7 @@ def _key(value: str | None) -> str:
         raise ApiError(428, "idempotency_key_required", "send an Idempotency-Key header")
     value = value.strip()
     if not _KEY.fullmatch(value):
-        raise ApiError(
-            422,
-            "invalid_idempotency_key",
-            "Idempotency-Key must be 16 to 128 letters, digits, - or _",
-        )
+        raise ApiError(422, "invalid_idempotency_key", _KEY_RULE)
     return value
 
 
@@ -130,7 +129,7 @@ async def record_settlement(
     new = settlements.NewSettlement(body.debt_id, amount, body.method, body.note or None)
     try:
         recorded = await settlements.record(scope, new, key)
-    except (SettlementError, GroupsError) as error:
+    except SettlementError as error:
         raise _api_error(error) from None
     if recorded.replayed:
         response.headers["Idempotent-Replayed"] = "true"
@@ -197,13 +196,15 @@ async def get_settlement(
 
 @router.post("/settlements/{settlement_id}/confirm", response_model=SettlementResponse)
 async def confirm_settlement(
-    settlement_id: uuid.UUID, scope: WorkspaceSession, request: Request
+    settlement_id: uuid.UUID, scope: WorkspaceSession, request: Request, response: Response
 ) -> SettlementResponse:
     await _limit(request, scope.user_id, "settlement_change", SETTLEMENT_CHANGE_PER_USER)
     try:
-        return _response(await settlements.confirm(scope, settlement_id))
+        confirmed = await settlements.confirm(scope, settlement_id)
     except SettlementError as error:
         raise _api_error(error) from None
+    response.headers["Cache-Control"] = _NO_STORE
+    return _response(confirmed)
 
 
 @router.post("/settlements/{settlement_id}/reject", response_model=SettlementResponse)
@@ -211,22 +212,27 @@ async def reject_settlement(
     settlement_id: uuid.UUID,
     scope: WorkspaceSession,
     request: Request,
+    response: Response,
     body: RejectSettlementRequest | None = None,
 ) -> SettlementResponse:
     await _limit(request, scope.user_id, "settlement_change", SETTLEMENT_CHANGE_PER_USER)
     note = body.note if body is not None else None
     try:
-        return _response(await settlements.reject(scope, settlement_id, note or None))
+        rejected = await settlements.reject(scope, settlement_id, note or None)
     except SettlementError as error:
         raise _api_error(error) from None
+    response.headers["Cache-Control"] = _NO_STORE
+    return _response(rejected)
 
 
 @router.post("/settlements/{settlement_id}/cancel", response_model=SettlementResponse)
 async def cancel_settlement(
-    settlement_id: uuid.UUID, scope: WorkspaceSession, request: Request
+    settlement_id: uuid.UUID, scope: WorkspaceSession, request: Request, response: Response
 ) -> SettlementResponse:
     await _limit(request, scope.user_id, "settlement_change", SETTLEMENT_CHANGE_PER_USER)
     try:
-        return _response(await settlements.cancel(scope, settlement_id))
+        cancelled = await settlements.cancel(scope, settlement_id)
     except SettlementError as error:
         raise _api_error(error) from None
+    response.headers["Cache-Control"] = _NO_STORE
+    return _response(cancelled)

@@ -6,7 +6,6 @@ from datetime import datetime
 
 from qrza.core.money import Money
 
-METHODS = ("bank_transfer", "jazzcash", "easypaisa", "sadapay", "nayapay", "cash", "other")
 NOTE_MAX = 500
 
 

@@ -6,9 +6,11 @@ from typing import Any
 
 import httpx2
 import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from .test_expenses_api import body, post, trip
-from .test_groups_api import Api, Person, Team, add, api, codes, team
+from .test_groups_api import Api, Person, Team, add, api, codes, create_group, team
 
 pytestmark = pytest.mark.integration
 
@@ -221,3 +223,107 @@ async def test_a_paid_off_expense_can_no_longer_be_edited(api: Api, team: Team) 
         headers={**team.member.headers, "If-Match": '"1"'},
     )
     assert codes(edit) == [(409, "settlements_exist")]
+
+
+async def demote(api: Api, team: Team, who: Person) -> None:
+    await api.ok("PATCH", f"{team.path}/members/{who.id}", team.owner, {"role": "viewer"})
+
+
+async def test_a_retry_in_flight_replays_the_first_payment_in_full(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    """Retries that wait behind the first request replay it, even for the whole
+    amount, which would otherwise fail the amount check once it is recorded."""
+    _, debt = await owing(api, team)
+    key = uuid.uuid4().hex
+    async with seed.connect() as held:
+        transaction = await held.begin()
+        # Hold the debt's ledger lock, as the trigger takes it, so all three wait.
+        await held.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+            {"k": f"qrza.debt:{debt['id']}"},
+        )
+        tasks = [
+            asyncio.create_task(pay(api, team, team.other, payment(debt, "150.00"), key))
+            for _ in range(3)
+        ]
+        async with seed.connect() as watcher:
+            for _ in range(100):
+                waiting = await watcher.scalar(
+                    text(
+                        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                    )
+                )
+                if waiting >= 3:
+                    break
+                await asyncio.sleep(0.05)
+        assert waiting >= 3  # one on the debt, two on the key
+        await transaction.rollback()
+    raced = await asyncio.gather(*tasks)
+    assert [r.status_code for r in raced] == [201] * 3, [r.text for r in raced]
+    assert len({r.json()["id"] for r in raced}) == 1
+    assert sorted(r.headers.get("idempotent-replayed", "") for r in raced) == ["", "true", "true"]
+    mine = await api.ok("GET", f"{team.path}/settlements", team.other, debt_id=debt["id"])
+    assert len(mine["items"]) == 1
+
+
+async def test_a_key_is_per_workspace(api: Api, team: Team) -> None:
+    _, debt = await owing(api, team)
+    key = uuid.uuid4().hex
+    first = await pay(api, team, team.other, payment(debt, "10.00"), key)
+    assert first.status_code == 201, first.text
+    ws2 = (await api.ok("POST", "/workspaces", team.member, {"name": "Second"}))["id"]
+    await api.join(ws2, team.member, team.other, "member")
+    second_team = Team(
+        ws2, team.member, team.admin, team.member, team.other, team.viewer, team.outsider
+    )
+    group = await create_group(api, second_team, team.member)
+    await add(api, second_team, group, team.member, team.other)
+    created = await post(
+        api, second_team, group, team.member, body(team.member, team.member, team.other)
+    )
+    assert created.status_code == 201, created.text
+    [debt2] = created.json()["debts"]
+    again = await pay(api, second_team, team.other, payment(debt2, "10.00"), key)
+    assert again.status_code == 201, again.text
+    assert "idempotent-replayed" not in again.headers
+    assert again.json()["id"] != first.json()["id"]
+    assert again.json()["debt_id"] == debt2["id"]
+
+
+async def test_a_viewer_on_a_debt_cannot_record_or_answer_payments(api: Api, team: Team) -> None:
+    await policy(api, team, "recipient_confirmation")
+    _, debt = await owing(api, team)
+    pending = (await pay(api, team, team.other, payment(debt, "10.00"))).json()
+    assert pending["status"] == "pending"
+    # The debtor, now a Viewer, can no longer record a payment or cancel theirs.
+    await demote(api, team, team.other)
+    assert codes(await pay(api, team, team.other, payment(debt, "1.00"))) == [(403, "forbidden")]
+    path = f"{team.path}/settlements/{pending['id']}"
+    assert codes(await api.call("POST", f"{path}/cancel", team.other)) == [(403, "forbidden")]
+    # Nor can the recipient, once a Viewer, confirm or reject it.
+    await demote(api, team, team.member)
+    for action in ("confirm", "reject"):
+        assert codes(await api.call("POST", f"{path}/{action}", team.member)) == [
+            (403, "forbidden")
+        ]
+    assert (await api.ok("GET", path, team.member))["status"] == "pending"
+
+
+async def test_answers_are_not_cached_and_only_the_recipient_confirms(api: Api, team: Team) -> None:
+    await policy(api, team, "recipient_confirmation")
+    _, debt = await owing(api, team)
+    path = f"{team.path}/settlements"
+    first = (await pay(api, team, team.other, payment(debt, "10.00"))).json()
+    assert codes(await api.call("POST", f"{path}/{first['id']}/confirm", team.other)) == [
+        (403, "not_settlement_recipient")
+    ]
+    confirmed = await api.call("POST", f"{path}/{first['id']}/confirm", team.member)
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.headers["cache-control"] == "private, no-store"
+    second = (await pay(api, team, team.other, payment(debt, "10.00"))).json()
+    rejected = await api.call("POST", f"{path}/{second['id']}/reject", team.member)
+    assert rejected.headers["cache-control"] == "private, no-store"
+    third = (await pay(api, team, team.other, payment(debt, "10.00"))).json()
+    cancelled = await api.call("POST", f"{path}/{third['id']}/cancel", team.other)
+    assert cancelled.headers["cache-control"] == "private, no-store"

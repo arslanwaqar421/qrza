@@ -126,12 +126,26 @@ async def debt(session: AsyncSession, debt_id: uuid.UUID) -> DebtRow | None:
     )
 
 
+async def lock_key(session: AsyncSession, key: str) -> None:
+    """Hold the caller's Idempotency-Key in this workspace until the transaction
+    ends, so a retry still in flight waits for the first and then replays it."""
+    await session.execute(
+        text(
+            "SELECT pg_advisory_xact_lock(hashtextextended('qrza.settlement-key:'"
+            " || app.current_workspace()::text || ':' || app.current_user_id()::text"
+            " || ':' || :k, 0))"
+        ),
+        {"k": key},
+    )
+
+
 async def by_key(session: AsyncSession, key: str) -> uuid.UUID | None:
-    """The caller's own settlement recorded with this Idempotency-Key, if any."""
+    """The caller's own settlement in this workspace recorded with this
+    Idempotency-Key, if any."""
     rows = await session.execute(
         text(
-            "SELECT s.id FROM settlements s WHERE s.recorded_by = app.current_user_id()"
-            " AND s.idempotency_key = :k"
+            "SELECT s.id FROM settlements s WHERE s.workspace_id = app.current_workspace()"
+            " AND s.recorded_by = app.current_user_id() AND s.idempotency_key = :k"
         ),
         {"k": key},
     )

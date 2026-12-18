@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.db import db_constraint, db_message, sqlstate
 from qrza.core.money import Money, MoneyError, currency_exponent, scaled_integer
@@ -44,6 +45,7 @@ from qrza.modules.settlements.repo import settlements as repo
 from qrza.modules.tenancy.public import WorkspaceScope
 
 _IDEMPOTENCY_CONSTRAINT = "uq_settlements_idempotency"
+_NOT_MOVABLE_MESSAGE = "not allowed to move this settlement"
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,8 +114,8 @@ def _translate(error: DBAPIError, *, moving: bool) -> SettlementError | None:
     return None
 
 
-async def _replay(scope: WorkspaceScope, settlement_id: uuid.UUID, new: NewSettlement) -> Recorded:
-    row = await repo.get(scope.session, settlement_id)
+async def _replay(session: AsyncSession, settlement_id: uuid.UUID, new: NewSettlement) -> Recorded:
+    row = await repo.get(session, settlement_id)
     if row is None:  # the caller recorded it, so the caller can always see it
         raise SettlementNotFoundError()
     same = (
@@ -133,9 +135,12 @@ async def record(scope: WorkspaceScope, new: NewSettlement, key: str) -> Recorde
     the same key and body. Only the debtor or the creditor of the debt records it;
     Viewers cannot."""
     session = scope.session
+    # A retry still in flight waits here for the first request to commit, then
+    # replays it instead of failing the amount check under the debt's lock.
+    await repo.lock_key(session, key)
     earlier = await repo.by_key(session, key)
     if earlier is not None:
-        return await _replay(scope, earlier, new)
+        return await _replay(session, earlier, new)
     if scope.role == "viewer":
         raise SettlementForbiddenError()
     debt = await repo.debt(session, new.debt_id)
@@ -161,7 +166,7 @@ async def record(scope: WorkspaceScope, new: NewSettlement, key: str) -> Recorde
             # Another request with this key won the race: replay or refuse it.
             raced = await repo.by_key(session, key)
             if raced is not None:
-                return await _replay(scope, raced, new)
+                return await _replay(session, raced, new)
         if mapped is not None:
             raise mapped from error
         raise
@@ -202,6 +207,8 @@ async def list_settlements(
 async def _move(
     scope: WorkspaceScope, settlement_id: uuid.UUID, to_status: str, note: str | None
 ) -> Settlement:
+    if scope.role == "viewer":
+        raise SettlementForbiddenError("you cannot change payments here")
     session = scope.session
     row = await repo.get(session, settlement_id)
     if row is None:
@@ -218,7 +225,11 @@ async def _move(
             moved = await repo.move(session, settlement_id, to_status, note)
     except DBAPIError as error:
         mapped = _translate(error, moving=True)
-        if mapped is None and sqlstate(error) == "42501":
+        if (
+            mapped is None
+            and sqlstate(error) == "42501"
+            and db_message(error) == _NOT_MOVABLE_MESSAGE
+        ):
             # The trigger re-checks party and status under the debt's lock;
             # someone else answered it first.
             mapped = NotPendingError()
