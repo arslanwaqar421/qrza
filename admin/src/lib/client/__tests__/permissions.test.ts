@@ -77,3 +77,31 @@ describe("invitation permissions", () => {
     expect(canRevokeInvitation(workspace({ status: "archived" }), { role: "member", status: "pending" })).toBe(false);
   });
 });
+
+describe("debt write-off", () => {
+  const debt = (overrides: { status?: "open" | "partially_settled" | "settled" | "written_off"; debtor?: string; pending?: boolean } = {}) => ({
+    status: overrides.status ?? "open",
+    debtor: { id: overrides.debtor ?? "u2", display_name: "Sana" },
+    settlements: overrides.pending ? [{ status: "pending" }] : [{ status: "completed" }],
+  });
+
+  it("is for the Owner on an open or partly paid debt someone else owes", async () => {
+    const { canWriteOffDebt } = await import("../permissions");
+    expect(canWriteOffDebt(workspace(), debt(), "me", false)).toBe(true);
+    expect(canWriteOffDebt(workspace(), debt({ status: "partially_settled" }), "me", false)).toBe(true);
+  });
+
+  it.each([
+    ["an Admin", workspace({ role: "admin" }), debt(), false],
+    ["a Member", workspace({ role: "member" }), debt(), false],
+    ["an archived workspace", workspace({ status: "archived" }), debt(), false],
+    ["the Owner's own debt", workspace(), debt({ debtor: "me" }), false],
+    ["a settled debt", workspace(), debt({ status: "settled" }), false],
+    ["a written-off debt", workspace(), debt({ status: "written_off" }), false],
+    ["a debt with a pending payment", workspace(), debt({ pending: true }), false],
+    ["oversight", workspace(), debt(), true],
+  ])("is not offered for %s", async (_label, ws, d, oversight) => {
+    const { canWriteOffDebt } = await import("../permissions");
+    expect(canWriteOffDebt(ws, d, "me", oversight)).toBe(false);
+  });
+});

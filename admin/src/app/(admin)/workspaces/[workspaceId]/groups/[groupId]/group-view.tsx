@@ -13,6 +13,7 @@ import type { Group } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
+import { DebtList } from "../../debts/debt-list";
 import { Balances } from "./balances";
 import { Expenses } from "./expenses";
 import { Participants } from "./participants";
@@ -64,7 +65,20 @@ export function GroupView() {
       <Balances round={round} />
       <Expenses />
       <Settlements onChanged={() => setRound((r) => r + 1)} />
+      <GroupDebts round={round} />
     </>
+  );
+}
+
+/** The current user's own debts in this group; oversight shows only others' debts, so none. */
+function GroupDebts({ round }: { round: number }) {
+  const { group, oversight } = useGroup();
+  if (oversight) return null;
+  return (
+    <section className="stack">
+      <h3>Your debts in this group</h3>
+      <DebtList groupId={group.id} round={round} />
+    </section>
   );
 }
 
