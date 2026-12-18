@@ -398,9 +398,9 @@ async def test_a_one_off_moves_pauses_and_resumes(api: Api, team: Team) -> None:
         assert codes(await patch(api, team, team.member, rid, change, tag='"2"')) == [
             (422, "invalid_schedule")
         ], change
-    # Nor a past date, not even yesterday.
-    yesterday = {"start_date": (today() - timedelta(days=1)).isoformat()}
-    past = await patch(api, team, team.member, rid, yesterday, tag='"2"')
+    # Nor a past date (yesterday in UTC may still be today where the user is).
+    before = {"start_date": (today() - timedelta(days=2)).isoformat()}
+    past = await patch(api, team, team.member, rid, before, tag='"2"')
     assert codes(past) == [(422, "invalid_schedule")]
     assert "the start date cannot be in the past" in past.text
     assert (await act(api, team, team.member, rid, "pause")).json()["status"] == "paused"
