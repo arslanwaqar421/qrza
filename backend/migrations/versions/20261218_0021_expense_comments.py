@@ -242,6 +242,23 @@ CREATE POLICY expense_comments_update ON qrza.expense_comments FOR UPDATE TO qrz
 
 TRIGGER_FUNCTIONS = ("app.guard_expense_comment()", "app.notify_expense_comment()")
 
+# An external participant is in no workspace, so the inbox's "active member of
+# the notification's workspace" test needs this to show them their own
+# notifications (a comment on an expense they share, say). It answers only for
+# the caller, and only while one of their participations there is active.
+PARTICIPANT_FN = "app.takes_part_in_workspace(uuid)"
+PARTICIPANT_SQL = """
+CREATE FUNCTION app.takes_part_in_workspace(ws uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM qrza.group_participants p
+        WHERE p.workspace_id = ws
+          AND p.user_id = app.current_user_id()
+          AND p.status = 'active'
+    )
+$$;
+"""
+
 
 def _run(script: str) -> None:
     for statement in split_statements(script):
@@ -265,12 +282,21 @@ def upgrade() -> None:
     for fn in TRIGGER_FUNCTIONS:
         op.execute(f"REVOKE ALL ON FUNCTION {fn} FROM PUBLIC")
     _run(POLICIES_SQL)
+    # Same pattern as 0009: qrza_policy needs CREATE on the schema only to take
+    # ownership; grants made before the owner change survive it.
+    op.execute("GRANT CREATE ON SCHEMA app TO qrza_policy")
+    _run(PARTICIPANT_SQL)
+    op.execute(f"REVOKE ALL ON FUNCTION {PARTICIPANT_FN} FROM PUBLIC")
+    op.execute(f"GRANT EXECUTE ON FUNCTION {PARTICIPANT_FN} TO qrza_app")
+    op.execute(f"ALTER FUNCTION {PARTICIPANT_FN} OWNER TO qrza_policy")
+    op.execute("REVOKE CREATE ON SCHEMA app FROM qrza_policy")
     # Comments are not for reports, so qrza_readonly gets nothing.
     op.execute("GRANT SELECT, INSERT ON qrza.expense_comments TO qrza_app")
     op.execute("GRANT UPDATE (body, edited_at, deleted_at) ON qrza.expense_comments TO qrza_app")
 
 
 def downgrade() -> None:
+    op.execute(f"DROP FUNCTION {PARTICIPANT_FN}")
     op.execute("DROP TABLE qrza.expense_comments")
     for fn in TRIGGER_FUNCTIONS:
         op.execute(f"DROP FUNCTION {fn}")
