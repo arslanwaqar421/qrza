@@ -1,0 +1,13 @@
+import type { Workspace } from "@/lib/client/types";
+
+export interface Tab {
+  /** Path after /workspaces/[workspaceId]; "" is the overview. */
+  path: string;
+  label: string;
+}
+
+/** The workspace's sections. Later screens add their tab here. */
+export function workspaceTabs(workspace: Workspace): Tab[] {
+  void workspace;
+  return [{ path: "", label: "Settings" }];
+}
