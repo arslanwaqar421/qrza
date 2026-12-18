@@ -39,20 +39,29 @@ export type Invitation = {
 export type CreatedInvitation = Invitation & { token: string };
 
 export type NewInvitation =
-  | { kind: "link"; role: GrantableRole; expires_in_days: number }
+  | { kind: "link"; role: GrantableRole; expires_in_days: number; max_uses?: number }
   | { kind: "email"; email: string; role: GrantableRole; expires_in_days: number };
 
 /** The API's largest page. */
 const LIST_LIMIT = 200;
+/** A guard against a server that never stops paging. */
+const MAX_PAGES = 10;
 
 const base = (workspaceId: string) => `/workspaces/${segment(workspaceId)}`;
 
 export async function listMembers(workspaceId: string, signal?: AbortSignal): Promise<Member[]> {
-  const page = await session.authorized<Page<Member>>(`${base(workspaceId)}/members`, {
-    query: { limit: LIST_LIMIT },
-    signal,
-  });
-  return page.items.filter((member) => member.status === "active");
+  const members: Member[] = [];
+  let offset: number | null = 0;
+  for (let pages = 0; offset !== null && pages < MAX_PAGES; pages += 1) {
+    const page: Page<Member> = await session.authorized<Page<Member>>(
+      `${base(workspaceId)}/members`,
+      { query: offset ? { limit: LIST_LIMIT, offset } : { limit: LIST_LIMIT }, signal },
+    );
+    members.push(...page.items);
+    offset = page.next_offset;
+  }
+  // The API lists only active members; this is a cheap guard.
+  return members.filter((member) => member.status === "active");
 }
 
 export function changeMemberRole(
@@ -140,7 +149,11 @@ export function canInvite(workspace: Workspace): boolean {
 }
 
 export function canLeave(workspace: Workspace): boolean {
-  return workspace.type === "organization" && workspace.role !== "owner";
+  return (
+    workspace.status === "active" &&
+    workspace.type === "organization" &&
+    workspace.role !== "owner"
+  );
 }
 
 // An invitation code is 32 random bytes in unpadded base64url: 43 characters.
@@ -148,12 +161,13 @@ const CODE_LENGTH = 43;
 
 /**
  * The invitation code inside whatever was pasted (the code alone, or the
- * shared message around it), or null unless there is exactly one.
+ * shared message around it), or null if there is none. The shared message
+ * ends with the code, so the last candidate wins.
  */
 export function inviteCodeFrom(text: string): string | null {
   if (text.length > 2000) return null;
   const found = text.split(/[^A-Za-z0-9_-]+/).filter((word) => word.length === CODE_LENGTH);
-  return found.length === 1 ? found[0] : null;
+  return found.length > 0 ? found[found.length - 1] : null;
 }
 
 export const EXPIRY_OPTIONS = [
@@ -161,6 +175,15 @@ export const EXPIRY_OPTIONS = [
   { value: "7", label: "7 days" },
   { value: "30", label: "30 days" },
 ] as const;
+
+export type Uses = "1" | "10" | "none";
+
+/** How many people one shared code lets in. */
+export const USES_OPTIONS: readonly { value: Uses; label: string }[] = [
+  { value: "1", label: "1 person" },
+  { value: "10", label: "Up to 10" },
+  { value: "none", label: "No limit" },
+];
 
 export const INVITATION_STATUS_LABELS: Record<InvitationStatus, string> = {
   pending: "Waiting",

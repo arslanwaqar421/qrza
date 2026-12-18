@@ -9,6 +9,8 @@ import {
   EXPIRY_OPTIONS,
   type GrantableRole,
   grantableRoles,
+  type Uses,
+  USES_OPTIONS,
 } from "../../../../../api/members";
 import { getWorkspace, ROLE_LABELS } from "../../../../../api/workspaces";
 import { EMAIL_MAX, emailError, normaliseEmail } from "../../../../../auth/validation";
@@ -29,6 +31,11 @@ const KIND_OPTIONS = [
   { value: "email", label: "One person by email" },
 ] as const;
 
+/** The invitation's own wording for a missing email; the rest is shared. */
+function inviteeEmailError(value: string): string | undefined {
+  return value.trim() ? emailError(value) : "Enter their email address.";
+}
+
 export default function NewInvitation() {
   const router = useRouter();
   const { workspaceId = "" } = useLocalSearchParams<{ workspaceId: string }>();
@@ -41,6 +48,8 @@ export default function NewInvitation() {
   // Member is a role both Owners and Admins can give.
   const [role, setRole] = useState<GrantableRole>("member");
   const [expiry, setExpiry] = useState<Expiry>("7");
+  // A shared code lets one person in unless they choose more.
+  const [uses, setUses] = useState<Uses>("1");
   const [emailProblem, setEmailProblem] = useState<string | undefined>(undefined);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -48,13 +57,21 @@ export default function NewInvitation() {
   const [code, setCode] = useState<string | null>(null);
   const inFlight = useRef(false);
 
-  const roles = workspace ? grantableRoles(workspace.role) : [];
+  // Admin is offered only to one person by email, never to a shared code.
+  const roles = (workspace ? grantableRoles(workspace.role) : []).filter(
+    (value) => kind === "email" || value !== "admin",
+  );
   const roleOptions = roles.map((value) => ({ value, label: ROLE_LABELS[value] }));
+
+  function chooseKind(next: Kind) {
+    setKind(next);
+    if (next === "link" && role === "admin") setRole("member");
+  }
 
   async function create() {
     if (!workspace || inFlight.current) return;
     setNotice(null);
-    const problem = kind === "email" ? emailError(email) : undefined;
+    const problem = kind === "email" ? inviteeEmailError(email) : undefined;
     setEmailProblem(problem);
     if (problem) {
       AccessibilityInfo.announceForAccessibility(problem);
@@ -68,7 +85,9 @@ export default function NewInvitation() {
         workspace.id,
         kind === "email"
           ? { kind, email: normaliseEmail(email), role, expires_in_days }
-          : { kind, role, expires_in_days },
+          : uses === "none"
+            ? { kind, role, expires_in_days }
+            : { kind, role, expires_in_days, max_uses: Number(uses) },
       );
       setCode(created.token);
     } catch (error) {
@@ -104,7 +123,7 @@ export default function NewInvitation() {
           {" It's shown only once."}
         </Text>
         <View style={styles.codeBox}>
-          <Text style={styles.code} selectable accessibilityLabel="Invitation code">
+          <Text style={styles.code} selectable accessibilityLabel={`Invitation code ${code}`}>
             {code}
           </Text>
         </View>
@@ -133,7 +152,7 @@ export default function NewInvitation() {
               label="Invite"
               options={KIND_OPTIONS}
               value={kind}
-              onChange={setKind}
+              onChange={chooseKind}
               disabled={busy}
             />
             {kind === "email" ? (
@@ -157,6 +176,15 @@ export default function NewInvitation() {
               onChange={setRole}
               disabled={busy}
             />
+            {kind === "link" ? (
+              <Choice
+                label="Uses"
+                options={USES_OPTIONS}
+                value={uses}
+                onChange={setUses}
+                disabled={busy}
+              />
+            ) : null}
             <Choice
               label="Expires after"
               options={EXPIRY_OPTIONS}

@@ -5,6 +5,7 @@ import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
 import { messageFor } from "../../../../../api/errors";
 import {
   canInvite,
+  grantableRoles,
   type Invitation,
   INVITATION_STATUS_LABELS,
   listInvitations,
@@ -106,7 +107,10 @@ export default function Invitations() {
                     subtitle={describe(invitation)}
                     detail={revoking === invitation.id ? "Revoking…" : undefined}
                     onPress={
-                      invitation.status === "pending" && canInvite(workspace) && !revoking
+                      invitation.status === "pending" &&
+                      canInvite(workspace) &&
+                      grantableRoles(workspace.role).includes(invitation.role) &&
+                      !revoking
                         ? () => confirmRevoke(invitation)
                         : undefined
                     }

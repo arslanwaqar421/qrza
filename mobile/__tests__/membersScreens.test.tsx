@@ -131,6 +131,13 @@ describe("members list", () => {
     await waitFor(() => expect(screen).toHavePathname("/"));
   });
 
+  it("does not offer leaving a personal workspace", async () => {
+    serve(workspaceAs("member", { type: "personal" }), [member("u1", "Ayesha", "member")]);
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/members" });
+    expect(await screen.findByText("Your personal workspace is just for you.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Leave workspace" })).toBeNull();
+  });
+
   it("explains why leaving was refused", async () => {
     serve(workspaceAs("member"), people, (path, options) => {
       if (options.method === "POST") throw new ApiError(409, "open_balances", "detail");
@@ -204,7 +211,14 @@ describe("invitations", () => {
     await fireEvent.press(screen.getByRole("button", { name: "Create invitation" }));
     expect(await screen.findByText(CODE)).toBeTruthy();
     const post = mockSession.authorized.mock.calls.find(([, o]) => o?.method === "POST");
-    expect(post?.[1]?.body).toEqual({ kind: "link", role: "member", expires_in_days: 30 });
+    // A shared code lets one person in by default.
+    expect(post?.[1]?.body).toEqual({
+      kind: "link",
+      role: "member",
+      expires_in_days: 30,
+      max_uses: 1,
+    });
+    expect(screen.getByLabelText(`Invitation code ${CODE}`)).toBeTruthy();
     await fireEvent.press(screen.getByRole("button", { name: "Share code" }));
     expect(share.mock.calls[0][0]).toEqual({ message: expect.stringContaining(CODE) });
   });
@@ -217,6 +231,7 @@ describe("invitations", () => {
     await fireEvent.press(await screen.findByRole("radio", { name: "One person by email" }));
     expect(screen.queryByRole("radio", { name: "Admin" })).toBeNull();
     await fireEvent.press(screen.getByRole("button", { name: "Create invitation" }));
+    expect(await screen.findByText("Enter their email address.")).toBeTruthy();
     expect(mockSession.authorized).not.toHaveBeenCalledWith(
       "/workspaces/w1/invitations",
       expect.objectContaining({ method: "POST" }),
@@ -232,6 +247,51 @@ describe("invitations", () => {
         expires_in_days: 7,
       });
     });
+  });
+
+  it("offers Admin only for email invitations", async () => {
+    serve(workspaceAs("owner"), people, (path, options) =>
+      options.method === "POST" ? { id: "i1", token: CODE } : undefined,
+    );
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/invitations/new" });
+    expect(await screen.findByRole("radio", { name: "Member" })).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: "Admin" })).toBeNull();
+    await fireEvent.press(screen.getByRole("radio", { name: "One person by email" }));
+    await fireEvent.press(screen.getByRole("radio", { name: "Admin" }));
+    // Back to a shared code: Admin goes away and the role falls back to Member.
+    await fireEvent.press(screen.getByRole("radio", { name: "Share a code" }));
+    expect(screen.queryByRole("radio", { name: "Admin" })).toBeNull();
+    await fireEvent.press(screen.getByRole("radio", { name: "No limit" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Create invitation" }));
+    await waitFor(() => {
+      const post = mockSession.authorized.mock.calls.find(([, o]) => o?.method === "POST");
+      // No limit sends no max_uses.
+      expect(post?.[1]?.body).toEqual({ kind: "link", role: "member", expires_in_days: 7 });
+    });
+  });
+
+  it("does not let an Admin revoke an Admin invitation", async () => {
+    const invitation = (id: string, role: string) => ({
+      id,
+      kind: "link",
+      email: null,
+      role,
+      max_uses: 1,
+      use_count: 0,
+      status: "pending",
+      expires_at: "2026-12-25T00:00:00Z",
+      created_by: "u1",
+      created_at: "2026-12-18T00:00:00Z",
+    });
+    serve(workspaceAs("admin"), people, (path, options) =>
+      path === "/workspaces/w1/invitations" && !options.method
+        ? { items: [invitation("i1", "admin"), invitation("i2", "member")] }
+        : undefined,
+    );
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/invitations" });
+    expect(await screen.findByText(/^Admin · Waiting/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Admin · Waiting/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Member · Waiting/ })).toBeTruthy();
   });
 
   it("revokes a waiting invitation", async () => {
@@ -278,6 +338,29 @@ describe("joining", () => {
       method: "POST",
       body: { token: CODE },
     });
+  });
+
+  it("sends one request when Join is pressed twice", async () => {
+    let release: (value: Workspace) => void = () => {};
+    const waiting = new Promise<Workspace>((resolve) => {
+      release = resolve;
+    });
+    serve(workspaceAs("member"), people, (path) =>
+      path === "/invitations/accept" ? waiting : undefined,
+    );
+    await renderRouter("src/app", { initialUrl: "/join" });
+    await fireEvent.changeText(screen.getByLabelText("Invitation code"), CODE);
+    const button = screen.getByRole("button", { name: "Join" });
+    await act(async () => {
+      void fireEvent.press(button);
+      void fireEvent.press(button);
+    });
+    await act(async () => {
+      release(workspaceAs("member"));
+    });
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1"));
+    const accepts = mockSession.authorized.mock.calls.filter(([p]) => p === "/invitations/accept");
+    expect(accepts).toHaveLength(1);
   });
 
   it("explains an invalid code without sending junk", async () => {

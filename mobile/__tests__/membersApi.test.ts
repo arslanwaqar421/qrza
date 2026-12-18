@@ -34,8 +34,10 @@ const workspace: Workspace = {
   role: "owner",
 };
 
+afterEach(() => mockAuthorized.mockReset());
+
 describe("members API", () => {
-  it("lists only active members, in one page", async () => {
+  it("lists only active members", async () => {
     mockAuthorized.mockResolvedValue({
       items: [
         { id: "u1", display_name: "Ayesha", role: "owner", status: "active" },
@@ -47,6 +49,21 @@ describe("members API", () => {
     expect(found.map((m) => m.id)).toEqual(["u1"]);
     expect(mockAuthorized.mock.calls[0][0]).toBe("/workspaces/w1/members");
     expect(mockAuthorized.mock.calls[0][1].query).toEqual({ limit: 200 });
+  });
+
+  it("follows next_offset pages, up to ten", async () => {
+    const active = (id: string) => ({ id, display_name: id, role: "member", status: "active" });
+    mockAuthorized
+      .mockResolvedValueOnce({ items: [active("u1")], next_offset: 200 })
+      .mockResolvedValueOnce({ items: [active("u2")], next_offset: null });
+    const found = await listMembers("w1");
+    expect(found.map((m) => m.id)).toEqual(["u1", "u2"]);
+    expect(mockAuthorized.mock.calls[1][1].query).toEqual({ limit: 200, offset: 200 });
+
+    mockAuthorized.mockReset();
+    mockAuthorized.mockResolvedValue({ items: [active("u")], next_offset: 1 });
+    expect(await listMembers("w1")).toHaveLength(10);
+    expect(mockAuthorized).toHaveBeenCalledTimes(10);
   });
 
   it("encodes ids in paths", async () => {
@@ -99,6 +116,7 @@ describe("role rules", () => {
     expect(canLeave(workspace)).toBe(false);
     expect(canLeave({ ...workspace, role: "viewer" })).toBe(true);
     expect(canLeave({ ...workspace, role: "viewer", type: "personal" })).toBe(false);
+    expect(canLeave({ ...workspace, role: "viewer", status: "archived" })).toBe(false);
   });
 });
 
@@ -108,11 +126,15 @@ describe("inviteCodeFrom", () => {
     expect(inviteCodeFrom(`Join Flat 4B on QRZA. Enter: ${CODE}.`)).toBe(CODE);
   });
 
-  it("refuses text without exactly one code", () => {
+  it("takes the last code when there are several", () => {
+    const other = CODE.replace("a", "b");
+    expect(inviteCodeFrom(`${other} ${CODE}`)).toBe(CODE);
+  });
+
+  it("refuses text without a code", () => {
     expect(inviteCodeFrom("hello")).toBeNull();
     expect(inviteCodeFrom(CODE.slice(1))).toBeNull();
     expect(inviteCodeFrom(`${CODE}x`)).toBeNull();
-    expect(inviteCodeFrom(`${CODE} ${CODE.replace("a", "b")}`)).toBeNull();
     expect(inviteCodeFrom(`${CODE} ${"y".repeat(2000)}`)).toBeNull();
   });
 });
