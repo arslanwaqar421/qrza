@@ -5,7 +5,9 @@ workspace that does not exist):
 - ``POST /uploads`` {purpose, content_type, size_bytes} -> 201 {file_id, url,
   fields, expires_at}: a presigned POST, valid 5 minutes, for JPEG, PNG or WEBP
   up to 10 MB (415 file_type_not_allowed, 413 file_too_large). Owners, Admins
-  and Members; a Viewer gets 403.
+  and Members; a Viewer gets 403. 409 workspace_archived in an archived
+  workspace, 409 storage_quota_exceeded once the workspace's files would pass
+  its 1 GB storage quota.
 - ``POST /uploads/{file_id}/complete`` -> 202: the uploader says the bytes are
   in; the worker then checks them and marks the file ready or quarantined.
   404 for anyone else's file, 410 upload_expired once the window has closed,

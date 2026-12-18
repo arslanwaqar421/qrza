@@ -18,6 +18,9 @@ from dataclasses import dataclass
 from typing import Literal
 
 MAX_FILE_BYTES = 10 * 1024 * 1024
+# Bytes a workspace may hold in files waiting for their bytes, uploaded or ready
+# (quarantined files and expired upload windows do not count).
+WORKSPACE_STORAGE_BYTES = 1024 * 1024 * 1024
 UPLOAD_WINDOW_SECONDS = 300
 DOWNLOAD_URL_SECONDS = 300
 # The most of a file's start the check reads; every signature below fits in it.
@@ -54,13 +57,21 @@ class StoredFacts:
     head: bytes
 
 
+def fits(
+    declared_type: str, declared_size: int, size: int | None, content_type: str | None
+) -> bool:
+    """True when an object of ``size`` bytes stored as ``content_type`` may be what
+    was declared: 1 byte to the declared size (never over 10 MB), of that type."""
+    if size is None or not 1 <= size <= min(declared_size, MAX_FILE_BYTES):
+        return False
+    stored_type = (content_type or "").split(";", 1)[0].strip().lower()
+    return stored_type == declared_type
+
+
 def verdict(declared_type: str, declared_size: int, found: StoredFacts) -> bool:
     """True when the stored object is what was declared: present, 1 byte to the
     declared size (never over 10 MB), of the declared type, with its signature."""
-    if found.size is None or not 1 <= found.size <= min(declared_size, MAX_FILE_BYTES):
-        return False
-    stored_type = (found.content_type or "").split(";", 1)[0].strip().lower()
-    if stored_type != declared_type:
+    if not fits(declared_type, declared_size, found.size, found.content_type):
         return False
     return has_signature(declared_type, found.head)
 
