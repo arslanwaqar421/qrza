@@ -11,6 +11,7 @@ from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.errors import ApiError
+from qrza.core.mail import AppLinks, Mailer
 from qrza.core.rate_limit import client_key
 from qrza.core.signing_keys import SigningKeys
 from qrza.modules.auth.domain.errors import NotAuthenticatedError
@@ -32,6 +33,16 @@ async def signing_keys(request: Request) -> SigningKeys:
 async def password_work(request: Request) -> PasswordWork:
     work: PasswordWork = request.app.state.password_work
     return work
+
+
+async def mailer(request: Request) -> Mailer:
+    sender: Mailer = request.app.state.mailer
+    return sender
+
+
+async def app_links(request: Request) -> AppLinks:
+    links: AppLinks = request.app.state.app_links
+    return links
 
 
 async def client_info(request: Request) -> accounts.ClientInfo:
