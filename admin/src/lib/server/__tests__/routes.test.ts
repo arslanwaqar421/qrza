@@ -71,6 +71,58 @@ describe("POST /api/session/login", () => {
     expect(response.headers.getSetCookie()).toHaveLength(0);
   });
 
+  it("revokes the session it replaces before storing the new pair", async () => {
+    const api = mockApi((method, path) =>
+      path === "/api/v1/auth/logout" ? new Response(null, { status: 204 }) : json(200, { ...PAIR, user: USER }),
+    );
+    const response = await login(
+      request("/api/session/login", {
+        method: "POST",
+        headers: WRITE,
+        cookies: { qrza_at: "old-access", qrza_rt: "old-refresh" },
+        body: JSON.stringify({ email: "a@b.pk", password: "pw" }),
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(api.requests.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "POST /api/v1/auth/login",
+      "POST /api/v1/auth/logout",
+    ]);
+    expect(authHeader(api.requests[1].init)).toBe("Bearer old-access");
+    expect(response.headers.getSetCookie().join("\n")).toContain("qrza_rt=refresh-2");
+  });
+
+  it("still signs in when revoking the replaced session fails", async () => {
+    mockApi((method, path) => {
+      if (path === "/api/v1/auth/logout") throw new TypeError("fetch failed");
+      return json(200, { ...PAIR, user: USER });
+    });
+    const response = await login(
+      request("/api/session/login", {
+        method: "POST",
+        headers: WRITE,
+        cookies: { qrza_at: "old-access" },
+        body: JSON.stringify({ email: "a@b.pk", password: "pw" }),
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie().join("\n")).toContain("qrza_at=access-2");
+  });
+
+  it("keeps the current session when the sign-in is refused", async () => {
+    const api = mockApi(() => json(401, { code: "invalid_credentials" }));
+    const response = await login(
+      request("/api/session/login", {
+        method: "POST",
+        headers: WRITE,
+        cookies: { qrza_at: "old-access", qrza_rt: "old-refresh" },
+        body: JSON.stringify({ email: "a@b.pk", password: "pw" }),
+      }),
+    );
+    expect(response.status).toBe(401);
+    expect(api.requests.map((c) => c.path)).toEqual(["/api/v1/auth/login"]);
+  });
+
   it("refuses a cross-site sign-in", async () => {
     const api = mockApi(() => json(200, {}));
     const response = await login(
