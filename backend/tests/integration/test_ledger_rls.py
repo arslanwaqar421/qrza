@@ -411,6 +411,56 @@ async def test_ledger_entries_cannot_be_forged(app_sessions: Sessions, team: Tea
     assert (after.outstanding_amount, after.status) == (Decimal("0.00"), "written_off")
 
 
+async def test_the_owner_cannot_write_off_a_debt_they_owe(
+    app_sessions: Sessions, team: Team
+) -> None:
+    await add_participant(app_sessions, team.ali, team.ws, team.group, team.owner)
+    owed_by_owner = Draft(
+        amount="100.00",
+        payers={team.ali: "100.00"},
+        shares={team.ali: "50.00", team.owner: "50.00"},
+        debts=[(team.owner, team.ali, "50.00")],
+    )
+    owed_to_owner = Draft(
+        amount="100.00",
+        payers={team.owner: "100.00"},
+        shares={team.ali: "50.00", team.owner: "50.00"},
+        debts=[(team.ali, team.owner, "50.00")],
+    )
+    write_off = (
+        "INSERT INTO debt_ledger_entries (workspace_id, debt_id, entry_type, amount,"
+        " outstanding_after, actor_user_id) VALUES (:ws, :d, 'write_off', -50, 0, :me)"
+    )
+    mine = await post_expense(app_sessions, team, team.ali, owed_by_owner)
+    [debt] = await debts_of(app_sessions, team, team.owner, mine)
+    with pytest.raises(DBAPIError, match="row-level security"):
+        await run(
+            app_sessions,
+            write_off,
+            user=team.owner,
+            workspace=team.ws,
+            ws=team.ws,
+            d=debt.id,
+            me=team.owner,
+        )
+    [debt] = await debts_of(app_sessions, team, team.owner, mine)
+    assert (debt.outstanding_amount, debt.status) == (Decimal("50.00"), "open")
+    # A debt owed to the Owner is still theirs to write off.
+    theirs = await post_expense(app_sessions, team, team.owner, owed_to_owner)
+    [debt] = await debts_of(app_sessions, team, team.owner, theirs)
+    await run(
+        app_sessions,
+        write_off,
+        user=team.owner,
+        workspace=team.ws,
+        ws=team.ws,
+        d=debt.id,
+        me=team.owner,
+    )
+    [debt] = await debts_of(app_sessions, team, team.owner, theirs)
+    assert (debt.outstanding_amount, debt.status) == (Decimal("0.00"), "written_off")
+
+
 # ---------------------------------------------------------------- settlements
 
 
