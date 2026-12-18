@@ -124,3 +124,13 @@ async def archive_workspace(scope: WorkspaceScope) -> Workspace:
     with translated():
         await repo.archive(scope.session, scope.workspace_id)
     return await get_workspace(scope)
+
+
+async def set_workspace_owner(scope: WorkspaceScope, user_id: uuid.UUID) -> bool:
+    """Name ``user_id`` as the scope's workspace Owner; False when no row changed.
+
+    Only the membership module's ownership transfer calls this: the database
+    refuses it outside the transaction that accepted a transfer to ``user_id``,
+    and its refusals reach the caller unchanged.
+    """
+    return await repo.set_owner(scope.session, scope.workspace_id, user_id)

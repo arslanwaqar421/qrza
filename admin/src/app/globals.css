@@ -30,7 +30,7 @@ body {
 }
 
 main {
-  max-width: 40rem;
+  max-width: 60rem;
   margin: 0 auto;
   padding: 4rem 1.5rem;
   display: flex;
@@ -48,4 +48,178 @@ main {
 
 .fail {
   color: var(--fail);
+}
+
+main.narrow {
+  max-width: 24rem;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.9rem;
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--muted);
+  border-radius: 0.375rem;
+  background: var(--background);
+  color: var(--foreground);
+}
+
+button {
+  font: inherit;
+  padding: 0.5rem 0.9rem;
+  border: 1px solid var(--foreground);
+  border-radius: 0.375rem;
+  background: var(--foreground);
+  color: var(--background);
+  cursor: pointer;
+}
+
+button.secondary {
+  background: transparent;
+  color: var(--foreground);
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 1rem 1.5rem;
+  border-bottom: 1px solid var(--muted);
+}
+
+.app-header .brand {
+  font-weight: 600;
+  margin-right: auto;
+  color: inherit;
+  text-decoration: none;
+}
+
+h2 {
+  font-size: 1.25rem;
+}
+
+h3 {
+  font-size: 1.05rem;
+}
+
+a {
+  color: inherit;
+}
+
+.card {
+  border: 1px solid var(--muted);
+  border-radius: 0.5rem;
+  padding: 1rem;
+}
+
+.row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.tabs {
+  display: flex;
+  gap: 1rem;
+  border-bottom: 1px solid var(--muted);
+  padding-bottom: 0.5rem;
+}
+
+.tabs a {
+  text-decoration: none;
+}
+
+.tabs a[aria-current="page"] {
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+}
+
+.facts dt {
+  color: var(--muted);
+}
+
+.danger-zone {
+  border-color: var(--fail);
+}
+
+button.danger {
+  background: var(--fail);
+  border-color: var(--fail);
+  color: #fff;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 0.4rem 0.5rem;
+  border-bottom: 1px solid var(--muted);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+fieldset {
+  border: none;
+}
+
+.token {
+  font-family: ui-monospace, monospace;
+  word-break: break-all;
+  padding: 0.5rem;
+  border: 1px dashed var(--muted);
+  border-radius: 0.375rem;
+}
+
+.swatch {
+  display: inline-block;
+  width: 0.9rem;
+  height: 0.9rem;
+  border-radius: 50%;
+  border: 1px solid var(--muted);
 }
