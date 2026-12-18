@@ -5,14 +5,13 @@ import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
 import { api } from "@/lib/client/api";
+import { amountPattern } from "@/lib/client/currencies";
 import { useGroup } from "@/lib/client/group";
 import { trimDecimal } from "@/lib/client/money";
 import type { Category, Expense, Page, Participant, SplitMethod } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
-/** What the API takes for an amount (schemas.py _AMOUNT). */
-const AMOUNT = "[0-9]{1,16}(\\.[0-9]{1,2})?";
 /** What the API takes for a percentage or a share count (schemas.py _WEIGHT). */
 const WEIGHT = "[0-9]{1,8}(\\.[0-9]{1,4})?";
 const MAX_PAYERS = 10;
@@ -97,6 +96,8 @@ function Fields({
   const { workspace } = useWorkspace();
   const { group } = useGroup();
   const currency = expense?.amount.currency ?? workspace.base_currency;
+  // What the API takes for an amount in this currency (no decimals for JPY).
+  const amountRule = amountPattern(currency);
   const firstPayer = people.some((p) => p.user_id === userId) ? userId : (people[0]?.user_id ?? "");
 
   const initialShares = (): Shares =>
@@ -209,7 +210,7 @@ function Fields({
           name="amount"
           required
           inputMode="decimal"
-          pattern={AMOUNT}
+          pattern={amountRule}
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
         />
@@ -272,7 +273,7 @@ function Fields({
                   aria-label={`Payer ${index + 1} paid`}
                   required
                   inputMode="decimal"
-                  pattern={AMOUNT}
+                  pattern={amountRule}
                   value={payer.amount}
                   onChange={(e) => setPayer(index, { amount: e.target.value })}
                 />
@@ -330,7 +331,7 @@ function Fields({
                 aria-label={`${input} for ${p.display_name}`}
                 required
                 inputMode="decimal"
-                pattern={method === "exact" ? AMOUNT : WEIGHT}
+                pattern={method === "exact" ? amountRule : WEIGHT}
                 value={shares[p.user_id].value}
                 onChange={(e) => setShare(p.user_id, { value: e.target.value })}
               />

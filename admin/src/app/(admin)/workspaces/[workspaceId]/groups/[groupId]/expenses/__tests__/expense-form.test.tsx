@@ -113,6 +113,24 @@ describe("expense form", () => {
     });
   });
 
+  it("takes no decimals in a JPY amount", async () => {
+    routes();
+    render(
+      <WorkspaceContext.Provider value={{ workspace: workspace({ base_currency: "JPY" }), reload: vi.fn() }}>
+        <GroupContext.Provider value={{ group: group(), oversight: false, readQuery: "", reload: vi.fn() }}>
+          <ExpenseForm userId="me" />
+        </GroupContext.Provider>
+      </WorkspaceContext.Provider>,
+    );
+    const amount = (await screen.findByLabelText("Amount (JPY)")) as HTMLInputElement;
+    const user = userEvent.setup();
+    await user.type(amount, "1200.50");
+    expect(amount.validity.patternMismatch).toBe(true);
+    await user.clear(amount);
+    await user.type(amount, "1200");
+    expect(amount.validity.patternMismatch).toBe(false);
+  });
+
   it("sends each person's percentage and each payer's amount", async () => {
     const calls = routes();
     render(wrap(<ExpenseForm userId="me" />));
