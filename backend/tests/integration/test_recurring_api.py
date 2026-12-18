@@ -6,6 +6,8 @@ from typing import Any
 
 import httpx2
 import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from qrza.modules.recurring.api import routes
 
@@ -344,6 +346,39 @@ async def test_one_person_sets_up_at_most_10_in_a_group(api: Api, team: Team) ->
     await created(api, team, group, team.owner, plan(template(team.owner, team.owner)))
     assert (await api.call("DELETE", one(team, made[0]["id"]), team.member)).status_code == 204
     await created(api, team, group, team.member, mine)
+
+
+async def seed_running(seed: AsyncEngine, team: Team, group: str, who: Person, n: int) -> None:
+    """``n`` templates of ``who`` not due for a month, triggers off (past the caps)."""
+    async with seed.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(
+            text(
+                "INSERT INTO qrza.recurring_expenses (workspace_id, group_id, created_by,"
+                " template, rule, interval_count, start_date, next_occurrence)"
+                " SELECT :ws, :g, :by, '{}', 'monthly', 1, d, d"
+                " FROM generate_series(1, CAST(:n AS integer)),"
+                " (SELECT (now() AT TIME ZONE 'UTC')::date + 30 AS d) day"
+            ),
+            {"ws": team.id, "g": uuid.UUID(group), "by": who.id, "n": n},
+        )
+
+
+async def test_a_workspace_holds_at_most_200_and_one_person_30_across_groups(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    group = await trip(api, team)
+    elsewhere = await create_group(api, team, team.owner, "Elsewhere")
+    await seed_running(seed, team, elsewhere, team.member, 30)
+    mine = plan(template(team.member, team.member, team.other))
+    assert codes(await create(api, team, group, team.member, mine)) == [
+        (409, "recurring_workspace_creator_limit")
+    ]
+    await seed_running(seed, team, elsewhere, team.other, 170)
+    owners = plan(template(team.owner, team.owner))
+    assert codes(await create(api, team, group, team.owner, owners)) == [
+        (409, "recurring_workspace_limit")
+    ]
 
 
 async def test_writes_are_rate_limited_per_user(

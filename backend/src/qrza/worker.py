@@ -8,10 +8,13 @@ import asyncio
 import secrets
 import smtplib
 import uuid
+from functools import cache
 from typing import Any
 
 from celery import Celery, Task
 from celery.signals import worker_init
+from redis import Redis
+from redis.exceptions import RedisError
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
@@ -50,6 +53,7 @@ from qrza.modules.recurring.public import (
     Job,
     due_jobs,
     post_due,
+    record_gave_up,
 )
 from qrza.modules.recurring.public import QUEUE as RECURRING_QUEUE
 
@@ -214,8 +218,32 @@ def deliver_notification(self: Task[..., None], notification_id: str, user_id: s
         ) from None
 
 
-# Retries of an upload check after object storage failed (same backoff as mail).
+# Retries of an upload check after object storage or the database failed in a
+# way that may pass (same backoff as mail).
 CHECK_MAX_RETRIES = 5
+CHECK_RETRYABLE: tuple[type[BaseException], ...] = (
+    StorageError,
+    OperationalError,
+    InterfaceError,
+    OSError,
+)
+
+
+class TransientCheckError(RuntimeError):
+    """A database failure of an upload check, by type only, for Celery's retry."""
+
+
+def _check_retryable(error: BaseException) -> bool:
+    """Storage errors, and database errors of the connection or server rather
+    than of the statement (a dropped connection, a restart, a pooler hiccup)."""
+    if isinstance(error, CHECK_RETRYABLE):
+        return True
+    return isinstance(error, DBAPIError) and error.connection_invalidated
+
+
+def _reason(error: BaseException) -> str:
+    # A storage error carries only a code; a database error's text can carry SQL.
+    return str(error) if isinstance(error, StorageError) else type(error).__name__
 
 
 async def _check(request: CheckRequest) -> None:
@@ -234,21 +262,25 @@ def check_uploaded_file(
 ) -> None:
     """Check one uploaded file as its uploader and mark it ready or quarantined
     (queued by the API once the upload's completion committed). Storage errors
-    are retried with backoff; after the last one the file stays uploaded and
-    completing it again queues a new check. Only ids travel, hidden all the same.
+    and transient database errors are retried with backoff; after the last one
+    the file stays uploaded and completing it again queues a new check. Only
+    ids travel, hidden all the same.
     """
     request = CheckRequest(uuid.UUID(file_id), uuid.UUID(user_id), uuid.UUID(workspace_id))
     retries: int = self.request.retries
     try:
         asyncio.run(_check(request))
-    except StorageError as error:
+    except Exception as error:
+        if not _check_retryable(error):
+            raise
+        reason = _reason(error)
         if retries >= CHECK_MAX_RETRIES:
-            log.error("upload_check_gave_up", error=str(error), attempts=retries + 1)
+            log.error("upload_check_gave_up", error=reason, attempts=retries + 1)
             return
-        log.warning("upload_check_retrying", error=str(error), attempt=retries + 1)
+        log.warning("upload_check_retrying", error=reason, attempt=retries + 1)
         hidden: dict[str, Any] = {"argsrepr": "()", "kwargsrepr": "{...}"}
         raise self.retry(
-            exc=error,
+            exc=error if isinstance(error, StorageError) else TransientCheckError(reason),
             countdown=mail_retry_countdown(retries),
             max_retries=CHECK_MAX_RETRIES,
             **hidden,
@@ -293,24 +325,69 @@ async def _occurrence(job: Job) -> None:
         await engine.dispose()
 
 
+async def _gave_up(job: Job) -> None:
+    engine = create_engine(settings)
+    try:
+        await record_gave_up(_recurring_sessions(engine), job)
+    finally:
+        await engine.dispose()
+
+
+# A due template is queued once, until its task finishes: beat scans every 15
+# minutes, and while the queue is behind, a template still due would otherwise
+# be queued again on every scan. The mark expires by itself in case a task is
+# lost; a retry keeps it.
+QUEUED_MARK_SECONDS = 3600
+_QUEUED_PREFIX = "qrza:recurring:queued:"
+
+
+@cache
+def _marks() -> Redis:
+    return Redis.from_url(settings.redis_url)
+
+
+def _mark_queued(recurring_id: uuid.UUID) -> bool:
+    """Mark the template queued; False when it already is."""
+    key = _QUEUED_PREFIX + str(recurring_id)
+    return bool(_marks().set(key, "1", nx=True, ex=QUEUED_MARK_SECONDS))
+
+
+def _clear_queued(recurring_id: uuid.UUID) -> None:
+    """Its task finished: the next scan may queue it again. Best effort: if Redis
+    is gone, the mark expires by itself."""
+    try:
+        _marks().delete(_QUEUED_PREFIX + str(recurring_id))
+    except (RedisError, OSError) as error:
+        log.warning("recurring_mark_not_cleared", error=type(error).__name__)
+
+
 @celery_app.task(name=RUN_TASK, ignore_result=True)
 def run_recurring() -> None:
-    """Queue one occurrence task per due recurring expense (run by beat). Only ids
-    travel, hidden from events all the same."""
+    """Queue one occurrence task per due recurring expense (run by beat), unless
+    one is queued for it already. Only ids travel, hidden from events all the
+    same."""
     jobs = asyncio.run(_due())
+    queued = 0
     for job in jobs:
-        celery_app.send_task(
-            OCCURRENCE_TASK,
-            kwargs={
-                "recurring_id": str(job.recurring_id),
-                "workspace_id": str(job.workspace_id),
-                "user_id": str(job.user_id),
-            },
-            queue=RECURRING_QUEUE,
-            argsrepr="()",
-            kwargsrepr="{...}",
-        )
-    log.info("recurring_queued", count=len(jobs))
+        if not _mark_queued(job.recurring_id):
+            continue
+        try:
+            celery_app.send_task(
+                OCCURRENCE_TASK,
+                kwargs={
+                    "recurring_id": str(job.recurring_id),
+                    "workspace_id": str(job.workspace_id),
+                    "user_id": str(job.user_id),
+                },
+                queue=RECURRING_QUEUE,
+                argsrepr="()",
+                kwargsrepr="{...}",
+            )
+        except Exception:
+            _clear_queued(job.recurring_id)
+            raise
+        queued += 1
+    log.info("recurring_queued", count=queued, already_queued=len(jobs) - queued)
 
 
 @celery_app.task(
@@ -321,16 +398,23 @@ def create_recurring_occurrence(
 ) -> None:
     """Post a recurring expense's due occurrences as its creator, in its workspace.
     Database and connection errors are retried with backoff; anything posted
-    before one is rolled back, so a retry starts clean."""
+    before one is rolled back, so a retry starts clean. After the last retry one
+    failure is counted, so a template that fails every time is paused in the end."""
     job = Job(uuid.UUID(recurring_id), uuid.UUID(workspace_id), uuid.UUID(user_id))
     retries: int = self.request.retries
     try:
         asyncio.run(_occurrence(job))
     except Exception as error:
         if not transient(error):
+            _clear_queued(job.recurring_id)
             raise
         if retries >= RECURRING_MAX_RETRIES:
             log.error("recurring_gave_up", error=type(error).__name__, attempts=retries + 1)
+            try:
+                asyncio.run(_gave_up(job))
+            except Exception as failed:  # the database may still be down: log only
+                log.error("recurring_failure_not_counted", error=type(failed).__name__)
+            _clear_queued(job.recurring_id)
             return
         log.warning("recurring_retrying", error=type(error).__name__, attempt=retries + 1)
         hidden: dict[str, Any] = {"argsrepr": "()", "kwargsrepr": "{...}"}
@@ -340,6 +424,7 @@ def create_recurring_occurrence(
             max_retries=RECURRING_MAX_RETRIES,
             **hidden,
         ) from None
+    _clear_queued(job.recurring_id)
 
 
 # Celery's CLI looks for ``app`` or ``celery`` on the module given with -A.
