@@ -105,7 +105,7 @@ function GroupDetails() {
       </label>
       <label>
         Description
-        <textarea name="description" maxLength={500} rows={2} defaultValue={group.description ?? ""} />
+        <input name="description" maxLength={500} defaultValue={group.description ?? ""} />
       </label>
       {error !== null && <ErrorText error={error} />}
       <div className="row">

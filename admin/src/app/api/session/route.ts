@@ -17,7 +17,13 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     clearTokens(response);
     return response;
   }
-  const response = await relay(result.response, ["content-type"]);
+  let response: NextResponse;
+  try {
+    response = await relay(result.response, ["content-type"]);
+  } catch {
+    // The answer broke off mid-body; a refreshed pair must still be stored.
+    response = problem(502, "api_unreachable");
+  }
   if (result.refreshed) setTokens(response, result.refreshed);
   return response;
 }
