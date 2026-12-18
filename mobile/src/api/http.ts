@@ -114,7 +114,11 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     options.signal?.removeEventListener("abort", onAbort);
   }
 
-  if (response.status === 204) return undefined as T;
+  // 204, and a 202 "accepted" that carries no body (mails sent in the
+  // background), are answers with nothing to read.
+  if (response.status === 204 || (response.status === 202 && text === "")) {
+    return undefined as T;
+  }
   const data = parseJson(text);
   if (response.ok) {
     // A success the app cannot read is not a success.

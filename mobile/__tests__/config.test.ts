@@ -1,3 +1,4 @@
+import { linkHost, withAppLinks } from "../app.config";
 import { resolveApiUrl } from "../src/config";
 
 describe("resolveApiUrl", () => {
@@ -24,4 +25,33 @@ describe("resolveApiUrl", () => {
   it("keeps a path prefix without its trailing slash", () => {
     expect(resolveApiUrl(" https://example.com/qrza/ ", false)).toBe("https://example.com/qrza");
   });
+});
+
+describe("app links", () => {
+  const base = { name: "QRZA", slug: "qrza" };
+
+  it("adds nothing without a host", () => {
+    expect(linkHost(undefined)).toBeNull();
+    expect(linkHost("  ")).toBeNull();
+    expect(withAppLinks(base, null)).toEqual(base);
+  });
+
+  it("claims the three mail paths on the host", () => {
+    const config = withAppLinks(base, linkHost("App.Example.com"));
+    expect(config.ios?.associatedDomains).toEqual(["applinks:app.example.com"]);
+    const filter = config.android?.intentFilters?.[0];
+    expect(filter?.autoVerify).toBe(true);
+    expect(filter?.data).toEqual([
+      { scheme: "https", host: "app.example.com", path: "/verify-email" },
+      { scheme: "https", host: "app.example.com", path: "/reset-password" },
+      { scheme: "https", host: "app.example.com", path: "/group-invite" },
+    ]);
+  });
+
+  it.each(["https://app.example.com", "app.example.com/x", "*.example.com", "localhost", "a b.com"])(
+    "refuses %s",
+    (value) => {
+      expect(() => linkHost(value)).toThrow("QRZA_APP_LINK_HOST");
+    },
+  );
 });

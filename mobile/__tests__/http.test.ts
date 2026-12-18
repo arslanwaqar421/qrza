@@ -79,6 +79,16 @@ describe("request", () => {
     expect(fetchMock.mock.calls[1][1].headers).not.toHaveProperty("Idempotency-Key");
   });
 
+  it("answers undefined for a 202 with no body", async () => {
+    respond(202);
+    await expect(request("/auth/password/forgot", { method: "POST", body: {} })).resolves.toBeUndefined();
+  });
+
+  it("still reads a 202 that carries a body", async () => {
+    respond(202, { id: "x" });
+    await expect(request("/x", { method: "POST" })).resolves.toEqual({ id: "x" });
+  });
+
   it("answers undefined for 204", async () => {
     respond(204);
     await expect(request("/auth/logout", { method: "POST" })).resolves.toBeUndefined();
