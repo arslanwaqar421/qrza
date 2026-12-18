@@ -638,16 +638,27 @@ async def test_custom_categories_follow_roles_and_workspaces(
         name="Office",
         me=team["owner"],
     )
+    # Members add categories too (0010); viewers never do.
+    await run(
+        app_sessions,
+        insert,
+        user=team["member"],
+        workspace=ws,
+        id=uuid.uuid4(),
+        ws=ws,
+        name="Snacks",
+        me=team["member"],
+    )
     with pytest.raises(DBAPIError, match="row-level security"):
         await run(
             app_sessions,
             insert,
-            user=team["member"],
+            user=team["viewer"],
             workspace=ws,
             id=uuid.uuid4(),
             ws=ws,
-            name="Snacks",
-            me=team["member"],
+            name="Stationery",
+            me=team["viewer"],
         )
     # Same name as a live category in this workspace is refused.
     with pytest.raises(DBAPIError, match="uq_categories_active_name"):

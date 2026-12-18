@@ -609,15 +609,22 @@ async def test_only_author_or_admin_edits_and_header_follows_revisions(
 async def test_archived_group_takes_no_expenses_or_settlements(
     app_sessions: Sessions, team: Team
 ) -> None:
+    """A group with open debts cannot be archived (so none is left to settle in an
+    archived one), and an archived group takes no expense."""
     expense = await post_expense(app_sessions, team, team.ali, dinner(team))
     [debt] = await debts_of(app_sessions, team, team.bilal, expense)
-    await run(
+    archive = "UPDATE groups SET status = 'archived' WHERE id = :g"
+    with pytest.raises(DBAPIError, match="open_balances"):
+        await run(app_sessions, archive, user=team.ali, workspace=team.ws, g=team.group)
+    await revise(
         app_sessions,
-        "UPDATE groups SET status = 'archived' WHERE id = :g",
-        user=team.ali,
-        workspace=team.ws,
-        g=team.group,
+        team,
+        team.ali,
+        Draft(amount="0.00", payers={}, shares={}, debts=[], expense_id=expense),
+        kind="reversal",
+        reason="archiving",
     )
+    await run(app_sessions, archive, user=team.ali, workspace=team.ws, g=team.group)
     with pytest.raises(DBAPIError, match="archived"):
         await post_expense(app_sessions, team, team.ali, lunch(team))
     with pytest.raises(DBAPIError, match="archived"):
