@@ -122,6 +122,9 @@ describe("groups API and rules", () => {
     expect(found.map((g) => g.id)).toEqual(["g1", "g2"]);
     expect(calls).toBe(2);
     expect(mockSession.authorized.mock.calls[0][0]).toBe("/workspaces/w%2F1/groups");
+    // The first page asks for no offset; the next one starts where the server said.
+    expect(mockSession.authorized.mock.calls[0][1]?.query).toEqual({ limit: 200 });
+    expect(mockSession.authorized.mock.calls[1][1]?.query).toEqual({ limit: 200, offset: 200 });
   });
 
   it("stops after 10 pages when the next page never ends", async () => {

@@ -2,7 +2,8 @@
 
 import { session } from "../auth/session";
 import { segment } from "./http";
-import { getWorkspace, type Page, type Workspace } from "./workspaces";
+import { allPages } from "./paging";
+import { getWorkspace, type Workspace } from "./workspaces";
 
 export type Group = {
   id: string;
@@ -24,26 +25,13 @@ export type GroupChanges = Partial<NewGroup>;
 export const GROUP_NAME_MAX = 80;
 export const GROUP_DESCRIPTION_MAX = 500;
 
-const PAGE_LIMIT = 200;
-const MAX_PAGES = 10;
-
 const groupsOf = (workspaceId: string) => `/workspaces/${segment(workspaceId)}/groups`;
 const groupPath = (workspaceId: string, groupId: string) =>
   `${groupsOf(workspaceId)}/${segment(groupId)}`;
 
 /** The groups the signed-in person is in. */
-export async function listGroups(workspaceId: string, signal?: AbortSignal): Promise<Group[]> {
-  const found: Group[] = [];
-  let offset: number | null = 0;
-  for (let page = 0; page < MAX_PAGES && offset !== null; page += 1) {
-    const result: Page<Group> = await session.authorized<Page<Group>>(groupsOf(workspaceId), {
-      query: { limit: PAGE_LIMIT, offset },
-      signal,
-    });
-    found.push(...result.items);
-    offset = result.next_offset;
-  }
-  return found;
+export function listGroups(workspaceId: string, signal?: AbortSignal): Promise<Group[]> {
+  return allPages<Group>(groupsOf(workspaceId), signal);
 }
 
 export function getGroup(workspaceId: string, groupId: string, signal?: AbortSignal) {
