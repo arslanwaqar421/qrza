@@ -1,7 +1,7 @@
 """The workspace role matrix (API spec), as pure rules.
 
-The Owner role only moves through an ownership transfer, which comes later, so
-no rule here grants it or takes it away.
+The Owner role only moves through an ownership transfer (service.transfers),
+so no rule here grants it or takes it away.
 """
 
 GRANTABLE = ("admin", "member", "viewer")

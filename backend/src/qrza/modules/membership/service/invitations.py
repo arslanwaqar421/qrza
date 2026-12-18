@@ -15,7 +15,7 @@ invitations they can no longer issue. Only the Owner revokes an Admin invitation
 
 import uuid
 from dataclasses import asdict
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -76,7 +76,7 @@ async def create_invitation(scope: WorkspaceScope, new: NewInvitation) -> Issued
             token_hash=hashed,
             role=new.role,
             max_uses=1 if new.kind == "email" else new.max_uses,
-            expires_at=datetime.now(UTC) + timedelta(days=new.expires_in_days),
+            expires_in_days=new.expires_in_days,
         )
     invitation = _invitation(row)
     log.info(
