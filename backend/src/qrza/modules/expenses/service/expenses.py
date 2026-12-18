@@ -13,6 +13,9 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
+from sqlalchemy.exc import DBAPIError
+
+from qrza.core.db import db_constraint
 from qrza.core.money import Money, MoneyError, currency_exponent, scaled_integer
 from qrza.core.paging import split_page
 from qrza.modules.debts.public import AllocationError, Debt, allocate_debts
@@ -20,6 +23,7 @@ from qrza.modules.expenses.domain.drafts import ExpenseDraft
 from qrza.modules.expenses.domain.errors import (
     ExpenseNotFoundError,
     ExpensePermissionError,
+    IdempotencyKeyReusedError,
     InvalidExpenseError,
 )
 from qrza.modules.expenses.domain.splits import Share, SplitError, calculate_shares
@@ -33,7 +37,7 @@ from qrza.modules.expenses.domain.views import (
     RevisionView,
     SplitLine,
 )
-from qrza.modules.expenses.repo import reads
+from qrza.modules.expenses.repo import ledger, reads
 from qrza.modules.expenses.service import posting
 from qrza.modules.groups.public import (
     active_participant_ids,
@@ -53,6 +57,7 @@ FUTURE_DATE_DAYS = 1
 _FURTHEST_AHEAD = timedelta(hours=14)
 # Nothing is dated before this.
 EARLIEST_DATE = date(2000, 1, 1)
+_IDEMPOTENCY_CONSTRAINT = "uq_expenses_idempotency"
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,14 +250,58 @@ async def preview_split(
     return SplitPreview(shares, debts)
 
 
+@dataclass(frozen=True, slots=True)
+class Created:
+    detail: ExpenseDetail
+    replayed: bool
+
+
+async def _replay(
+    scope: WorkspaceScope, earlier: ledger.KeyedExpense, request_hash: bytes
+) -> Created:
+    """The caller's earlier expense with this key, as it stands now, when the
+    request is the same; IdempotencyKeyReusedError when it is not."""
+    if earlier.request_hash != request_hash:
+        raise IdempotencyKeyReusedError
+    return Created(await _detail(scope, earlier.id), replayed=True)
+
+
 async def create_expense(
-    scope: WorkspaceScope, group_id: uuid.UUID, draft: ExpenseDraft
-) -> ExpenseDetail:
+    scope: WorkspaceScope,
+    group_id: uuid.UUID,
+    draft: ExpenseDraft,
+    idempotency: ledger.Idempotency | None = None,
+) -> Created:
+    """Post a new expense, or with an Idempotency-Key replay the caller's earlier
+    one made with the same key and request (keys are per user and workspace)."""
+    session = scope.session
+    if idempotency is not None:
+        # A retry still in flight waits here for the first request to commit,
+        # then replays it.
+        await ledger.lock_key(session, idempotency.key)
+        earlier = await ledger.by_key(session, idempotency.key)
+        if earlier is not None:
+            return await _replay(scope, earlier, idempotency.request_hash)
     _require_writer(scope)
     await writable_group(scope, group_id)
     _check_date(draft)
-    expense_id = await posting.post_expense(scope.session, scope.workspace_id, group_id, draft)
-    return await _detail(scope, expense_id)
+    if idempotency is None:
+        expense_id = await posting.post_expense(session, scope.workspace_id, group_id, draft)
+        return Created(await _detail(scope, expense_id), replayed=False)
+    try:
+        async with session.begin_nested():
+            expense_id = await posting.post_expense(
+                session, scope.workspace_id, group_id, draft, idempotency=idempotency
+            )
+    except DBAPIError as error:
+        if db_constraint(error) != _IDEMPOTENCY_CONSTRAINT:
+            raise
+        # Another request with this key won the race: replay or refuse it.
+        raced = await ledger.by_key(session, idempotency.key)
+        if raced is None:  # made in a group the caller no longer sees
+            raise IdempotencyKeyReusedError from error
+        return await _replay(scope, raced, idempotency.request_hash)
+    return Created(await _detail(scope, expense_id), replayed=False)
 
 
 async def _editable(scope: WorkspaceScope, expense_id: uuid.UUID) -> reads.SummaryRow:

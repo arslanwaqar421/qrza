@@ -176,6 +176,10 @@ async def create_invitation(
     except MembershipError as error:
         await refund(redis, reservation)
         raise _api_error(error) from None
+    except BaseException:
+        # Nothing was created, so the workspace's budget is not spent.
+        await refund(redis, reservation)
+        raise
     response.headers.update(NO_STORE)
     shown = _invitation(issued.invitation, datetime.now(UTC))
     return CreatedInvitationResponse(**shown.model_dump(), token=issued.token)
