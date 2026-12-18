@@ -17,10 +17,15 @@ none skipped, none past the end), one expense, linked to its date; a date
 already linked is not posted again, so a rerun posts nothing twice. Then
 ``next_occurrence`` moves past today, all in one transaction. A refusal by the
 expenses or groups module (the creator became a Viewer or left the group, a
-participant left, the group was archived, ...) keeps the failing date due and
+participant left, the category was archived, ...) keeps the failing date due and
 counts a failure; the third in a row pauses the template, and the database tells
-the creator (``recurring_failed``). A creator who is no longer an active member
-of the workspace, or whose account is no longer active, gets their template
+the creator (``recurring_failed``). So does a refusal by the database itself that
+neither module names (a data or integrity check, a privilege check or a raised
+exception: ``database_refused``), and a task that gave up after its retries
+(``record_gave_up``: ``retries_exhausted``), so no template fails forever. An
+archived group or workspace pauses the template at once, with that reason and
+no notice: retrying cannot help until it is unarchived. A creator who is no
+longer an active member of the workspace, or whose account is no longer active, gets their template
 paused without a notice: they can no longer open it. So does one whose template
 has nothing to post but who may no longer write in the group (its skipped dates
 could not be tidied, and the run would fail every time). Other database and
@@ -57,6 +62,17 @@ CREATOR_LEFT = "creator_left"
 CREATOR_INACTIVE = "creator_inactive"
 CREATOR_NO_ACCESS = "creator_no_access"
 GROUP_ARCHIVED = "group_archived"
+WORKSPACE_ARCHIVED = "workspace_archived"
+# Refusals that stay until someone acts: paused at once, not retried.
+_PAUSE_AT_ONCE = frozenset({GROUP_ARCHIVED, WORKSPACE_ARCHIVED})
+DATABASE_REFUSED = "database_refused"
+RETRIES_EXHAUSTED = "retries_exhausted"
+# SQLSTATEs (or their classes) of a database refusal that a rerun meets again:
+# data exceptions, integrity violations, a raised exception, no data found and
+# insufficient privilege. Connection, serialization and deadlock errors are not
+# among them; they propagate for the task to retry.
+_REFUSAL_CLASSES = ("22", "23")
+_REFUSAL_STATES = frozenset({"P0001", "P0002", "42501"})
 
 Sessions = async_sessionmaker[AsyncSession]
 
@@ -77,6 +93,12 @@ async def due_jobs(sessions: Sessions, limit: int = DUE_BATCH) -> list[Job]:
     return [Job(r.id, r.workspace_id, r.created_by) for r in rows]
 
 
+def _refused(error: DBAPIError) -> bool:
+    """Whether the database refused the statement for good (see ``_REFUSAL_CLASSES``)."""
+    state = sqlstate(error) or ""
+    return state[:2] in _REFUSAL_CLASSES or state in _REFUSAL_STATES
+
+
 async def _post_one(scope: WorkspaceScope, row: repo.TemplateRow, day: date) -> str | None:
     """Post the occurrence of ``day``; the refusal's code, or None once posted."""
     try:
@@ -88,7 +110,30 @@ async def _post_one(scope: WorkspaceScope, row: repo.TemplateRow, day: date) -> 
         return error.code
     except ValidationError:
         return "invalid_template"
+    except DBAPIError as error:
+        if not _refused(error):
+            raise
+        log.warning("recurring_database_refused", recurring_id=str(row.id), state=sqlstate(error))
+        return DATABASE_REFUSED
     return None
+
+
+async def _count_failure(
+    session: AsyncSession, row: repo.TemplateRow, code: str, due_on: date
+) -> None:
+    """One more failure in a row, ``due_on`` kept due; the third pauses it, and the
+    database then tells the creator."""
+    failures = min(row.failure_count + 1, MAX_FAILURES)
+    paused = {"status": "paused"} if failures >= MAX_FAILURES else {}
+    await repo.update(
+        session,
+        row.id,
+        next_occurrence=due_on,
+        failure_count=failures,
+        last_error_code=code,
+        **paused,
+    )
+    log.info("recurring_failed", recurring_id=str(row.id), code=code, failures=failures)
 
 
 async def post_due(sessions: Sessions, job: Job, *, on: date | None = None) -> None:
@@ -119,17 +164,10 @@ async def post_due(sessions: Sessions, job: Job, *, on: date | None = None) -> N
             code = await _post_one(scope, row, day)
             if code is None:
                 continue
-            failures = min(row.failure_count + 1, MAX_FAILURES)
-            paused = {"status": "paused"} if failures >= MAX_FAILURES else {}
-            await repo.update(
-                session,
-                row.id,
-                next_occurrence=day,
-                failure_count=failures,
-                last_error_code=code,
-                **paused,
-            )
-            log.info("recurring_failed", recurring_id=str(row.id), code=code, failures=failures)
+            if code in _PAUSE_AT_ONCE:
+                await _pause(session, row.id, code, next_occurrence=day)
+            else:
+                await _count_failure(session, row, code, day)
             return
         following = schedule.next_unskipped(day_now + timedelta(days=1), skipped)
         kept = sorted(d for d in skipped if d > following)
@@ -158,7 +196,34 @@ async def post_due(sessions: Sessions, job: Job, *, on: date | None = None) -> N
                 raise
 
 
-async def _pause(session: AsyncSession, recurring_id: uuid.UUID, reason: str) -> None:
-    """Pause without a notice (the guard lets a creator who lost access do this)."""
-    await repo.update(session, recurring_id, status="paused", last_error_code=reason)
+async def record_gave_up(sessions: Sessions, job: Job, *, on: date | None = None) -> None:
+    """Count one failure for a template whose task gave up after its retries
+    (database or connection errors every time), as its creator: the third in a
+    row pauses it, as a refusal would. Nothing for a template that is no longer
+    active and due, or not the job's creator's."""
+    day_now = on or today()
+    context = TenantContext(user_id=job.user_id, workspace_id=job.workspace_id)
+    async with tenant_session(sessions, context) as session:
+        row = await repo.one(session, job.recurring_id, lock=True)
+        if (
+            row is None
+            or row.status != "active"
+            or row.created_by != job.user_id
+            or row.next_occurrence > day_now
+        ):
+            return
+        await _count_failure(session, row, RETRIES_EXHAUSTED, row.next_occurrence)
+
+
+async def _pause(
+    session: AsyncSession,
+    recurring_id: uuid.UUID,
+    reason: str,
+    *,
+    next_occurrence: date | None = None,
+) -> None:
+    """Pause without a notice (the guard lets a creator who lost access do this);
+    ``next_occurrence``: the date that is still due, if it moved."""
+    moved = {"next_occurrence": next_occurrence} if next_occurrence is not None else {}
+    await repo.update(session, recurring_id, status="paused", last_error_code=reason, **moved)
     log.info("recurring_paused", recurring_id=str(recurring_id), reason=reason)
