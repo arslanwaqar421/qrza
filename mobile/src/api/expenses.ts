@@ -178,14 +178,20 @@ function ifMatchFor(expense: Pick<Expense, "revision_no">): string {
   return `"${revision}"`;
 }
 
+/**
+ * Add an expense to a group. The key makes a retry of the same create (after
+ * a lost reply, say) apply once: the API answers a replay with the expense it
+ * already made.
+ */
 export function createExpense(
   workspaceId: string,
   groupId: string,
   body: ExpenseInput,
+  idempotencyKey: string,
 ): Promise<Expense> {
   return session.authorized<Expense>(
     `${workspacePath(workspaceId)}/groups/${segment(groupId)}/expenses`,
-    { method: "POST", body },
+    { method: "POST", body, idempotencyKey },
   );
 }
 

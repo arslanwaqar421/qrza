@@ -26,12 +26,15 @@ const body: ExpenseInput = {
 };
 
 describe("adding and editing expenses", () => {
-  it("creates an expense in the group, with encoded ids", async () => {
+  it("creates an expense in the group with its idempotency key, with encoded ids", async () => {
     mockAuthorized.mockResolvedValue({ id: "e1" });
-    await expect(createExpense("w/1", "g?1", body)).resolves.toEqual({ id: "e1" });
+    await expect(createExpense("w/1", "g?1", body, "key_0123456789abcdef")).resolves.toEqual({
+      id: "e1",
+    });
     expect(mockAuthorized).toHaveBeenCalledWith("/workspaces/w%2F1/groups/g%3F1/expenses", {
       method: "POST",
       body,
+      idempotencyKey: "key_0123456789abcdef",
     });
   });
 

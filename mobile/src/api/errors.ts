@@ -86,6 +86,9 @@ const MESSAGES = new Map<string, string>(
     expense_reversed: "This expense has been reversed, so it can't be changed.",
     invalid_expense: "Some details of this expense aren't right. Check them and try again.",
     invalid_money: "An amount isn't right. Check the amounts and try again.",
+    // Not an API code: the add-expense screen's name for idempotency_key_reused.
+    expense_already_saved:
+      "An expense from this screen was already saved. Check the group's expenses before adding another.",
   }),
 );
 
