@@ -66,7 +66,12 @@ const MESSAGES = new Map<string, string>(
     currency_locked: "The currency can't change once the workspace has expenses.",
     personal_workspace: "Your personal workspace can't be archived or shared.",
     owner_cannot_leave: "The Owner can't leave or be removed from the workspace.",
-    open_balances: "Settle the open balances in this workspace's groups first.",
+    open_balances: "Open balances have to be settled or written off first.",
+    group_archived: "This group is archived, so it can't be changed.",
+    already_participant: "This person is already in the group.",
+    not_workspace_member: "Only members of this workspace can be added to a group.",
+    remove_self: "To take yourself out of a group, leave it instead.",
+    last_manager: "The group needs another manager before its last manager leaves.",
     invitation_not_pending: "Only a pending invitation can be revoked.",
     invitation_invalid: "This invitation code isn't valid. Ask for a new one.",
     email_unverified:

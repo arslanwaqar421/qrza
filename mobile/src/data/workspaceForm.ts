@@ -5,25 +5,14 @@ import {
   type Workspace,
   type WorkspaceChanges,
 } from "../api/workspaces";
-
-const CONTROL = /\p{C}/u;
+import { descriptionError, nameError } from "./textRules";
 
 export function workspaceNameError(value: string): string | undefined {
-  const name = value.trim();
-  if (!name) return "Enter a name.";
-  if ([...name].length > WORKSPACE_NAME_MAX) return `Use at most ${WORKSPACE_NAME_MAX} characters.`;
-  if (CONTROL.test(name)) return "Remove hidden or control characters.";
-  return undefined;
+  return nameError(value, WORKSPACE_NAME_MAX);
 }
 
 export function workspaceDescriptionError(value: string): string | undefined {
-  const text = value.trim();
-  if ([...text].length > WORKSPACE_DESCRIPTION_MAX) {
-    return `Use at most ${WORKSPACE_DESCRIPTION_MAX} characters.`;
-  }
-  // Line breaks are control characters too, and the API refuses them.
-  if (CONTROL.test(text)) return "Use one line, without hidden characters.";
-  return undefined;
+  return descriptionError(value, WORKSPACE_DESCRIPTION_MAX);
 }
 
 export const POLICY_OPTIONS = [
