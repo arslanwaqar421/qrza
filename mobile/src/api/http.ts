@@ -2,13 +2,15 @@
  * The one place the app talks HTTP to the QRZA API.
  *
  * - Every request has a timeout and goes to API_URL + /api/v1.
- * - JSON in, JSON out; Problem Details answers become ApiError, anything that
- *   never answered becomes NetworkError.
+ * - JSON in, JSON out; Problem Details answers become ApiError, a success
+ *   whose body is not JSON becomes ApiError "bad_response", anything that never
+ *   answered in full (offline, timeout, a broken body) becomes NetworkError,
+ *   and a request the caller cancelled becomes AbortedError.
  * - Nothing here logs: requests carry tokens and personal data.
  */
 
 import { API_URL } from "../config";
-import { ApiError, type FieldError, NetworkError } from "./errors";
+import { AbortedError, ApiError, type FieldError, NetworkError } from "./errors";
 
 export const API_PREFIX = "/api/v1";
 export const REQUEST_TIMEOUT_MS = 15_000;
@@ -51,8 +53,7 @@ function toFieldErrors(value: unknown): FieldError[] {
     .slice(0, 50);
 }
 
-async function readJson(response: Response): Promise<unknown> {
-  const text = await response.text();
+function parseJson(text: string): unknown {
   if (!text) return null;
   try {
     return JSON.parse(text);
@@ -62,8 +63,17 @@ async function readJson(response: Response): Promise<unknown> {
 }
 
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const url = buildUrl(path, options.query);
+  if (options.signal?.aborted) throw new AbortedError();
+
+  // One controller for the timeout and the caller's signal, kept live until the
+  // whole body has been read.
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
   const onAbort = () => controller.abort();
   options.signal?.addEventListener("abort", onAbort);
 
@@ -72,24 +82,32 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   if (options.accessToken) headers.Authorization = `Bearer ${options.accessToken}`;
 
   let response: Response;
+  let text: string;
   try {
-    response = await fetch(buildUrl(path, options.query), {
+    response = await fetch(url, {
       method: options.method ?? "GET",
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       signal: controller.signal,
       credentials: "omit",
     });
+    text = response.status === 204 ? "" : await response.text();
   } catch {
-    throw new NetworkError(options.signal?.aborted ? "aborted" : "network_unavailable");
+    if (timedOut) throw new NetworkError("timeout");
+    if (options.signal?.aborted) throw new AbortedError();
+    throw new NetworkError("network_unavailable");
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", onAbort);
   }
 
   if (response.status === 204) return undefined as T;
-  const data = await readJson(response);
-  if (response.ok) return data as T;
+  const data = parseJson(text);
+  if (response.ok) {
+    // A success the app cannot read is not a success.
+    if (data === null) throw new ApiError(response.status, "bad_response", null);
+    return data as T;
+  }
 
   const problem = (typeof data === "object" && data !== null ? data : {}) as Record<
     string,

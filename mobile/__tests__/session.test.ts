@@ -71,6 +71,14 @@ function setup(
 
 const unauthenticated = () => new ApiError(401, "unauthenticated", null);
 
+function gate() {
+  let release: () => void = () => {};
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
 describe("Session", () => {
   it("is signed out at start when nothing is saved", async () => {
     const { session, calls } = setup(() => null);
@@ -244,6 +252,7 @@ describe("Session", () => {
     });
     await session.signIn("a@example.com", "pw");
     await session.signOutEverywhere();
+    await session.lastRevoke;
     expect(calls[1]).toEqual({
       path: "/auth/logout-all",
       options: { method: "POST", accessToken: "access-1" },
@@ -298,5 +307,169 @@ describe("Session", () => {
     unsubscribe();
     await session.signOut();
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    [429, "rate_limited"],
+    [503, "service_unavailable"],
+    [502, "http_502"],
+  ])("stays unreachable and keeps the saved token when restore gets %i", async (status, code) => {
+    const { session, store } = setup(
+      () => {
+        throw new ApiError(status, code, null);
+      },
+      { saved: "refresh-1" },
+    );
+    await session.restore();
+    expect(session.getState()).toEqual({ status: "unreachable" });
+    expect(store.value).toBe("refresh-1");
+  });
+
+  it("shares one restore between concurrent callers", async () => {
+    const { session, calls } = setup(
+      ({ path }) => {
+        if (path === "/auth/refresh") return tokens(2);
+        return profile;
+      },
+      { saved: "refresh-1" },
+    );
+    await Promise.all([session.restore(), session.restore()]);
+    expect(calls.map((c) => c.path)).toEqual(["/auth/refresh", "/me"]);
+    expect(session.getState()).toEqual({ status: "signedIn", user });
+  });
+
+  it("clears an unreadable keystore entry and starts signed out", async () => {
+    const { session, store } = setup(() => null, { saved: "refresh-1" });
+    store.readRefreshToken = async () => {
+      throw new Error("keystore unavailable");
+    };
+    await session.restore();
+    expect(session.getState()).toEqual({ status: "signedOut" });
+    expect(store.value).toBeNull();
+  });
+
+  it("refuses a sign-in answer without tokens or a user", async () => {
+    const { session, store } = setup(() => ({ ...tokens(1), user: { email: "a@example.com" } }));
+    await expect(session.signIn("a@example.com", "pw")).rejects.toMatchObject({
+      code: "bad_response",
+    });
+    expect(session.getState().status).toBe("loading");
+    expect(store.value).toBeNull();
+  });
+
+  it("refuses a refresh answer without a usable token", async () => {
+    const { session, store, advance } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      if (path === "/auth/refresh") return { ...tokens(2), expires_in: 0 };
+      return {};
+    });
+    await session.signIn("a@example.com", "pw");
+    advance(900_000);
+    await expect(session.authorized("/me")).rejects.toMatchObject({ code: "bad_response" });
+    expect(store.value).toBe("refresh-1");
+  });
+
+  it("signs out when the refreshed access token is refused too", async () => {
+    const { session, store, calls } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      if (path === "/auth/refresh") return tokens(2);
+      throw unauthenticated();
+    });
+    await session.signIn("a@example.com", "pw");
+    await expect(session.authorized("/me")).rejects.toBeInstanceOf(SignedOutError);
+    expect(calls.map((c) => c.path)).toEqual(["/auth/login", "/me", "/auth/refresh", "/me"]);
+    expect(session.getState()).toEqual({ status: "signedOut" });
+    expect(store.value).toBeNull();
+  });
+
+  it("passes a 401 with another code through without refreshing", async () => {
+    const { session, calls } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      throw new ApiError(401, "invalid_credentials", null);
+    });
+    await session.signIn("a@example.com", "pw");
+    await expect(session.authorized("/me/password")).rejects.toMatchObject({
+      status: 401,
+      code: "invalid_credentials",
+    });
+    expect(calls.map((c) => c.path)).toEqual(["/auth/login", "/me/password"]);
+    expect(session.getState().status).toBe("signedIn");
+  });
+
+  it("retries as the new session when a sign-in replaced the old one", async () => {
+    const refreshGate = gate();
+    let logins = 0;
+    const { session, advance } = setup(async ({ path, options }) => {
+      if (path === "/auth/login") {
+        logins += 1;
+        return { ...tokens(logins), user };
+      }
+      if (path === "/auth/refresh") {
+        await refreshGate.promise;
+        return tokens(9);
+      }
+      if (path === "/auth/logout") return undefined;
+      return { token: options.accessToken };
+    });
+    await session.signIn("a@example.com", "pw");
+    advance(900_000);
+    const pending = session.authorized("/me");
+    await session.signOut();
+    await session.signIn("a@example.com", "pw");
+    refreshGate.release();
+    await expect(pending).resolves.toEqual({ token: "access-2" });
+    expect(session.getState()).toEqual({ status: "signedIn", user });
+  });
+
+  it("signs out on the device at once, even while the API hangs", async () => {
+    const { session, store, calls } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      return new Promise(() => {});
+    });
+    await session.signIn("a@example.com", "pw");
+    await session.signOut();
+    expect(session.getState()).toEqual({ status: "signedOut" });
+    expect(store.value).toBeNull();
+    expect(calls[1].path).toBe("/auth/logout");
+  });
+
+  it("refreshes once with the old token to sign out when the access token expired", async () => {
+    const { session, store, calls, advance } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      if (path === "/auth/refresh") return tokens(2);
+      return undefined;
+    });
+    await session.signIn("a@example.com", "pw");
+    advance(900_000);
+    await session.signOut();
+    await session.lastRevoke;
+    expect(calls.slice(1)).toEqual([
+      { path: "/auth/refresh", options: { method: "POST", body: { refresh_token: "refresh-1" } } },
+      { path: "/auth/logout", options: { method: "POST", accessToken: "access-2" } },
+    ]);
+    expect(session.getState()).toEqual({ status: "signedOut" });
+    expect(store.value).toBeNull();
+  });
+
+  it("leaves the store empty when sign-out runs while a token is being written", async () => {
+    const writeGate = gate();
+    const { session, store } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      return undefined;
+    });
+    const writing = gate();
+    const write = store.writeRefreshToken;
+    store.writeRefreshToken = async (token) => {
+      writing.release();
+      await writeGate.promise;
+      await write(token);
+    };
+    const signingIn = session.signIn("a@example.com", "pw").catch((e: unknown) => e);
+    await writing.promise;
+    const signingOut = session.signOut();
+    writeGate.release();
+    await expect(signingIn).resolves.toBeInstanceOf(SignedOutError);
+    await signingOut;
+    expect(session.getState()).toEqual({ status: "signedOut" });
+    expect(store.value).toBeNull();
   });
 });

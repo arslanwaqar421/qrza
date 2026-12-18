@@ -8,7 +8,7 @@
  * on every request; plain http is allowed while developing.
  */
 export function resolveApiUrl(raw: string | undefined, isDev: boolean): string {
-  const value = (raw ?? "http://localhost:8000").trim().replace(/\/+$/, "");
+  const value = (raw ?? "http://localhost:8000").trim();
   let url: URL;
   try {
     url = new URL(value);
@@ -18,7 +18,10 @@ export function resolveApiUrl(raw: string | undefined, isDev: boolean): string {
   if (url.protocol !== "https:" && !(isDev && url.protocol === "http:")) {
     throw new Error("EXPO_PUBLIC_QRZA_API_URL must use https outside development");
   }
-  return value;
+  if (url.username || url.password || /[?#]/.test(value)) {
+    throw new Error("EXPO_PUBLIC_QRZA_API_URL must not carry credentials, a query or a fragment");
+  }
+  return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
 }
 
 export const API_URL = resolveApiUrl(process.env.EXPO_PUBLIC_QRZA_API_URL, __DEV__);

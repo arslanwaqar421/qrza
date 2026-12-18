@@ -1,5 +1,5 @@
-import { ApiError, NetworkError, fieldMessages, messageFor } from "../src/api/errors";
-import { buildUrl, request, segment } from "../src/api/http";
+import { AbortedError, ApiError, NetworkError, fieldMessages, messageFor } from "../src/api/errors";
+import { REQUEST_TIMEOUT_MS, buildUrl, request, segment } from "../src/api/http";
 
 const fetchMock = jest.fn();
 
@@ -7,6 +7,18 @@ beforeEach(() => {
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   fetchMock.mockReset();
 });
+
+afterEach(() => {
+  jest.useRealTimers();
+});
+
+/** A promise that rejects as fetch does once the request's signal aborts. */
+function untilAborted(signal: AbortSignal): Promise<never> {
+  return new Promise((_, reject) => {
+    if (signal.aborted) reject(new Error("AbortError"));
+    signal.addEventListener("abort", () => reject(new Error("AbortError")));
+  });
+}
 
 function respond(status: number, body?: unknown) {
   fetchMock.mockResolvedValueOnce(
@@ -77,6 +89,65 @@ describe("request", () => {
     fetchMock.mockRejectedValueOnce(new TypeError("Network request failed"));
     await expect(request("/me")).rejects.toBeInstanceOf(NetworkError);
   });
+
+  it.each([
+    ["empty", null],
+    ["not JSON", "<html>ok</html>"],
+  ])("refuses a success whose body is %s", async (_, body) => {
+    fetchMock.mockResolvedValueOnce(new Response(body, { status: 200 }));
+    await expect(request("/me")).rejects.toMatchObject({ status: 200, code: "bad_response" });
+  });
+
+  it("turns a body that fails to read into NetworkError", async () => {
+    fetchMock.mockResolvedValueOnce({
+      status: 200,
+      ok: true,
+      text: () => Promise.reject(new TypeError("connection reset")),
+    });
+    await expect(request("/me")).rejects.toBeInstanceOf(NetworkError);
+  });
+
+  it("times out a request that never answers", async () => {
+    jest.useFakeTimers();
+    fetchMock.mockImplementationOnce((_url: string, init: RequestInit) =>
+      untilAborted(init.signal!),
+    );
+    const pending = request("/me");
+    jest.advanceTimersByTime(REQUEST_TIMEOUT_MS);
+    await expect(pending).rejects.toEqual(new NetworkError("timeout"));
+  });
+
+  it("keeps the timeout running while the body is read", async () => {
+    jest.useFakeTimers();
+    fetchMock.mockImplementationOnce(async (_url: string, init: RequestInit) => ({
+      status: 200,
+      ok: true,
+      text: () => untilAborted(init.signal!),
+    }));
+    const pending = request("/me");
+    await Promise.resolve();
+    jest.advanceTimersByTime(REQUEST_TIMEOUT_MS);
+    await expect(pending).rejects.toEqual(new NetworkError("timeout"));
+  });
+
+  it("throws AbortedError when the caller cancels", async () => {
+    fetchMock.mockImplementationOnce((_url: string, init: RequestInit) =>
+      untilAborted(init.signal!),
+    );
+    const controller = new AbortController();
+    const pending = request("/me", { signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toBeInstanceOf(AbortedError);
+  });
+
+  it("does not fetch at all when the signal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(request("/me", { signal: controller.signal })).rejects.toBeInstanceOf(
+      AbortedError,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("messageFor", () => {
@@ -84,6 +155,16 @@ describe("messageFor", () => {
     expect(messageFor(new ApiError(500, "internal_error", "stack trace here"))).toBe(
       "Something went wrong. Try again.",
     );
+  });
+
+  it("falls back for codes that look like object properties", () => {
+    expect(messageFor(new ApiError(400, "constructor", null))).toBe(
+      "Something went wrong. Try again.",
+    );
+  });
+
+  it("has a quiet message for a cancelled request", () => {
+    expect(messageFor(new AbortedError())).toBe("Cancelled.");
   });
 
   it("explains known codes", () => {

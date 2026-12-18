@@ -5,13 +5,19 @@
  *   (30 days, rotated on every use) is kept in memory and in the secure store.
  * - The API revokes the whole session if a refresh token is ever used twice, so
  *   refreshes are single-flight: concurrent callers share one refresh.
- * - A request answered 401 is retried once after a refresh. If the refresh
- *   token is refused, the session ends locally and SignedOutError is thrown.
- * - Losing the network never signs anyone out.
+ * - A request answered 401 "unauthenticated" is retried once after a refresh.
+ *   If the refresh token is refused, the session ends locally and
+ *   SignedOutError is thrown.
+ * - Only a refused token signs anyone out: losing the network, rate limits and
+ *   server errors never do.
+ * - Signing out ends the session on this device at once; telling the API is
+ *   best effort and happens in the background.
+ * - Every secure-store read, write and clear runs in order through one queue,
+ *   so a slow write can never land after a sign-out cleared the store.
  * - Nothing here logs tokens or personal data.
  */
 
-import { ApiError, NetworkError, SignedOutError } from "../api/errors";
+import { ApiError, SignedOutError } from "../api/errors";
 import { request as httpRequest, type RequestOptions } from "../api/http";
 import type { Account, Profile, SignInResponse, TokenResponse } from "../api/types";
 import { secureTokenStore, type TokenStore } from "./tokenStore";
@@ -41,9 +47,14 @@ export class Session {
   private access: AccessToken | null = null;
   private refreshToken: string | null = null;
   private refreshing: Promise<string> | null = null;
+  private restoring: Promise<void> | null = null;
+  private storeQueue: Promise<unknown> = Promise.resolve();
   // Bumped on every sign-in and sign-out, so a refresh that finishes after the
   // session changed cannot bring the old session back.
   private generation = 0;
+
+  /** The latest background revoke started by a sign-out; tests await it. */
+  lastRevoke: Promise<void> = Promise.resolve();
 
   private readonly http: Requester;
   private readonly store: TokenStore;
@@ -78,33 +89,46 @@ export class Session {
 
   // ------------------------------------------------------------ start-up
 
-  /** Pick up the session saved on this device, if any. Safe to call again to retry. */
-  async restore(): Promise<void> {
+  /**
+   * Pick up the session saved on this device, if any. Safe to call again to
+   * retry; concurrent calls share one attempt.
+   */
+  restore(): Promise<void> {
+    if (!this.restoring) {
+      this.restoring = this.runRestore().finally(() => {
+        this.restoring = null;
+      });
+    }
+    return this.restoring;
+  }
+
+  private async runRestore(): Promise<void> {
     const generation = this.generation;
     let saved: string | null;
     try {
-      saved = await this.store.readRefreshToken();
+      saved = await this.serial(() => this.store.readRefreshToken());
     } catch {
-      saved = null;
-    }
-    if (generation !== this.generation) return;
-    if (!saved) {
-      this.setState({ status: "signedOut" });
+      // An unreadable entry cannot be trusted: drop it and start signed out.
+      if (generation === this.generation) await this.endLocally();
       return;
     }
-    this.refreshToken = saved;
+    if (generation !== this.generation || this.state.status === "signedIn") return;
+    if (this.refreshToken === null) {
+      if (!saved) {
+        this.setState({ status: "signedOut" });
+        return;
+      }
+      this.refreshToken = saved;
+    }
     try {
       const profile = await this.authorized<Profile>("/me");
       if (generation !== this.generation) return;
       this.setState({ status: "signedIn", user: toAccount(profile) });
     } catch (error) {
       if (generation !== this.generation) return;
-      if (error instanceof NetworkError) {
-        this.setState({ status: "unreachable" });
-      } else if (!(error instanceof SignedOutError)) {
-        // An unexpected answer: start clean rather than keep a doubtful session.
-        await this.endLocally();
-      }
+      // Only a refused token ends the session (that already happened); for
+      // anything else keep the token so the person can retry.
+      if (!(error instanceof SignedOutError)) this.setState({ status: "unreachable" });
     }
   }
 
@@ -126,30 +150,52 @@ export class Session {
     await this.begin(response);
   }
 
-  /** Sign out on this device. The API is told when it can be reached. */
+  /** Sign out on this device at once; the API is told in the background. */
   async signOut(): Promise<void> {
-    await this.revokeThenEnd("/auth/logout");
+    await this.endThenRevoke("/auth/logout");
   }
 
   /** Sign out on every device. */
   async signOutEverywhere(): Promise<void> {
-    await this.revokeThenEnd("/auth/logout-all");
+    await this.endThenRevoke("/auth/logout-all");
   }
 
-  private async revokeThenEnd(path: string): Promise<void> {
+  private async endThenRevoke(path: string): Promise<void> {
+    const current = this.access;
+    const access =
+      current && current.expiresAt - EXPIRY_MARGIN_MS > this.now() ? current.token : null;
+    const refresh = this.refreshToken;
+    const ended = this.endLocally();
+    if (access || refresh) this.lastRevoke = this.revoke(path, access, refresh);
+    await ended;
+  }
+
+  /** Best effort: offline, the refresh token simply expires on its own. */
+  private async revoke(path: string, access: string | null, refresh: string | null): Promise<void> {
     try {
-      const token = this.access && this.access.expiresAt > this.now() ? this.access.token : null;
+      let token = access;
+      if (!token && refresh) {
+        // One refresh, only to get an access token for the logout call; the
+        // result is never kept.
+        const tokens = await this.http<TokenResponse>("/auth/refresh", {
+          method: "POST",
+          body: { refresh_token: refresh },
+        });
+        if (isTokenResponse(tokens)) token = tokens.access_token;
+      }
       if (token) await this.http<void>(path, { method: "POST", accessToken: token });
     } catch {
-      // Signing out locally must work offline too; the refresh token expires on its own.
+      // Ignored: the device is already signed out.
     }
-    await this.endLocally();
   }
 
   private async begin(response: SignInResponse): Promise<void> {
+    if (!isTokenResponse(response) || !isAccount(response.user)) {
+      throw new ApiError(200, "bad_response", null);
+    }
     this.generation += 1;
     this.refreshing = null;
-    await this.keepTokens(response);
+    await this.keepTokens(response, this.generation);
     this.setState({ status: "signedIn", user: response.user });
   }
 
@@ -158,30 +204,41 @@ export class Session {
     this.access = null;
     this.refreshToken = null;
     this.refreshing = null;
-    try {
-      await this.store.clear();
-    } catch {
-      // Nothing more can be done; the token is useless once revoked or expired.
-    }
     this.setState({ status: "signedOut" });
+    await this.clearStore();
   }
 
-  private async keepTokens(tokens: TokenResponse): Promise<void> {
+  /** Run store operations one at a time, in the order they were asked for. */
+  private serial<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.storeQueue.then(operation);
+    this.storeQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private clearStore(): Promise<void> {
+    return this.serial(() => this.store.clear()).catch(() => {
+      // Nothing more can be done; the token is useless once revoked or expired.
+    });
+  }
+
+  private async keepTokens(tokens: TokenResponse, generation: number): Promise<void> {
     this.access = {
       token: tokens.access_token,
       expiresAt: this.now() + tokens.expires_in * 1000,
     };
     this.refreshToken = tokens.refresh_token;
     try {
-      await this.store.writeRefreshToken(tokens.refresh_token);
+      await this.serial(() => this.store.writeRefreshToken(tokens.refresh_token));
     } catch {
       // Never leave an older, already used token behind: the next launch would
       // present it and the API would revoke this session for reuse.
-      try {
-        await this.store.clear();
-      } catch {
-        // Ignored: see above.
-      }
+      await this.clearStore();
+    }
+    if (generation !== this.generation) {
+      // Signed out while writing. A newer session's own write is queued after
+      // this one, so only clear when no session holds a token.
+      if (this.refreshToken === null) await this.clearStore();
+      throw new SignedOutError();
     }
   }
 
@@ -222,34 +279,79 @@ export class Session {
       throw error;
     }
     if (generation !== this.generation) throw new SignedOutError();
-    await this.keepTokens(tokens);
+    if (!isTokenResponse(tokens)) throw new ApiError(200, "bad_response", null);
+    await this.keepTokens(tokens, generation);
     return tokens.access_token;
   }
 
   // ------------------------------------------------------------ requests
 
   /** Call the API as the signed-in user, refreshing the access token as needed. */
-  async authorized<T>(path: string, options: Omit<RequestOptions, "accessToken"> = {}): Promise<T> {
-    const first = await this.accessToken();
+  authorized<T>(path: string, options: Omit<RequestOptions, "accessToken"> = {}): Promise<T> {
+    return this.send<T>(path, options, true);
+  }
+
+  private async send<T>(
+    path: string,
+    options: Omit<RequestOptions, "accessToken">,
+    mayRetry: boolean,
+  ): Promise<T> {
+    const generation = this.generation;
     try {
-      return await this.http<T>(path, { ...options, accessToken: first });
-    } catch (error) {
-      if (!(error instanceof ApiError) || error.status !== 401) throw error;
-    }
-    // The access token was refused (revoked or expired early): refresh once,
-    // unless another caller already did while this request was out.
-    if (this.access?.token === first) this.access = null;
-    const second = await this.accessToken();
-    try {
-      return await this.http<T>(path, { ...options, accessToken: second });
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        await this.endLocally();
+      const first = await this.accessToken();
+      try {
+        return await this.http<T>(path, { ...options, accessToken: first });
+      } catch (error) {
+        if (!isRejectedToken(error)) throw error;
+      }
+      // The access token was refused (revoked or expired early): refresh once,
+      // unless another caller already did while this request was out.
+      if (this.access?.token === first) this.access = null;
+      const second = await this.accessToken();
+      try {
+        return await this.http<T>(path, { ...options, accessToken: second });
+      } catch (error) {
+        if (!isRejectedToken(error)) throw error;
+        if (generation === this.generation) await this.endLocally();
         throw new SignedOutError();
+      }
+    } catch (error) {
+      // The session this request started with was replaced by a new sign-in
+      // while it was out: try once more as the new session.
+      if (
+        mayRetry &&
+        error instanceof SignedOutError &&
+        generation !== this.generation &&
+        this.state.status === "signedIn"
+      ) {
+        return this.send<T>(path, options, false);
       }
       throw error;
     }
   }
+}
+
+/** Only this answer means the access token itself was refused. */
+function isRejectedToken(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 401 && error.code === "unauthenticated";
+}
+
+function isTokenResponse(value: unknown): value is TokenResponse {
+  if (typeof value !== "object" || value === null) return false;
+  const tokens = value as Partial<TokenResponse>;
+  return (
+    typeof tokens.access_token === "string" &&
+    tokens.access_token !== "" &&
+    typeof tokens.refresh_token === "string" &&
+    tokens.refresh_token !== "" &&
+    typeof tokens.expires_in === "number" &&
+    Number.isFinite(tokens.expires_in) &&
+    tokens.expires_in > 0
+  );
+}
+
+function isAccount(value: unknown): value is Account {
+  return typeof value === "object" && value !== null && typeof (value as Account).id === "string";
 }
 
 function toAccount(profile: Profile): Account {

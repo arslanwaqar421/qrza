@@ -161,3 +161,5 @@ jobs:
       - run: npm test -- --ci
       # A release bundle proves the app builds; it is thrown away afterwards.
       - run: npx expo export --platform android --output-dir "$RUNNER_TEMP/mobile-bundle"
+        env:
+          EXPO_PUBLIC_QRZA_API_URL: https://api.example.invalid

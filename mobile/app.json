@@ -23,7 +23,7 @@
     },
     "scheme": "qrza",
     "plugins": [
-      "expo-secure-store",
+      ["expo-secure-store", { "faceIDPermission": false }],
       "expo-router"
     ]
   }
