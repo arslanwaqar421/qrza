@@ -138,6 +138,7 @@ def test_links_carry_the_token_in_the_fragment() -> None:
     links = AppLinks("https://app.qrza.example")
     assert links.verify_email("abc_-1") == "https://app.qrza.example/verify-email#token=abc_-1"
     assert links.reset_password("abc") == "https://app.qrza.example/reset-password#token=abc"
+    assert links.group_invite("abc") == "https://app.qrza.example/group-invite#token=abc"
 
 
 def test_the_smtp_password_is_kept_out_of_repr() -> None:

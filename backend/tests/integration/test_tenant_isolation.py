@@ -83,6 +83,34 @@ DEFINER_EXECUTE = {
         "Member policies: this transaction recorded the caller's acceptance of the presented"
         " invitation, with that role, kind and inviter."
     ),
+    "app.group_invitation_for_token": (
+        "Accepting a group invitation: the id and workspace of the invitation a token the"
+        " caller holds names, before they take part; nothing else about it."
+    ),
+    "app.group_invitation_preview": (
+        "Before signing in: the group, workspace and inviter names of a live group"
+        " invitation whose token the caller holds; no member data."
+    ),
+    "app.group_invitation_open": (
+        "Invitee policies: the group invitation whose token the caller presented can still"
+        " be taken up, in the current workspace."
+    ),
+    "app.group_invitation_acceptable": (
+        "Invitee policies: that invitation is addressed to the caller's verified email and"
+        " they were not removed from the group since."
+    ),
+    "app.group_invitation_accepted_now": (
+        "External participant policies: this transaction recorded the caller's acceptance of"
+        " the presented invitation to that group."
+    ),
+    "app.workspace_member_email": (
+        "Inviting, for members of the current workspace: an email belongs to one of its"
+        " active members."
+    ),
+    "app.group_roster": (
+        "Names and derived roles of a visible group's active participants, so an external"
+        " participant sees the list members see."
+    ),
     "app.invitation_for_removed_member": (
         "From a trigger only: a pending email invitation of the current workspace is"
         " addressed to someone the caller, a manager there, removed in this transaction."
@@ -113,6 +141,13 @@ NOT_FOR_REPORTS = {
     "app.invitation_accepted_now",
     "app.invitation_for_removed_member",
     "app.workspace_invitation_for_token",
+    "app.group_invitation_for_token",
+    "app.group_invitation_preview",
+    "app.group_invitation_open",
+    "app.group_invitation_acceptable",
+    "app.group_invitation_accepted_now",
+    "app.workspace_member_email",
+    "app.group_roster",
     "app.current_user_profile",
     "app.auth_user_for_login",
     "app.auth_session_for_refresh",
@@ -418,14 +453,16 @@ async def build_tenant(sessions: Sessions, seed: AsyncEngine) -> Tenant:
     async with tenant_session(sessions, TenantContext(user_id=owner, workspace_id=ws)) as s:
         for sql in OWNER_ROWS:
             await exec_sql(s, sql, ws=ws, me=owner, ali=ali, hash=token_bytes(32))
-    async with seed.begin() as conn:  # qrza_app has no INSERT on group_invitations yet
-        await conn.execute(
-            text(
-                "INSERT INTO qrza.group_invitations (id, workspace_id, group_id, invitee_email,"
-                " token_hash, expires_at, created_by) VALUES (gen_random_uuid(), :ws, :g,"
-                " 'friend@example.test', :hash, now() + interval '7 days', :me)"
-            ),
-            {"ws": ws, "g": group, "me": owner, "hash": token_bytes(32)},
+    async with tenant_session(sessions, TenantContext(user_id=owner, workspace_id=ws)) as s:
+        await exec_sql(
+            s,
+            "INSERT INTO qrza.group_invitations (id, workspace_id, group_id, invitee_email,"
+            " token_hash, expires_at, created_by) VALUES (gen_random_uuid(), :ws, :g,"
+            " 'friend@example.test', :hash, now() + interval '7 days', :me)",
+            ws=ws,
+            g=group,
+            me=owner,
+            hash=token_bytes(32),
         )
 
     expense = await post_expense(sessions, team, owner, even_split(owner, ali, sara, "100.00"))
@@ -774,15 +811,14 @@ INSERTS = {
         {"actor": DENIED, "workspace": DENIED, "parent": CHECK},
         lambda t: {"g": t.group, "who": t.dina},
     ),
-    # qrza_app has no INSERT on group_invitations until the invitation flow exists,
-    # so even A's owner is refused: there is no valid shape to control against.
+    # guard_group_invitation_write: only a manager of a group of the current
+    # workspace invites to it.
     "group_invitations": InsertCase(
         "INSERT INTO qrza.group_invitations (id, workspace_id, group_id, invitee_email,"
         " token_hash, expires_at, created_by) VALUES (gen_random_uuid(), :ws, :g,"
         " 'leak@example.test', :hash, now() + interval '7 days', :me)",
         {"actor": DENIED, "workspace": DENIED, "parent": DENIED},
         lambda t: {"g": t.group},
-        control=DENIED,
     ),
     "expenses": InsertCase(
         "INSERT INTO qrza.expenses (id, workspace_id, group_id, title, amount, currency,"

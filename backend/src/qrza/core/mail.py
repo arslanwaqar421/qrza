@@ -97,6 +97,9 @@ class AppLinks:
     def reset_password(self, token: str) -> str:
         return f"{self.base_url}/reset-password#{urlencode({'token': token})}"
 
+    def group_invite(self, token: str) -> str:
+        return f"{self.base_url}/group-invite#{urlencode({'token': token})}"
+
 
 class CeleryMailer:
     """Queues every message for the worker's ``qrza.send_email`` task."""

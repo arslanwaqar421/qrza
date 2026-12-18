@@ -8,6 +8,8 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from qrza.modules.membership.public import TOKEN_LENGTH
+
 GROUP_NAME_MAX = 80
 GROUP_DESCRIPTION_MAX = 500
 CATEGORY_NAME_MAX = 50
@@ -161,3 +163,58 @@ class CategoryResponse(BaseModel):
 class CategoryListResponse(BaseModel):
     items: list[CategoryResponse]
     next_offset: int | None
+
+
+# ---------------------------------------------------------------- invitations
+
+EMAIL_MAX_LENGTH = 254
+# Deliberately plain: one @, no spaces or control characters, a dotted domain.
+_EMAIL = re.compile(
+    r"^[^@\s\x00-\x1f\x7f]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$"
+)
+
+
+class CreateGroupInvitationRequest(_Body):
+    email: str = Field(min_length=3, max_length=EMAIL_MAX_LENGTH)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _normalise_email(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("email")
+    @classmethod
+    def _valid_email(cls, value: str) -> str:
+        if not _EMAIL.match(value):
+            raise ValueError("must be a valid email address")
+        return value
+
+
+class GroupInvitationResponse(BaseModel):
+    """Never the token: it goes to the invitee by mail only."""
+
+    id: uuid.UUID
+    email: str
+    status: Literal["pending", "accepted", "rejected", "revoked", "expired"]
+    expires_at: datetime
+
+
+class GroupInvitationListResponse(BaseModel):
+    items: list[GroupInvitationResponse]
+    next_offset: int | None
+
+
+class GroupInvitationTokenRequest(_Body):
+    token: str = Field(min_length=1, max_length=4 * TOKEN_LENGTH)
+
+
+class GroupInvitationPreviewResponse(BaseModel):
+    group_name: str
+    workspace_name: str
+    inviter_name: str
+    expires_at: datetime
+
+
+class JoinedGroupResponse(BaseModel):
+    workspace_id: uuid.UUID
+    group_id: uuid.UUID

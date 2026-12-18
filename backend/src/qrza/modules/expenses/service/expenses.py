@@ -43,8 +43,9 @@ from qrza.modules.groups.public import (
 )
 from qrza.modules.tenancy.public import WorkspaceScope, get_workspace
 
-# Roles that may record expenses (a Viewer only reads).
-_WRITER_ROLES = ("owner", "admin", "member")
+# Roles that may record expenses (a Viewer only reads). An external participant
+# records them in the one group they take part in.
+_WRITER_ROLES = ("owner", "admin", "member", "external")
 # Roles that may edit or reverse anyone's expense in a group they take part in.
 _EDITOR_ROLES = ("owner", "admin")
 # An expense may be dated at most a day after today in the furthest-ahead time
