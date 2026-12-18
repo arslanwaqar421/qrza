@@ -5,7 +5,12 @@ email is sent yet: the inviter shares the token. Accepting runs in one
 transaction: find the invitation by its token (which locks the token, so
 concurrent accepts run one after another), switch the context to its workspace,
 present the token, check it can still be accepted, count the use and join (or
-rejoin). Every refusal of an accept is the same ``InvalidInvitationError``.
+rejoin). Every refusal of an accept is the same ``InvalidInvitationError``, or
+``EmailUnverifiedError`` for a caller whose own email is not verified.
+
+Only an issuer who may still issue an invitation keeps it acceptable: when a
+manager leaves, is removed or is demoted, the database revokes the pending
+invitations they can no longer issue. Only the Owner revokes an Admin invitation.
 """
 
 import uuid
@@ -17,8 +22,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.db import TenantContext, apply_tenant_context, sqlstate, tenant_session
 from qrza.core.logging import get_logger
+from qrza.modules.auth.public import get_own_profile
 from qrza.modules.membership.domain import rules
 from qrza.modules.membership.domain.errors import (
+    EmailUnverifiedError,
     ForbiddenError,
     InvalidInvitationError,
     InvitationNotPendingError,
@@ -46,9 +53,8 @@ def _invitation(row: repo.InvitationRow) -> Invitation:
 
 
 async def _manageable(scope: WorkspaceScope) -> None:
-    """Owner or Admin of an active organization workspace."""
-    if not scope.is_manager:
-        raise ForbiddenError
+    """The workspace takes invitations: an active organization workspace. Callers
+    check the role first."""
     workspace = await get_workspace(scope)
     if workspace.type != "organization":
         raise PersonalWorkspaceError
@@ -57,7 +63,7 @@ async def _manageable(scope: WorkspaceScope) -> None:
 
 
 async def create_invitation(scope: WorkspaceScope, new: NewInvitation) -> IssuedInvitation:
-    if not scope.is_manager or not rules.can_invite(scope.role, new.role):
+    if not rules.can_invite(scope.role, new.role):
         raise ForbiddenError
     await _manageable(scope)
     token, hashed = new_token()
@@ -97,6 +103,9 @@ async def revoke_invitation(scope: WorkspaceScope, invitation_id: uuid.UUID) -> 
     row = await repo.get(scope.session, invitation_id)
     if row is None:
         raise NotFoundError
+    if not rules.can_invite(scope.role, row.role):
+        # Only the Owner revokes an Admin invitation, as only the Owner issues one.
+        raise ForbiddenError
     if _invitation(row).effective_status(datetime.now(UTC)) != "pending":
         raise InvitationNotPendingError
     await _manageable(scope)
@@ -114,7 +123,24 @@ async def revoke_invitation(scope: WorkspaceScope, invitation_id: uuid.UUID) -> 
 
 
 async def accept_invitation(sessions: Sessions, user_id: uuid.UUID, token: str) -> Workspace:
-    """Join the invitation's workspace; already being an active member is success."""
+    """Join the invitation's workspace; already being an active member is success.
+
+    An email invitation needs the caller's email to be verified. A caller whose own
+    email is not verified gets ``EmailUnverifiedError`` for every refusal instead
+    of ``InvalidInvitationError``: it depends only on their own profile, read
+    before the invitation, so it tells them nothing about the invitation.
+    """
+    profile = await get_own_profile(sessions, user_id)
+    verified = profile is not None and profile.email_verified_at is not None
+    try:
+        return await _accept_token(sessions, user_id, token)
+    except InvalidInvitationError:
+        if verified:
+            raise
+        raise EmailUnverifiedError from None
+
+
+async def _accept_token(sessions: Sessions, user_id: uuid.UUID, token: str) -> Workspace:
     hashed = token_hash(token)
     if hashed is None:
         raise InvalidInvitationError

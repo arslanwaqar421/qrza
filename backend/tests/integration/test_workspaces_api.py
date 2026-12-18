@@ -19,7 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from qrza.core.config import Settings
 from qrza.core.db import TenantContext, sqlstate, tenant_session
 from qrza.main import create_app
-from qrza.modules.membership.api.routes import ACCEPT_PER_USER
+from qrza.modules.membership.api.routes import (
+    ACCEPT_PER_USER,
+    INVITE_PER_USER,
+    INVITE_PER_WORKSPACE,
+)
 
 from .helpers import Draft, Sessions, add_participant, make_group, post_expense
 
@@ -124,6 +128,20 @@ async def execute(seed: AsyncEngine, sql: str, **params: Any) -> None:
     async with seed.begin() as conn:
         await conn.execute(text("SET LOCAL session_replication_role = replica"))
         await conn.execute(text(sql), params)
+
+
+async def verify(seed: AsyncEngine, *people: Person) -> None:
+    """Mark their emails verified (email verification itself is not built yet)."""
+    for who in people:
+        await execute(
+            seed, "UPDATE qrza.users SET email_verified_at = now() WHERE id = :id", id=who.id
+        )
+
+
+async def statuses(api: Api, team: Team) -> dict[str, str]:
+    """Every invitation of the team's workspace and its status, as the Owner sees it."""
+    listed = await api.call("GET", f"/workspaces/{team.ws}/invitations", team.owner)
+    return {i["id"]: i["status"] for i in listed.json()["items"]}
 
 
 def problem(response: httpx2.Response) -> dict[str, Any]:
@@ -498,8 +516,11 @@ async def test_revoke_only_pending_invitations(api: Api, team: Team) -> None:
     assert (await api.call("POST", unknown, team.owner)).status_code == 404
 
 
-async def test_an_email_invitation_is_only_for_its_email(api: Api, team: Team) -> None:
+async def test_an_email_invitation_is_only_for_its_email(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
     guest = await api.person(f"Guest-{uuid.uuid4().hex[:8]}@Example.test")
+    await verify(seed, guest, team.outsider)
     created = await api.invite(team.ws, team.owner, kind="email", email=guest.email.upper())
     assert created.status_code == 201
     assert created.json()["max_uses"] == 1
@@ -536,6 +557,7 @@ async def test_accepting_twice_joins_once(api: Api, team: Team, seed: AsyncEngin
     )
     assert uses == 1
     # A member accepting an exhausted or revoked token of their workspace is fine too.
+    await verify(seed, guest)
     single = (await api.invite(team.ws, team.owner, kind="email", email=guest.email)).json()
     assert (await api.accept(single["token"], guest)).status_code == 200
 
@@ -544,6 +566,7 @@ async def test_every_unusable_token_gets_the_same_answer(
     api: Api, team: Team, seed: AsyncEngine
 ) -> None:
     guest = await api.person()
+    await verify(seed, guest)
     expired = (await api.invite(team.ws, team.owner)).json()
     await execute(
         seed,
@@ -570,12 +593,40 @@ async def test_every_unusable_token_gets_the_same_answer(
     assert {r.status_code for r in answers} == {404}
     assert len({str(problem(r)) for r in answers}) == 1
     assert (await api.call("GET", f"/workspaces/{team.ws}", guest)).status_code == 404
+    # Someone whose own email is unverified gets one other answer, for all of them.
+    unverified = await api.person()
+    answers = [await api.accept(token, unverified) for token in tokens]
+    assert {(r.status_code, r.json()["code"]) for r in answers} == {(403, "email_unverified")}
+    assert len({str(problem(r)) for r in answers}) == 1
+
+
+async def test_an_unverified_account_cannot_claim_an_email_invitation(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    email = f"boss-{uuid.uuid4().hex[:8]}@example.test"
+    invitation = (
+        await api.invite(team.ws, team.owner, kind="email", email=email, role="admin")
+    ).json()
+    # Anyone can register the invited address before its owner does.
+    squatter = await api.person(email)
+    refused = await api.accept(invitation["token"], squatter)
+    assert (refused.status_code, refused.json()["code"]) == (403, "email_unverified")
+    assert (await api.call("GET", f"/workspaces/{team.ws}", squatter)).status_code == 404
+    assert (await statuses(api, team))[invitation["id"]] == "pending"
+    # A link invitation needs no verified email.
+    link = (await api.invite(team.ws, team.owner, role="viewer")).json()
+    assert (await api.accept(link["token"], await api.person())).status_code == 200
+    # Once the address is verified, the email invitation works.
+    await verify(seed, squatter)
+    accepted = await api.accept(invitation["token"], squatter)
+    assert (accepted.status_code, accepted.json()["role"]) == (200, "admin")
 
 
 async def test_a_single_use_link_accepted_at_once_admits_exactly_one(
     api: Api, team: Team, seed: AsyncEngine
 ) -> None:
     first, second = await api.person(), await api.person()
+    await verify(seed, first, second)
     invitation = (await api.invite(team.ws, team.owner, max_uses=1)).json()
     answers = await asyncio.gather(
         api.accept(invitation["token"], first), api.accept(invitation["token"], second)
@@ -608,8 +659,120 @@ async def test_someone_who_left_can_rejoin_by_invitation(api: Api, team: Team) -
     assert roles[str(team.member.id)] == "viewer"
 
 
-async def test_accepting_is_rate_limited_per_user(api: Api) -> None:
+async def test_removing_or_demoting_an_admin_revokes_their_invitations(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    second_admin = await api.person()
+    await api.join(team.ws, team.owner, second_admin, "admin")
+    await verify(seed, team.admin, second_admin)
+    theirs = (await api.invite(team.ws, team.admin, max_uses=5)).json()
+    others = (await api.invite(team.ws, second_admin, max_uses=5)).json()
+    owners = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+
+    path = f"/workspaces/{team.ws}/members"
+    assert (await api.call("DELETE", f"{path}/{team.admin.id}", team.owner)).status_code == 204
+    demoted = await api.call("PATCH", f"{path}/{second_admin.id}", team.owner, {"role": "member"})
+    assert demoted.status_code == 200
+    shown = await statuses(api, team)
+    assert (shown[theirs["id"]], shown[others["id"]], shown[owners["id"]]) == (
+        "revoked",
+        "revoked",
+        "pending",
+    )
+    # The removed Admin cannot come back through the link they made.
+    back = await api.accept(theirs["token"], team.admin)
+    assert (back.status_code, back.json()["code"]) == (404, "invitation_invalid")
+    assert (await api.call("GET", f"/workspaces/{team.ws}", team.admin)).status_code == 404
+
+
+async def test_an_admin_who_leaves_loses_their_pending_invitations(api: Api, team: Team) -> None:
+    made = [
+        (await api.invite(team.ws, team.admin, role=r)).json()["id"] for r in ("member", "viewer")
+    ]
+    assert (await api.call("POST", f"/workspaces/{team.ws}/leave", team.admin)).status_code == 204
+    shown = await statuses(api, team)
+    assert [shown[i] for i in made] == ["revoked", "revoked"]
+
+
+async def test_an_invitation_from_a_former_manager_cannot_be_accepted(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    """Even if it is still pending (here forced back), the database refuses it."""
+    link = (await api.invite(team.ws, team.admin, max_uses=5)).json()
+    assert (await api.call("POST", f"/workspaces/{team.ws}/leave", team.admin)).status_code == 204
+    await execute(
+        seed,
+        "UPDATE qrza.workspace_invitations SET status = 'pending' WHERE id = :id",
+        id=uuid.UUID(link["id"]),
+    )
+    guest = await api.person()
+    await verify(seed, guest, team.admin)
+    for who in (guest, team.admin):
+        refused = await api.accept(link["token"], who)
+        assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
+    assert (await api.call("GET", f"/workspaces/{team.ws}", guest)).status_code == 404
+
+
+async def test_only_the_owner_revokes_an_admin_invitation(
+    api: Api, team: Team, app_sessions: Sessions
+) -> None:
+    invitation = (await api.invite(team.ws, team.owner, role="admin")).json()
+    path = f"/workspaces/{team.ws}/invitations/{invitation['id']}/revoke"
+    refused = await api.call("POST", path, team.admin)
+    assert (refused.status_code, refused.json()["code"]) == (403, "forbidden")
+    with pytest.raises(DBAPIError, match="only the owner can revoke") as caught:
+        async with tenant_session(
+            app_sessions, TenantContext(user_id=team.admin.id, workspace_id=team.id)
+        ) as s:
+            await s.execute(
+                text("UPDATE workspace_invitations SET status = 'revoked' WHERE id = :id"),
+                {"id": uuid.UUID(invitation["id"])},
+            )
+    assert sqlstate(caught.value) == "42501"
+    assert (await statuses(api, team))[invitation["id"]] == "pending"
+    revoked = await api.call("POST", path, team.owner)
+    assert (revoked.status_code, revoked.json()["status"]) == (200, "revoked")
+
+
+async def test_creating_invitations_is_rate_limited(api: Api) -> None:
+    owner = await api.person()
+    ws = (await api.workspace(owner))["id"]
+    admins = [await api.person() for _ in range(3)]
+    for admin in admins:
+        await api.join(ws, owner, admin, "admin")
+    viewer = await api.person()
+    await api.join(ws, owner, viewer, "viewer")
+    made = len(admins) + 1
+    # Refused attempts count against the caller, never against the workspace.
+    for _ in range(INVITE_PER_USER):
+        assert (await api.invite(ws, viewer)).status_code == 403
+    assert (await api.invite(ws, viewer)).status_code == 429
+    # Per user, per minute.
+    while made < INVITE_PER_USER:
+        assert (await api.invite(ws, owner)).status_code == 201
+        made += 1
+    limited = await api.invite(ws, owner)
+    assert (limited.status_code, limited.json()["code"]) == (429, "rate_limited")
+    assert "retry-after" in limited.headers
+    # Per workspace, per hour, whoever creates them.
+    for admin in admins:
+        while made < INVITE_PER_WORKSPACE:
+            response = await api.invite(ws, admin)
+            if response.status_code == 429:
+                break
+            assert response.status_code == 201
+            made += 1
+    assert made == INVITE_PER_WORKSPACE
+    refused = await api.invite(ws, admins[-1])
+    assert (refused.status_code, refused.json()["code"]) == (429, "rate_limited")
+    # Another workspace has its own budget.
+    other = await api.person()
+    assert (await api.invite((await api.workspace(other))["id"], other)).status_code == 201
+
+
+async def test_accepting_is_rate_limited_per_user(api: Api, seed: AsyncEngine) -> None:
     me = await api.person()
+    await verify(seed, me)
     garbage = "x" * 43
     for _ in range(ACCEPT_PER_USER):
         assert (await api.accept(garbage, me)).status_code == 404

@@ -60,3 +60,14 @@ class InvalidInvitationError(MembershipError):
     status = 404
     code = "invitation_invalid"
     message = "This invitation is not valid. Ask for a new one."
+
+
+class EmailUnverifiedError(MembershipError):
+    """The caller's own email is not verified; says nothing about the invitation."""
+
+    status = 403
+    code = "email_unverified"
+    message = (
+        "This invitation could not be accepted. An email invitation needs a verified"
+        " email address: verify yours, or ask for a new invitation."
+    )

@@ -13,8 +13,9 @@ the invitation. The flow, all in one transaction:
 2. The app sets the workspace in context and the presented hash in
    ``app.invitation_token_hash``. ``invitations_invitee_*`` then show and let the
    invitee update that one invitation, and only while it is pending, unexpired,
-   not used up, in an active organization workspace and (for an email
-   invitation) addressed to the caller's own email.
+   not used up, in an active organization workspace, issued by someone who may
+   still issue it (an active Owner, or an active Admin for a non-Admin role) and
+   (for an email invitation) addressed to the caller's own, verified email.
 3. The update records the acceptance: ``guard_invitation_write`` ignores what
    the app sent and counts one use, stamps the caller and now() and moves the
    status on.
@@ -27,7 +28,11 @@ Also:
 - ``guard_invitation_write`` makes created_by the caller (the insert policy never
   checked it) and refuses invitations to personal or archived workspaces,
   expiries outside 30 days and Admin invitations from anyone but the Owner. A
-  manager may only revoke a pending invitation.
+  manager may only revoke a pending invitation, and only the Owner an Admin
+  invitation.
+- ``revoke_former_manager_invitations``: when a manager leaves, is removed or is
+  demoted, the pending invitations they can no longer issue are revoked in the
+  same statement.
 - ``guard_member_state``: memberships of an archived workspace are read-only, and
   leaving or being removed waits until the person has no open balance in any
   group of the workspace.
@@ -90,9 +95,18 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
           AND i.expires_at > now()
           AND (i.max_uses IS NULL OR i.use_count < i.max_uses)
           AND w.status = 'active' AND w.type = 'organization'
+          -- Its issuer may still issue it: an active Owner, or an active Admin
+          -- when it is not for an Admin.
+          AND EXISTS (
+              SELECT 1 FROM qrza.workspace_members m
+              WHERE m.workspace_id = i.workspace_id AND m.user_id = i.created_by
+                AND m.status = 'active'
+                AND (m.role = 'owner' OR (m.role = 'admin' AND i.role <> 'admin'))
+          )
           AND (i.kind = 'link' OR EXISTS (
               SELECT 1 FROM qrza.users u
               WHERE u.id = app.current_user_id() AND u.status = 'active'
+                AND u.email_verified_at IS NOT NULL
                 AND u.email OPERATOR(public.=) i.email
           ))
     )
@@ -198,13 +212,19 @@ BEGIN
         RAISE EXCEPTION 'an invitation cannot be rewritten'
             USING ERRCODE = 'insufficient_privilege';
     END IF;
-    IF manager AND OLD.status = 'pending' AND NEW.status = 'revoked'
+    IF OLD.status = 'pending' AND NEW.status = 'revoked'
        AND (NEW.use_count, NEW.responded_by, NEW.responded_at)
            IS NOT DISTINCT FROM (OLD.use_count, OLD.responded_by, OLD.responded_at) THEN
-        IF NOT app.workspace_is_writable(OLD.workspace_id) THEN
-            RAISE EXCEPTION 'the workspace is archived' USING ERRCODE = 'check_violation';
+        IF manager THEN
+            IF OLD.role = 'admin' AND NOT app.has_role(ARRAY['owner']) THEN
+                RAISE EXCEPTION 'only the owner can revoke an admin invitation'
+                    USING ERRCODE = 'insufficient_privilege';
+            END IF;
+            IF NOT app.workspace_is_writable(OLD.workspace_id) THEN
+                RAISE EXCEPTION 'the workspace is archived' USING ERRCODE = 'check_violation';
+            END IF;
+            RETURN NEW;
         END IF;
-        RETURN NEW;
     END IF;
     -- Otherwise the one change is the invitee accepting: whatever was sent, it
     -- counts one use by the caller, now.
@@ -223,6 +243,22 @@ BEGIN
     RETURN NEW;
 END $$;
 
+-- A manager who is leaving, being removed or being demoted: revoke the pending
+-- invitations they will no longer be able to issue, in the same statement. It
+-- fires after the guards, before the row changes, so whoever makes the change is
+-- still allowed to reach the invitations (the Owner, or the Admin who leaves).
+CREATE FUNCTION app.revoke_former_manager_invitations() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    UPDATE qrza.workspace_invitations i SET status = 'revoked'
+    WHERE i.workspace_id = OLD.workspace_id
+      AND i.created_by = OLD.user_id
+      AND i.status = 'pending'
+      AND NOT (NEW.status = 'active'
+               AND (NEW.role = 'owner' OR (NEW.role = 'admin' AND i.role <> 'admin')));
+    RETURN NEW;
+END $$;
+
 -- An archived workspace only changes by being restored (guard_workspace_update
 -- leaves that to the Owner).
 CREATE FUNCTION app.guard_workspace_archived() RETURNS trigger
@@ -235,7 +271,11 @@ BEGIN
 END $$;
 """
 
-INVOKER_FUNCTIONS = ("app.guard_invitation_write()", "app.guard_workspace_archived()")
+INVOKER_FUNCTIONS = (
+    "app.guard_invitation_write()",
+    "app.revoke_former_manager_invitations()",
+    "app.guard_workspace_archived()",
+)
 
 # 0003's role matrix, plus one way back for an ended membership: its own member
 # rejoining through an invitation accepted in this transaction.
@@ -341,6 +381,12 @@ CREATE TRIGGER guard_invitation_write BEFORE INSERT OR UPDATE ON qrza.workspace_
     FOR EACH ROW EXECUTE FUNCTION app.guard_invitation_write();
 CREATE TRIGGER guard_member_state BEFORE UPDATE ON qrza.workspace_members
     FOR EACH ROW EXECUTE FUNCTION app.guard_member_state();
+-- BEFORE triggers fire in name order: this one after the guard_member_* checks.
+CREATE TRIGGER revoke_former_manager_invitations BEFORE UPDATE ON qrza.workspace_members
+    FOR EACH ROW
+    WHEN (OLD.status = 'active' AND OLD.role IN ('owner', 'admin')
+          AND (NEW.status <> 'active' OR NEW.role IS DISTINCT FROM OLD.role))
+    EXECUTE FUNCTION app.revoke_former_manager_invitations();
 CREATE TRIGGER guard_workspace_archived BEFORE UPDATE ON qrza.workspaces
     FOR EACH ROW EXECUTE FUNCTION app.guard_workspace_archived();
 """
@@ -468,6 +514,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     _run(PREVIOUS_POLICIES_SQL)
     op.execute("DROP TRIGGER guard_workspace_archived ON qrza.workspaces")
+    op.execute("DROP TRIGGER revoke_former_manager_invitations ON qrza.workspace_members")
     op.execute("DROP TRIGGER guard_member_state ON qrza.workspace_members")
     op.execute("DROP TRIGGER guard_invitation_write ON qrza.workspace_invitations")
     _run(PREVIOUS_GUARD_MEMBER_UPDATE_SQL)

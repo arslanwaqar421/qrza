@@ -74,10 +74,9 @@ async def remove_member(scope: WorkspaceScope, user_id: uuid.UUID) -> None:
         raise ForbiddenError
     target = await _target(scope, user_id)
     await _writable(scope)
-    if target.role == "owner":
-        raise OwnerCannotLeaveError
     if not rules.can_remove(scope.role, target.role):
-        raise ForbiddenError
+        raise ForbiddenError if rules.can_leave(target.role) else OwnerCannotLeaveError
+    # The database revokes the pending invitations a removed manager issued.
     with translated():
         ended = await repo.end(scope.session, user_id, "removed")
     if not ended:  # pragma: no cover - the row was read above in this transaction

@@ -6,23 +6,23 @@ the same 404 as for a workspace that does not exist):
 - members: any member lists them (name and role, never an email); Owner and
   Admin change roles and remove people as the role matrix allows; anyone but
   the Owner leaves.
-- invitations: Owner and Admin create, list and revoke them.
+- invitations: Owner and Admin create, list and revoke them. Creating is rate
+  limited per workspace and per user.
 
 /api/v1/invitations/accept joins the workspace of a token the caller holds. It
 is rate limited per user and per client IP, and every refusal is the same
-response.
+response: 404 ``invitation_invalid``, or 403 ``email_unverified`` for a caller
+whose own email is not verified.
 """
 
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Request, Response, status
 from redis.asyncio import Redis
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.errors import ApiError
-from qrza.core.rate_limit import RateRule, client_key, enforce
+from qrza.core.rate_limit import RateRule, client_key, enforce, refund, reserve
 from qrza.modules.auth.public import CurrentUser
 from qrza.modules.membership.api.schemas import (
     AcceptInvitationRequest,
@@ -37,23 +37,24 @@ from qrza.modules.membership.api.schemas import (
 from qrza.modules.membership.domain.errors import MembershipError
 from qrza.modules.membership.domain.model import Invitation, Member, NewInvitation
 from qrza.modules.membership.service import invitations, members
-from qrza.modules.tenancy.public import WorkspaceResponse, WorkspaceSession, workspace_response
+from qrza.modules.tenancy.public import (
+    Sessions,
+    WorkspaceResponse,
+    WorkspaceSession,
+    workspace_response,
+)
 
 router = APIRouter(tags=["membership"])
 
 # Per minute.
 ACCEPT_PER_USER = 10
 ACCEPT_PER_IP = 30
+INVITE_PER_USER = 10
+# Per hour.
+INVITE_PER_WORKSPACE = 30
+HOUR = 3600
 
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
-
-
-async def _sessions(request: Request) -> async_sessionmaker[AsyncSession]:
-    factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
-    return factory
-
-
-Sessions = Annotated[async_sessionmaker[AsyncSession], Depends(_sessions)]
 
 
 def _api_error(error: MembershipError) -> ApiError:
@@ -133,8 +134,16 @@ async def leave(scope: WorkspaceSession) -> Response:
     response_model=CreatedInvitationResponse,
 )
 async def create_invitation(
-    body: CreateInvitationRequest, scope: WorkspaceSession, response: Response
+    body: CreateInvitationRequest, scope: WorkspaceSession, request: Request, response: Response
 ) -> CreatedInvitationResponse:
+    # Every attempt counts against the caller; only invitations actually created
+    # count against the workspace, so nobody can use up its budget with refusals.
+    redis: Redis = request.app.state.redis
+    await enforce(redis, [RateRule("invitation_create:user", str(scope.user_id), INVITE_PER_USER)])
+    per_workspace = RateRule(
+        "invitation_create:workspace", str(scope.workspace_id), INVITE_PER_WORKSPACE, HOUR
+    )
+    reservation = await reserve(redis, per_workspace)
     try:
         issued = await invitations.create_invitation(
             scope,
@@ -147,6 +156,7 @@ async def create_invitation(
             ),
         )
     except MembershipError as error:
+        await refund(redis, reservation)
         raise _api_error(error) from None
     response.headers.update(NO_STORE)
     shown = _invitation(issued.invitation, datetime.now(UTC))
