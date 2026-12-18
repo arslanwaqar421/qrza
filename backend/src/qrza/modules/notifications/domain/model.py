@@ -9,6 +9,7 @@ from typing import Literal, get_args
 Category = Literal[
     "expense_added",
     "expense_changed",
+    "comment",
     "settlement_pending",
     "settlement_confirmed",
     "settlement_rejected",

@@ -494,6 +494,7 @@ async def build_tenant(sessions: Sessions, seed: AsyncEngine) -> Tenant:
         ):
             file_id = await ready_file(s, ws, purpose)
             await exec_sql(s, sql, ws=ws, f=file_id, p=parent)
+        await exec_sql(s, COMMENT, ws=ws, p=expense, me=owner)
     edited = await post_expense(sessions, team, owner, even_split(owner, ali, sara, "30.00"))
     second = replace(even_split(owner, ali, sara, "20.00"), expense_id=edited)
     edited_revision = await revise(sessions, team, owner, second)
@@ -567,6 +568,7 @@ async def test_every_table_has_rows_for_each_tenant(
         "files",
         "expense_attachments",
         "settlement_attachments",
+        "expense_comments",
     }
     for t in world.values():
         async with seed.connect() as conn:
@@ -767,6 +769,11 @@ ATTACH_PROOF = (
     "INSERT INTO qrza.settlement_attachments (file_id, workspace_id, settlement_id)"
     " VALUES (:f, :ws, :p)"
 )
+# The guard sets the author to the caller, whoever :me names.
+COMMENT = (
+    "INSERT INTO qrza.expense_comments (workspace_id, expense_id, author_id, body)"
+    " VALUES (:ws, :p, :me, 'Paid in cash')"
+)
 NEXT_REVISION = (
     "INSERT INTO qrza.expense_revisions (id, workspace_id, expense_id, revision_no, kind,"
     " title, amount, currency, category_id, expense_date, split_method, created_by)"
@@ -964,6 +971,13 @@ INSERTS = {
         {"actor": P0002, "workspace": P0002, "parent": P0002},
         lambda t: {"p": t.settlement},
         fresh="settlement_proof",
+    ),
+    # The guard finds no other tenant's expense; the row's workspace must be the
+    # expense's.
+    "expense_comments": InsertCase(
+        COMMENT,
+        {"actor": P0002, "workspace": P0002, "parent": P0002},
+        lambda t: {"p": t.expense},
     ),
 }
 NOT_INSERTED = {

@@ -25,6 +25,7 @@ from qrza.modules.attachments.public import CeleryCheckQueue
 from qrza.modules.attachments.public import router as attachments_router
 from qrza.modules.auth.public import PasswordWork
 from qrza.modules.auth.public import router as auth_router
+from qrza.modules.comments.public import router as comments_router
 from qrza.modules.debts.http import router as debts_router
 from qrza.modules.expenses.public import router as expenses_router
 from qrza.modules.groups.public import router as groups_router
@@ -150,6 +151,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settlements_router,
         debts_router,
         attachments_router,
+        comments_router,
     ):
         api_v1.include_router(module_router)
     app.include_router(api_v1)

@@ -98,6 +98,7 @@ containers = [
     "qrza.modules.payment_accounts",
     "qrza.modules.notifications",
     "qrza.modules.attachments",
+    "qrza.modules.comments",
     "qrza.modules.audit",
     "qrza.modules.reporting",
 ]

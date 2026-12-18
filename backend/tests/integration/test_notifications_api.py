@@ -22,6 +22,7 @@ PREFERENCES = "/me/notification-preferences"
 CATEGORIES = [
     "expense_added",
     "expense_changed",
+    "comment",
     "settlement_pending",
     "settlement_confirmed",
     "settlement_rejected",
