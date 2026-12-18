@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatAmount } from "../money";
+import { formatAmount, trimDecimal } from "../money";
 
 describe("formatAmount", () => {
   it.each([
@@ -16,5 +16,21 @@ describe("formatAmount", () => {
 
   it.each(["not money", "", "1e5", "1,500", "--1"])("is null for %j", (input) => {
     expect(formatAmount(input)).toBeNull();
+  });
+});
+
+describe("trimDecimal", () => {
+  it.each([
+    ["60.0000", "60"],
+    ["12.5000", "12.5"],
+    ["2.0000", "2"],
+    ["1.0000", "1"],
+    ["0.2500", "0.25"],
+    ["0.0000", "0"],
+    ["100", "100"],
+    ["10", "10"],
+    ["33.3333", "33.3333"],
+  ])("%s -> %s", (input, output) => {
+    expect(trimDecimal(input)).toBe(output);
   });
 });

@@ -274,6 +274,31 @@ describe("/api/bff proxy", () => {
     expect(new Headers(api.requests[0].init.headers).get("if-match")).toBe('"2"');
   });
 
+  it("forwards If-Match only on a write", async () => {
+    const api = mockApi(() => json(200, {}));
+    const cookies = { qrza_at: "a" };
+    await proxyGet(request("/api/bff/x", { cookies, headers: { "if-match": '"3"' } }), params(["x"]));
+    await proxy.DELETE(
+      request("/api/bff/x", { method: "DELETE", cookies, headers: { ...WRITE, "if-match": '"3"' } }),
+      params(["x"]),
+    );
+    await proxy.PATCH(
+      request("/api/bff/x", { method: "PATCH", cookies, headers: { ...WRITE, "if-match": '"3"' }, body: "{}" }),
+      params(["x"]),
+    );
+    await proxyPost(
+      request("/api/bff/x", { method: "POST", cookies, headers: { ...WRITE, "if-match": '"3"' }, body: "{}" }),
+      params(["x"]),
+    );
+    const forwarded = api.requests.map((call) => [call.method, new Headers(call.init.headers).get("if-match")]);
+    expect(forwarded).toEqual([
+      ["GET", null],
+      ["DELETE", null],
+      ["PATCH", null],
+      ["POST", '"3"'],
+    ]);
+  });
+
   it("refuses an auth path, a traversal and a cross-site write", async () => {
     const api = mockApi(() => json(200, {}));
     const cookies = { qrza_at: "a", qrza_rt: "r" };

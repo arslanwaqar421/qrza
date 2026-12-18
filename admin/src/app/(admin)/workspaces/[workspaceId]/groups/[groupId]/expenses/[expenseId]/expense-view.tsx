@@ -7,14 +7,13 @@ import { useState, type FormEvent } from "react";
 import { ErrorText } from "@/components/error-text";
 import { api } from "@/lib/client/api";
 import { useGroup, useParticipantNames } from "@/lib/client/group";
-import { formatAmount } from "@/lib/client/money";
+import { isUuid } from "@/lib/client/ids";
+import { formatAmount, trimDecimal } from "@/lib/client/money";
 import { canChangeExpense } from "@/lib/client/permissions";
 import { useAccount } from "@/lib/client/session";
 import type { Expense, ExpenseRevision, ExpenseSplit, SplitMethod } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const METHOD_LABEL: Record<SplitMethod, string> = {
   equal: "Split equally",
@@ -39,7 +38,7 @@ export function ExpenseView() {
   const { workspace } = useWorkspace();
   const { group, oversight, readQuery } = useGroup();
   const { expenseId } = useParams<{ expenseId: string }>();
-  const valid = UUID.test(expenseId);
+  const valid = isUuid(expenseId);
   const path = `/workspaces/${workspace.id}/expenses/${expenseId}`;
   const { load, reload } = useLoad<Expense>(valid ? `${path}${readQuery}` : null);
   const groupHref = `/workspaces/${workspace.id}/groups/${group.id}${oversight ? "?view=oversight" : ""}`;
@@ -57,7 +56,14 @@ export function ExpenseView() {
       </p>
       <ExpenseDetails expense={load.data} />
       <History path={`${path}/history${readQuery}`} revision={load.data.revision_no} />
-      <Changes expense={load.data} path={path} onReversed={reload} />
+      {/* Routes stay mounted (cacheComponents keeps them in hidden Activity boundaries), so the
+          form's own state is reset whenever the revision it would send as If-Match changes. */}
+      <Changes
+        key={`${load.data.id}:${load.data.revision_no}`}
+        expense={load.data}
+        path={path}
+        onReversed={reload}
+      />
     </section>
   );
 }
@@ -149,9 +155,19 @@ function ExpenseDetails({ expense }: { expense: Expense }) {
 
 /** What the person put in for a percentage or shares split, for the Shares table. */
 function splitInput(split: ExpenseSplit): string | null {
-  if (split.percent !== null) return `${split.percent}%`;
-  if (split.shares !== null) return `${split.shares} ${split.shares === "1" ? "share" : "shares"}`;
+  // The API sends these as numeric text with four decimals ("60.0000", "2.0000").
+  if (split.percent !== null) return `${trimDecimal(split.percent)}%`;
+  if (split.shares !== null) {
+    const shares = trimDecimal(split.shares);
+    return `${shares} ${shares === "1" ? "share" : "shares"}`;
+  }
   return null;
+}
+
+/** A timestamp from the API as YYYY-MM-DD in the viewer's own time zone. */
+function localDate(timestamp: string): string {
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime()) ? timestamp.slice(0, 10) : date.toLocaleDateString("en-CA");
 }
 
 function History({ path, revision }: { path: string; revision: number }) {
@@ -167,7 +183,7 @@ function History({ path, revision }: { path: string; revision: number }) {
           {load.data.items.map((item) => (
             <li key={item.revision_no}>
               {KIND_LABEL[item.kind]} by {item.created_by.display_name ?? "a former member"} on{" "}
-              {item.created_at.slice(0, 10)}: {item.amount.currency} {amountText(item.amount.amount)}
+              {localDate(item.created_at)}: {item.amount.currency} {amountText(item.amount.amount)}
               {item.reason && <span className="muted"> ({item.reason})</span>}
             </li>
           ))}

@@ -52,8 +52,8 @@ function expense(overrides: Partial<Expense> = {}): Expense {
     description: null,
     payers: [{ user_id: "me", amount: "3000.00" }],
     splits: [
-      { user_id: "me", share: "1800.00", amount: null, percent: "60", shares: null },
-      { user_id: "u2", share: "1200.00", amount: null, percent: "40", shares: null },
+      { user_id: "me", share: "1800.00", amount: null, percent: "60.0000", shares: null },
+      { user_id: "u2", share: "1200.00", amount: null, percent: "40.0000", shares: null },
     ],
     debts: [
       { id: "d1", debtor_id: "u2", creditor_id: "me", original: "1200.00", outstanding: "1200.00", status: "open" },
@@ -124,8 +124,43 @@ describe("expense view", () => {
     expect(screen.getByText("By percentage")).toBeTruthy();
     expect(await screen.findByText("Sana owes Arslan")).toBeTruthy();
     expect(screen.getByText("(40%)")).toBeTruthy();
-    expect(await screen.findByText(/Edited by Arslan on 2026-12-17: PKR 3,000.00/)).toBeTruthy();
+    // The date is the viewer's local one: "2026-12-17" from UTC-11 to UTC+12.
+    const day = new Date("2026-12-17T11:00:00Z").toLocaleDateString("en-CA");
+    expect(day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(await screen.findByText(`Edited by Arslan on ${day}: PKR 3,000.00`, { exact: false })).toBeTruthy();
     expect(screen.getByText("(Forgot the tip)")).toBeTruthy();
+  });
+
+  it("shows shares and percentages without the API's trailing zeros", async () => {
+    stubFetch(
+      routes(
+        expense({
+          split_method: "shares",
+          splits: [
+            { user_id: "me", share: "2000.00", amount: null, percent: null, shares: "2.0000" },
+            { user_id: "u2", share: "1000.00", amount: null, percent: null, shares: "1.0000" },
+          ],
+        }),
+      ),
+    );
+    render(wrap(<ExpenseView />));
+    expect(await screen.findByText("(2 shares)")).toBeTruthy();
+    expect(screen.getByText("(1 share)")).toBeTruthy();
+    cleanup();
+
+    stubFetch(
+      routes(
+        expense({
+          splits: [
+            { user_id: "me", share: "2625.00", amount: null, percent: "87.5000", shares: null },
+            { user_id: "u2", share: "375.00", amount: null, percent: "12.5000", shares: null },
+          ],
+        }),
+      ),
+    );
+    render(wrap(<ExpenseView />));
+    expect(await screen.findByText("(12.5%)")).toBeTruthy();
+    expect(screen.getByText("(87.5%)")).toBeTruthy();
   });
 
   it("reverses with the reason and the ETag it was read at", async () => {
