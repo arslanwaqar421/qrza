@@ -659,6 +659,55 @@ async def test_someone_who_left_can_rejoin_by_invitation(api: Api, team: Team) -
     assert roles[str(team.member.id)] == "viewer"
 
 
+async def test_a_removed_member_needs_an_invitation_made_after_the_removal(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    guest = await api.person()
+    await verify(seed, guest)
+    link = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    email = (await api.invite(team.ws, team.owner, kind="email", email=guest.email)).json()
+    assert (await api.accept(link["token"], guest)).status_code == 200
+    path = f"/workspaces/{team.ws}/members/{guest.id}"
+    assert (await api.call("DELETE", path, team.owner)).status_code == 204
+
+    # Neither invitation made before the removal lets them back, and the answer
+    # is the one every other unusable token gets.
+    garbage = await api.accept(
+        base64.urlsafe_b64encode(token_bytes(32)).rstrip(b"=").decode(), guest
+    )
+    for token in (link["token"], email["token"]):
+        refused = await api.accept(token, guest)
+        assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
+        assert problem(refused) == problem(garbage)
+    assert (await api.call("GET", f"/workspaces/{team.ws}", guest)).status_code == 404
+    shown = await statuses(api, team)
+    assert (shown[link["id"]], shown[email["id"]]) == ("pending", "pending")
+    # The link still works for everyone else.
+    assert (await api.accept(link["token"], await api.person())).status_code == 200
+
+    # An invitation made after the removal does.
+    fresh = (await api.invite(team.ws, team.owner, role="viewer")).json()
+    back = await api.accept(fresh["token"], guest)
+    assert (back.status_code, back.json()["role"]) == (200, "viewer")
+
+    # Removed again: the invitation they came back with is older than that removal.
+    assert (await api.call("DELETE", path, team.owner)).status_code == 204
+    again = await api.accept(fresh["token"], guest)
+    assert (again.status_code, again.json()["code"]) == (404, "invitation_invalid")
+
+
+async def test_someone_who_left_can_rejoin_with_a_pending_link(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    guest = await api.person()
+    await verify(seed, guest)
+    link = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    assert (await api.accept(link["token"], guest)).status_code == 200
+    assert (await api.call("POST", f"/workspaces/{team.ws}/leave", guest)).status_code == 204
+    back = await api.accept(link["token"], guest)
+    assert (back.status_code, back.json()["role"]) == (200, "member")
+
+
 async def test_removing_or_demoting_an_admin_revokes_their_invitations(
     api: Api, team: Team, seed: AsyncEngine
 ) -> None:
