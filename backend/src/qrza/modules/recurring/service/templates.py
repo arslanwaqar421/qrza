@@ -6,7 +6,13 @@ would check it (``validate_expense``): participants active in the group, the
 workspace currency, a valid split and category, never a Viewer. Every occurrence
 is posted in the creator's name, so only the creator changes the template and the
 schedule; an Owner or an Admin who can write in the group may also pause, resume,
-skip and end it. These checks give
+skip and end it.
+
+A ``once`` schedule is a scheduled one-off expense: it posts on its start date
+(today or later), then ends. It takes interval 1 and no end date, and has
+nothing to skip (end it instead); the creator may move its date. Resuming one
+whose date passed while it was paused ends it, as resuming never posts the
+paused days: move its date first to still post it. These checks give
 clear answers early; row-level security and the guard trigger check each row
 again and stay the last word. Dates are UTC days.
 """
@@ -114,6 +120,8 @@ def _check_schedule(schedule: Schedule, *, new_start: bool) -> None:
         raise InvalidScheduleError("the start date can be at most a year ahead")
     if schedule.end is not None and not schedule.start <= schedule.end <= LATEST_DATE:
         raise InvalidScheduleError("the end date must be on or after the start date")
+    if schedule.rule == "once" and (schedule.interval != 1 or schedule.end is not None):
+        raise InvalidScheduleError("a one-off expense takes interval 1 and no end date")
 
 
 async def _check_template(
@@ -234,7 +242,11 @@ async def edit_template(
         await _check_template(scope, row.group_id, changes.template)
         values["template"] = changes.template.model_dump(mode="json")
     first = max(schedule.start, today())
-    skipped = [d for d in row.skipped_dates if d >= first and schedule.is_occurrence(d)]
+    skipped = [
+        d
+        for d in row.skipped_dates
+        if d >= first and schedule.is_occurrence(d) and schedule.rule != "once"
+    ]
     following = schedule.next_unskipped(first, skipped)
     if not schedule.within_end(following):
         raise InvalidScheduleError("the schedule has no occurrence left")
@@ -250,7 +262,8 @@ async def pause_template(scope: WorkspaceScope, recurring_id: uuid.UUID) -> Recu
 
 
 async def resume_template(scope: WorkspaceScope, recurring_id: uuid.UUID) -> RecurringExpense:
-    """Active again from today: the occurrences of the paused days are not posted."""
+    """Active again from today: the occurrences of the paused days are not posted
+    (so a one-off expense whose date passed ends)."""
     row = await _editable(scope, recurring_id)
     if row.status != "paused":
         raise NotPausedError
@@ -270,8 +283,11 @@ async def resume_template(scope: WorkspaceScope, recurring_id: uuid.UUID) -> Rec
 async def skip_occurrence(
     scope: WorkspaceScope, recurring_id: uuid.UUID, day: date
 ) -> RecurringExpense:
-    """Leave out one coming occurrence (today's too, if not posted yet)."""
+    """Leave out one coming occurrence (today's too, if not posted yet); a
+    one-off expense has nothing to skip."""
     row = await _editable(scope, recurring_id)
+    if row.rule == "once":
+        raise InvalidSkipError("a one-off expense has nothing to skip; end it instead")
     schedule = _view(row).schedule
     if (
         day < max(today(), row.next_occurrence)

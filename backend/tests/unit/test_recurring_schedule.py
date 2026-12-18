@@ -110,3 +110,19 @@ def test_add_months_backwards_and_forwards() -> None:
     assert add_months(date(2027, 3, 31), -1) == date(2027, 2, 28)
     assert add_months(date(2027, 12, 15), 1) == date(2028, 1, 15)
     assert add_months(date(2027, 1, 31), 13) == date(2028, 2, 29)
+
+
+def test_once_has_a_single_occurrence_on_its_start() -> None:
+    start = date(2027, 3, 10)
+    once = Schedule("once", 1, start)
+    assert once.last == start
+    assert once.first_on_or_after(start - timedelta(days=3)) == start
+    assert once.is_occurrence(start)
+    assert not once.is_occurrence(start + timedelta(days=1))
+    assert not once.is_occurrence(start - timedelta(days=1))
+    assert not once.within_end(once.next_unskipped(start + timedelta(days=1), ()))
+    assert once.due(start, start + timedelta(days=5), skipped=set()) == [start]
+    assert once.due(start, start - timedelta(days=1), skipped=set()) == []
+    # Catch-up stays bounded: a date more than 30 days back is not posted.
+    late = start + timedelta(days=CATCH_UP_DAYS + 1)
+    assert once.due(start, late, skipped=set()) == []

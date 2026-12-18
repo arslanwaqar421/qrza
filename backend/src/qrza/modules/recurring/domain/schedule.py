@@ -4,7 +4,9 @@ Occurrence ``n`` (from 0) is ``start`` plus ``n * interval`` days, weeks,
 months or years. Months and years count from ``start`` itself, so the day of
 the month is kept where the month has it and clamped to the month's last day
 where it does not: the 31st falls on Feb 28 (29 in a leap year), Apr 30, then
-May 31 again; Feb 29 falls on Feb 28 in common years.
+May 31 again; Feb 29 falls on Feb 28 in common years. A ``once`` schedule has a
+single occurrence, ``start``: it counts days like ``daily`` every 1 day, with
+``start`` as its last day.
 """
 
 import calendar
@@ -13,8 +15,8 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Literal
 
-Rule = Literal["daily", "weekly", "monthly", "yearly"]
-RULES: tuple[Rule, ...] = ("daily", "weekly", "monthly", "yearly")
+Rule = Literal["once", "daily", "weekly", "monthly", "yearly"]
+RULES: tuple[Rule, ...] = ("once", "daily", "weekly", "monthly", "yearly")
 INTERVAL_MAX = 12
 # Missed occurrences older than this many days are skipped, not posted (catch-up).
 CATCH_UP_DAYS = 30
@@ -28,10 +30,15 @@ class Schedule:
     start: date
     end: date | None = None
 
+    @property
+    def last(self) -> date | None:
+        """The last day an occurrence may fall on, None for no end."""
+        return self.start if self.rule == "once" else self.end
+
     def occurrence(self, n: int) -> date:
         """Occurrence number ``n``, counted from 0 at ``start``."""
         steps = n * self.interval
-        if self.rule == "daily":
+        if self.rule in ("once", "daily"):
             return self.start + timedelta(days=steps)
         if self.rule == "weekly":
             return self.start + timedelta(weeks=steps)
@@ -41,7 +48,7 @@ class Schedule:
         """The first occurrence on or after ``day`` (the end date aside)."""
         if day <= self.start:
             return self.start
-        if self.rule in ("daily", "weekly"):
+        if self.rule in ("once", "daily", "weekly"):
             step = self.interval * (7 if self.rule == "weekly" else 1)
             return self.occurrence(-(-(day - self.start).days // step))
         months = (day.year - self.start.year) * 12 + day.month - self.start.month
@@ -51,10 +58,12 @@ class Schedule:
         return self.occurrence(n)
 
     def is_occurrence(self, day: date) -> bool:
+        if self.rule == "once":
+            return day == self.start
         return day >= self.start and self.first_on_or_after(day) == day
 
     def within_end(self, day: date) -> bool:
-        return self.end is None or day <= self.end
+        return self.last is None or day <= self.last
 
     def next_unskipped(self, day: date, skipped: Collection[date]) -> date:
         """The first occurrence on or after ``day`` that is not skipped (may be past the end)."""

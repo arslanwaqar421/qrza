@@ -10,11 +10,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from qrza.modules.recurring.public import Job, due_jobs, post_due
+from tests.conftest import run_alembic
 
 from .helpers import Sessions
 from .test_groups_api import Api, Team, api, team
 from .test_notifications_api import inbox
-from .test_recurring_api import created, listing, one, plan, template, today
+from .test_recurring_api import created, listing, one, patch, plan, template, today
 
 pytestmark = pytest.mark.integration
 
@@ -352,3 +353,98 @@ async def test_nothing_to_post_without_write_access_pauses_it_instead_of_failing
     assert found["skipped_dates"] == [today()]
     assert await posted(seed, job) == []
     assert await notices(seed, job) == 0
+
+
+async def test_a_one_off_posts_on_its_date_as_the_creator_then_ends(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    job = await recurring(api, team, "once")
+    await post_due(app_sessions, job)
+    assert await posted(seed, job) == [(today(), team.member.id, team.id, today())]
+    found = await state(seed, job)
+    assert (found["status"], found["next_occurrence"]) == ("ended", today() + timedelta(days=1))
+    assert job not in await due_jobs(app_sessions, limit=1000)
+    # A rerun, even of a row put back to active, posts nothing twice.
+    await post_due(app_sessions, job)
+    await backdate(seed, job, status="active", next_occurrence=today())
+    await post_due(app_sessions, job)
+    assert len(await posted(seed, job)) == 1
+    assert (await state(seed, job))["status"] == "ended"
+
+
+async def test_a_one_off_waits_for_its_date_and_ending_it_first_posts_nothing(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    day = today() + timedelta(days=1)
+    job = await recurring(api, team, "once", start=day)
+    assert job not in await due_jobs(app_sessions, limit=1000)
+    await post_due(app_sessions, job)
+    found = await state(seed, job)
+    assert (found["status"], found["next_occurrence"]) == ("active", day)
+    assert await posted(seed, job) == []
+
+    ended = await recurring(api, team, "once", start=day)
+    gone = await api.call("DELETE", one(team, str(ended.recurring_id)), team.member)
+    assert gone.status_code == 204
+    await post_due(app_sessions, ended, on=day)
+    assert await posted(seed, ended) == []
+    assert (await state(seed, ended))["status"] == "ended"
+
+
+async def test_a_one_off_catches_up_30_days_at_most(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    recent, old = await recurring(api, team, "once"), await recurring(api, team, "once")
+    for job, back in ((recent, 10), (old, 40)):
+        day = today() - timedelta(days=back)
+        await backdate(seed, job, start_date=day, next_occurrence=day)
+        await post_due(app_sessions, job)
+        assert (await state(seed, job))["status"] == "ended"
+    assert [p[0] for p in await posted(seed, recent)] == [today() - timedelta(days=10)]
+    assert await posted(seed, old) == []
+
+
+async def test_resuming_a_one_off_whose_date_passed_ends_it_unless_moved(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    passed, moved = await recurring(api, team, "once"), await recurring(api, team, "once")
+    day = today() - timedelta(days=3)
+    for job in (passed, moved):
+        await backdate(seed, job, start_date=day, next_occurrence=day, status="paused")
+    resumed = await api.ok("POST", one(team, str(passed.recurring_id), "/resume"), team.member)
+    assert resumed["status"] == "ended"
+
+    # Moved to today first, it posts on the next run.
+    rid = str(moved.recurring_id)
+    edited = await patch(api, team, team.member, rid, {"start_date": today().isoformat()})
+    assert edited.status_code == 200, edited.text
+    resumed = await api.ok("POST", one(team, rid, "/resume"), team.member)
+    assert resumed["status"] == "active"
+    for job in (passed, moved):
+        await post_due(app_sessions, job)
+    assert await posted(seed, passed) == []
+    assert [p[0] for p in await posted(seed, moved)] == [today()]
+
+
+async def test_a_one_off_downgrades_to_a_daily_ending_on_its_date(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    job = await recurring(api, team, "once", start=today() + timedelta(days=2))
+    try:
+        down = run_alembic("downgrade", "0023")
+        assert down.returncode == 0, down.stderr
+        async with seed.connect() as conn:
+            found = (
+                await conn.execute(
+                    text(
+                        "SELECT rule, interval_count, start_date, end_date"
+                        " FROM qrza.recurring_expenses WHERE id = :id"
+                    ),
+                    {"id": job.recurring_id},
+                )
+            ).one()
+        start = today() + timedelta(days=2)
+        assert tuple(found) == ("daily", 1, start, start)
+    finally:
+        up = run_alembic("upgrade", "head")
+        assert up.returncode == 0, up.stderr

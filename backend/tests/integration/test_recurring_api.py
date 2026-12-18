@@ -357,3 +357,70 @@ async def test_writes_are_rate_limited_per_user(
     assert again.status_code == 429
     assert (await act(api, team, team.owner, made["id"], "pause")).status_code == 200
     assert (await act(api, team, team.owner, made["id"], "resume")).status_code == 429
+
+
+async def test_a_one_off_is_scheduled_for_one_day_and_listed_as_once(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    day = today() + timedelta(days=5)
+    tpl = template(team.member, team.member, team.other)
+    found = await created(api, team, group, team.member, plan(tpl, "once", start=day))
+    assert (found["rule"], found["interval"], found["status"]) == ("once", 1, "active")
+    assert found["start_date"] == found["next_occurrence"] == day.isoformat()
+    assert found["end_date"] is None
+    page = await api.call("GET", listing(team, group), team.other)
+    assert [(t["id"], t["rule"]) for t in page.json()["items"]] == [(found["id"], "once")]
+
+    refused = {
+        "interval": plan(tpl, "once", interval=2, start=day),
+        "end date": plan(tpl, "once", start=day, end=day),
+        "past": plan(tpl, "once", start=today() - timedelta(days=2)),
+    }
+    for name, body_ in refused.items():
+        assert codes(await create(api, team, group, team.member, body_)) == [
+            (422, "invalid_schedule")
+        ], name
+
+    # Nothing to skip: end it instead.
+    assert codes(await skip(api, team, team.member, found["id"], day)) == [(422, "invalid_skip")]
+
+
+async def test_a_one_off_moves_pauses_and_resumes(api: Api, team: Team) -> None:
+    _, made = await shared(api, team, "once", start=today() + timedelta(days=5))
+    rid = made["id"]
+    later = today() + timedelta(days=9)
+    moved = await patch(api, team, team.member, rid, {"start_date": later.isoformat()})
+    assert moved.status_code == 200, moved.text
+    assert (moved.json()["next_occurrence"], moved.json()["version"]) == (later.isoformat(), 2)
+    # Only its creator moves it; it never takes an end date or another interval.
+    owner = await patch(api, team, team.owner, rid, {"start_date": today().isoformat()}, tag='"2"')
+    assert codes(owner) == [(403, "forbidden")]
+    for change in ({"end_date": later.isoformat()}, {"interval": 2}):
+        assert codes(await patch(api, team, team.member, rid, change, tag='"2"')) == [
+            (422, "invalid_schedule")
+        ], change
+    assert (await act(api, team, team.member, rid, "pause")).json()["status"] == "paused"
+    resumed = (await act(api, team, team.member, rid, "resume")).json()
+    assert (resumed["status"], resumed["next_occurrence"]) == ("active", later.isoformat())
+
+    # A monthly one becomes a one-off when it drops its end and interval.
+    _, monthly = await shared(api, team, interval=2, end=today() + timedelta(days=90))
+    half = {"rule": "once"}
+    assert codes(await patch(api, team, team.member, monthly["id"], half)) == [
+        (422, "invalid_schedule")
+    ]
+    whole = {"rule": "once", "interval": 1, "end_date": None}
+    turned = await patch(api, team, team.member, monthly["id"], whole)
+    assert turned.status_code == 200, turned.text
+    found = turned.json()
+    assert (found["rule"], found["next_occurrence"]) == ("once", today().isoformat())
+
+
+async def test_one_offs_count_toward_the_same_limits(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    tpl = template(team.member, team.member, team.other)
+    for _ in range(9):
+        await created(api, team, group, team.member, plan(tpl))
+    await created(api, team, group, team.member, plan(tpl, "once"))
+    assert codes(await create(api, team, group, team.member, plan(tpl, "once"))) == [
+        (409, "recurring_creator_limit")
+    ]

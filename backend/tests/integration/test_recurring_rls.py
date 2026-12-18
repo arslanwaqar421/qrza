@@ -434,3 +434,24 @@ async def test_the_due_function_is_a_read_only_definer_returning_only_ids(
     with pytest.raises(DBAPIError) as caught:
         await run(readonly_sessions, "SELECT * FROM app.due_recurring_expenses(1)")
     assert sqlstate(caught.value) == DENIED
+
+
+async def test_a_one_off_has_interval_1_no_end_and_nothing_skipped(
+    app_sessions: Sessions, world: World
+) -> None:
+    for sets in (
+        "rule = 'once', interval_count = 2",
+        f"rule = 'once', end_date = {TODAY} + 5",
+        f"rule = 'once', skipped_dates = ARRAY[{TODAY} + 5]",
+    ):
+        assert (
+            await refused(
+                app_sessions,
+                f"UPDATE recurring_expenses SET {sets} WHERE id = :id",  # noqa: S608
+                world.ali,
+                world.ws,
+                id=world.template,
+            )
+            == CHECK
+        ), sets
+    assert await change(app_sessions, world, world.ali, "rule = 'once'") == [("active", 2)]

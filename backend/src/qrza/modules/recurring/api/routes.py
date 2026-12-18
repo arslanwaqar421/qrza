@@ -9,12 +9,17 @@ for active workspace members only (external participants get 404):
   would check it; the start date is not in the past (a day of slack for time
   zones) and at most a year ahead; at most 50 templates per group (409
   ``recurring_limit``) and 10 per creator in a group (409
-  ``recurring_creator_limit``), ended ones not counted.
+  ``recurring_creator_limit``), ended ones not counted. Rule ``once`` is a
+  scheduled one-off expense: posted once on ``start_date``, then ended; it
+  takes ``interval`` 1 and no ``end_date`` (422 ``invalid_schedule``), and
+  counts toward the same limits. The list shows these with rule ``once``.
 - ``GET /recurring-expenses/{id}``; ``PATCH /recurring-expenses/{id}`` (needs
   ``If-Match`` with the ETag, the template's version: 428 without, 412 when it
   moved on) changes future occurrences: the creator only (403 for others).
 - ``POST /recurring-expenses/{id}/pause`` and ``/resume`` (from today: the
-  paused days are not posted), ``/skip`` {date} (a coming occurrence),
+  paused days are not posted, so a one-off expense whose date passed ends),
+  ``/skip`` {date} (a coming occurrence; 422 ``invalid_skip`` for a one-off
+  expense: end it instead),
   ``DELETE /recurring-expenses/{id}`` -> 204 ends it; the expenses it posted
   stay.
 

@@ -15,7 +15,8 @@ through the API.
 For each due date from ``next_occurrence`` to today (none older than 30 days,
 none skipped, none past the end), one expense, linked to its date; a date
 already linked is not posted again, so a rerun posts nothing twice. Then
-``next_occurrence`` moves past today, all in one transaction. A refusal by the
+``next_occurrence`` moves past today, all in one transaction; a template past
+its last occurrence (a ``once`` one-off expense once posted) ends. A refusal by the
 expenses or groups module (the creator became a Viewer or left the group, a
 participant left, the group was archived, ...) keeps the failing date due and
 counts a failure; the third in a row pauses the template, and the database tells

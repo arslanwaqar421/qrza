@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from qrza.modules.expenses.public import ExpenseFields
 from qrza.modules.recurring.domain.schedule import INTERVAL_MAX
 
-RuleName = Literal["daily", "weekly", "monthly", "yearly"]
+RuleName = Literal["once", "daily", "weekly", "monthly", "yearly"]
 
 
 class _Body(BaseModel):
@@ -18,7 +18,8 @@ class _Body(BaseModel):
 
 class CreateRecurringRequest(_Body):
     """``template`` is the create-expense body without ``expense_date``; each
-    occurrence posts it dated that day."""
+    occurrence posts it dated that day. ``once`` posts it on ``start_date``
+    only, then ends; it takes ``interval`` 1 and no ``end_date``."""
 
     template: ExpenseFields
     rule: RuleName
