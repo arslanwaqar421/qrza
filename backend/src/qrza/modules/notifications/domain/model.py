@@ -19,11 +19,20 @@ Category = Literal[
     "recurring_failed",
 ]
 Channel = Literal["in_app", "push", "email"]
+Platform = Literal["ios", "android"]
 
 CATEGORIES: tuple[str, ...] = get_args(Category)
 CHANNELS: tuple[str, ...] = get_args(Channel)
 # Always delivered on every channel; a preference for them is ignored.
 MANDATORY = frozenset({"ownership_transfer", "security"})
+
+
+# An Expo push token, as the database also checks it.
+PUSH_TOKEN_PATTERN = r"^Expo(nent)?PushToken\[[A-Za-z0-9_-]{1,128}\]$"  # noqa: S105 - a format, not a secret
+PUSH_TOKEN_MAX_LENGTH = 150
+APP_VERSION_PATTERN = r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$"
+# Registering one more removes the least recently registered.
+MAX_PUSH_DEVICES = 10
 
 
 def default_enabled(category: str, channel: str) -> bool:
@@ -32,6 +41,14 @@ def default_enabled(category: str, channel: str) -> bool:
     if channel == "email":
         return category in MANDATORY or category == "invitation"
     return True
+
+
+def enabled(stored: Mapping[tuple[str, str], bool], category: str, channel: str) -> bool:
+    """Whether the user gets ``category`` on ``channel``: always for a mandatory
+    category, else what they chose, else the default."""
+    return category in MANDATORY or stored.get(
+        (category, channel), default_enabled(category, channel)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +66,14 @@ class Notification:
 
 
 @dataclass(frozen=True, slots=True)
+class PushDevice:
+    id: uuid.UUID
+    platform: str
+    app_version: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class CategoryPreference:
     category: str
     mandatory: bool
@@ -62,11 +87,7 @@ def preference_matrix(stored: Mapping[tuple[str, str], bool]) -> list[CategoryPr
         CategoryPreference(
             category=category,
             mandatory=category in MANDATORY,
-            channels={
-                channel: category in MANDATORY
-                or stored.get((category, channel), default_enabled(category, channel))
-                for channel in CHANNELS
-            },
+            channels={channel: enabled(stored, category, channel) for channel in CHANNELS},
         )
         for category in CATEGORIES
     ]

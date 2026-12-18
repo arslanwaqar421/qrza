@@ -16,7 +16,7 @@ from qrza.core.config import Environment, Settings, get_settings
 from qrza.core.db import assert_role_respects_rls, create_engine, create_session_factory
 from qrza.core.errors import UnhandledErrorMiddleware, register_error_handlers
 from qrza.core.logging import configure_logging, get_logger
-from qrza.core.mail import AppLinks, CeleryMailer, DisabledMailer, Mailer
+from qrza.core.mail import AppLinks, CeleryMailer, DisabledMailer, Mailer, celery_producer
 from qrza.core.request_id import RequestIdMiddleware
 from qrza.core.signing_keys import SigningKeys, generate_signing_keys, load_configured_keys
 from qrza.health.api import router as health_router
@@ -26,6 +26,7 @@ from qrza.modules.debts.http import router as debts_router
 from qrza.modules.expenses.public import router as expenses_router
 from qrza.modules.groups.public import router as groups_router
 from qrza.modules.membership.public import router as membership_router
+from qrza.modules.notifications.public import CeleryDeliveryQueue, DeliveryHook
 from qrza.modules.notifications.public import router as notifications_router
 from qrza.modules.settlements.public import router as settlements_router
 from qrza.modules.tenancy.public import router as tenancy_router
@@ -71,26 +72,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             role = await assert_role_respects_rls(engine)
             log.info("database_role_checked", role=role)
         redis = Redis.from_url(settings.redis_url)
+        # Mail and push go through the worker. With no SMTP host (local and test
+        # only, Settings refuses that when deployed) no mail is queued; with push
+        # off too, notifications stay in the inbox.
+        producer = celery_producer(settings) if settings.smtp_host or settings.push_on else None
+        mailer: Mailer = (
+            CeleryMailer(producer) if producer and settings.smtp_host else DisabledMailer()
+        )
+        if settings.smtp_host is None:
+            log.warning("email_disabled", hint="set QRZA_SMTP_HOST and QRZA_SMTP_FROM")
+        delivery = DeliveryHook(CeleryDeliveryQueue(producer)) if producer else None
         app.state.db_engine = engine
-        app.state.session_factory = create_session_factory(engine)
+        app.state.session_factory = create_session_factory(engine, [delivery] if delivery else [])
+        app.state.notification_delivery = delivery
         app.state.redis = redis
         # Made here, inside the loop that will use it.
         app.state.password_work = PasswordWork(
             settings.password_hash_concurrency, settings.password_hash_wait_seconds
         )
-        # Mail goes through the worker; with no SMTP host (local and test only,
-        # Settings refuses that when deployed) nothing is queued.
-        celery_mailer = CeleryMailer.from_settings(settings) if settings.smtp_host else None
-        mailer: Mailer = celery_mailer or DisabledMailer()
-        if celery_mailer is None:
-            log.warning("email_disabled", hint="set QRZA_SMTP_HOST and QRZA_SMTP_FROM")
         app.state.mailer = mailer
         log.info("startup", environment=settings.environment.value)
         try:
             yield
         finally:
-            if celery_mailer is not None:
-                celery_mailer.close()
+            if producer is not None:
+                producer.close()
             await redis.aclose()
             await engine.dispose()
             log.info("shutdown")

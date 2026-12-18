@@ -1,5 +1,5 @@
-"""Request and response bodies for /api/v1/me/notifications and
-/api/v1/me/notification-preferences."""
+"""Request and response bodies for /api/v1/me/notifications,
+/api/v1/me/notification-preferences and /api/v1/me/push-devices."""
 
 import uuid
 from datetime import datetime
@@ -7,7 +7,14 @@ from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
-from qrza.modules.notifications.domain.model import CATEGORIES, Category
+from qrza.modules.notifications.domain.model import (
+    APP_VERSION_PATTERN,
+    CATEGORIES,
+    PUSH_TOKEN_MAX_LENGTH,
+    PUSH_TOKEN_PATTERN,
+    Category,
+    Platform,
+)
 
 
 class _Body(BaseModel):
@@ -77,3 +84,20 @@ class CategoryPreferenceResponse(BaseModel):
 
 class PreferencesResponse(BaseModel):
     items: list[CategoryPreferenceResponse]
+
+
+class PushDeviceRequest(_Body):
+    """An Expo push token (``ExponentPushToken[...]`` or ``ExpoPushToken[...]``)."""
+
+    expo_push_token: str = Field(max_length=PUSH_TOKEN_MAX_LENGTH, pattern=PUSH_TOKEN_PATTERN)
+    platform: Platform
+    app_version: str = Field(max_length=32, pattern=APP_VERSION_PATTERN)
+
+
+class PushDeviceResponse(BaseModel):
+    """The token itself is never sent back."""
+
+    id: uuid.UUID
+    platform: str
+    app_version: str
+    created_at: datetime

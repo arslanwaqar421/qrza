@@ -4,21 +4,34 @@ Start a worker with ``celery -A qrza.worker worker -Q critical,notifications,fil
 and the scheduler with ``celery -A qrza.worker beat``.
 """
 
+import asyncio
 import secrets
 import smtplib
+import uuid
 from typing import Any
 
 from celery import Celery, Task
+from celery.signals import worker_init
 
 from qrza.core.config import get_settings
+from qrza.core.db import (
+    UnsafeDatabaseRoleError,
+    assert_role_respects_rls,
+    create_engine,
+    create_session_factory,
+)
 from qrza.core.logging import get_logger
 from qrza.core.mail import (
     MAIL_QUEUE,
     SEND_EMAIL_TASK,
+    AppLinks,
+    CeleryMailer,
     EmailMessage,
     MailDeliveryError,
     SmtpSender,
 )
+from qrza.core.push import ExpoPushClient, PushTransientError
+from qrza.modules.notifications.public import DELIVER_TASK, DELIVERY_QUEUE, deliver
 
 QUEUES = ("critical", "notifications", "files", "reports", "scheduled")
 
@@ -37,8 +50,41 @@ celery_app.conf.update(
     timezone="UTC",
     enable_utc=True,
     broker_connection_retry_on_startup=True,
-    task_routes={SEND_EMAIL_TASK: {"queue": MAIL_QUEUE}},
+    task_routes={
+        SEND_EMAIL_TASK: {"queue": MAIL_QUEUE},
+        DELIVER_TASK: {"queue": DELIVERY_QUEUE},
+    },
 )
+
+
+async def _check_database_role() -> str:
+    engine = create_engine(settings)
+    try:
+        return await assert_role_respects_rls(engine)
+    finally:
+        await engine.dispose()
+
+
+@worker_init.connect
+def refuse_an_unsafe_database_role(**_: Any) -> None:
+    """Before the worker starts its pool (any pool, so once for every process it
+    forks): refuse to start, as the API does, when the database role could bypass
+    row-level security, e.g. a superuser or the migrator's URL set by mistake.
+
+    Celery logs and swallows an exception from a signal handler, so a failed check
+    exits instead.
+    """
+    if not settings.database_startup_check:
+        return
+    try:
+        role = asyncio.run(_check_database_role())
+    except UnsafeDatabaseRoleError as error:
+        log.critical("worker_database_role_refused", error=str(error))
+        raise SystemExit(1) from None
+    except Exception as error:  # cannot tell: do not start unchecked
+        log.critical("worker_database_role_check_failed", error=type(error).__name__)
+        raise SystemExit(1) from None
+    log.info("database_role_checked", role=role)
 
 
 @celery_app.task(name="qrza.ping")
@@ -87,6 +133,53 @@ def send_email(self: Task[..., None], to: str, subject: str, body: str) -> None:
             exc=MailDeliveryError(type(error).__name__),
             countdown=mail_retry_countdown(retries),
             max_retries=MAIL_MAX_RETRIES,
+            **hidden,
+        ) from None
+
+
+# Retries of a push after a network error, 429 or 5xx (same backoff as mail).
+PUSH_MAX_RETRIES = 5
+
+
+async def _deliver(notification_id: uuid.UUID, user_id: uuid.UUID, *, email: bool) -> None:
+    # A new event loop per task, so the engine is made and disposed in it.
+    engine = create_engine(settings)
+    try:
+        await deliver(
+            create_session_factory(engine),
+            notification_id,
+            user_id,
+            push=ExpoPushClient.from_settings(settings) if settings.push_on else None,
+            mailer=CeleryMailer(celery_app) if settings.smtp_host else None,
+            links=AppLinks(settings.app_base_url),
+            email=email,
+        )
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(name=DELIVER_TASK, bind=True, max_retries=PUSH_MAX_RETRIES, ignore_result=True)
+def deliver_notification(self: Task[..., None], notification_id: str, user_id: str) -> None:
+    """Push and mail one notification to its recipient, reading it as them (queued
+    by the API after the transaction that caused it committed).
+
+    The mail is queued as its own ``qrza.send_email`` task on the first attempt
+    only; a retry, after a push failed in a way that may pass, pushes again. The
+    arguments are only ids, hidden from events all the same.
+    """
+    retries: int = self.request.retries
+    try:
+        asyncio.run(_deliver(uuid.UUID(notification_id), uuid.UUID(user_id), email=retries == 0))
+    except PushTransientError as error:
+        if retries >= PUSH_MAX_RETRIES:
+            log.error("push_send_gave_up", error=str(error), attempts=retries + 1)
+            return
+        log.warning("push_send_retrying", error=str(error), attempt=retries + 1)
+        hidden: dict[str, Any] = {"argsrepr": "()", "kwargsrepr": "{...}"}
+        raise self.retry(
+            exc=error,
+            countdown=mail_retry_countdown(retries),
+            max_retries=PUSH_MAX_RETRIES,
             **hidden,
         ) from None
 
