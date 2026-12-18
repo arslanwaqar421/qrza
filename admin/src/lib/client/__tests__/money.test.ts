@@ -37,25 +37,37 @@ describe("trimDecimal", () => {
 
 describe("toMinor and fromMinor", () => {
   it.each([
-    ["1200.00", "120000"],
-    ["1200.5", "120050"],
-    ["12", "1200"],
-    ["-0.07", "-7"],
-    ["9999999999999999.99", "999999999999999999"],
-  ])("%s", (input, minor) => {
-    expect(toMinor(input)?.toString()).toBe(minor);
-  });
-
-  it.each(["1.234", "1e5", "", "1,500"])("is null for %j", (input) => {
-    expect(toMinor(input)).toBeNull();
+    ["1200.00", 2, "120000"],
+    ["1200.5", 2, "120050"],
+    ["12", 2, "1200"],
+    ["-0.07", 2, "-7"],
+    ["9999999999999999.99", 2, "999999999999999999"],
+    ["1200", 0, "1200"],
+    ["-35", 0, "-35"],
+  ] as const)("%s with %i places", (input, exponent, minor) => {
+    expect(toMinor(input, exponent)?.toString()).toBe(minor);
   });
 
   it.each([
-    ["120000", "1200.00"],
-    ["7", "0.07"],
-    ["-150", "-1.50"],
-    ["0", "0.00"],
-  ])("%s back to %s", (minor, text) => {
-    expect(fromMinor(BigInt(minor))).toBe(text);
+    ["1.234", 2],
+    ["1e5", 2],
+    ["", 2],
+    ["1,500", 2],
+    ["1200.00", 0],
+    ["1200.5", 0],
+  ] as const)("is null for %j with %i places", (input, exponent) => {
+    expect(toMinor(input, exponent)).toBeNull();
+  });
+
+  it.each([
+    ["120000", 2, "1200.00"],
+    ["7", 2, "0.07"],
+    ["-150", 2, "-1.50"],
+    ["0", 2, "0.00"],
+    ["1200", 0, "1200"],
+    ["-7", 0, "-7"],
+    ["0", 0, "0"],
+  ] as const)("%s back to %s places", (minor, exponent, text) => {
+    expect(fromMinor(BigInt(minor), exponent)).toBe(text);
   });
 });

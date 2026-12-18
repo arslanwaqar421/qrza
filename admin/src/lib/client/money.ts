@@ -26,20 +26,25 @@ export function trimDecimal(text: string): string {
 }
 
 /**
- * An amount with at most two decimals (e.g. "1200.5") as a count of minor units
- * (120050), for exact sums; null when it is not such an amount.
+ * An amount with at most ``exponent`` decimals (the currency's own, see
+ * currencyExponent) as a count of minor units, for exact sums: "1200.5" with 2
+ * is 120050, "1200" with 0 (JPY) is 1200. Null when it is not such an amount.
  */
-export function toMinor(decimal: string): bigint | null {
-  const match = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(decimal.trim());
+export function toMinor(decimal: string, exponent: number): bigint | null {
+  const fraction = exponent > 0 ? `(?:\\.(\\d{1,${exponent}}))?` : "";
+  const match = new RegExp(`^(-?)(\\d+)${fraction}$`).exec(decimal.trim());
   if (!match) return null;
-  const [, minus, whole, fraction = ""] = match;
-  const minor = BigInt(whole + fraction.padEnd(2, "0"));
+  const [, minus, whole, digits = ""] = match;
+  const minor = BigInt(whole + digits.padEnd(exponent, "0"));
   return minus ? -minor : minor;
 }
 
-/** Minor units back to a decimal with two places, e.g. 120050 -> "1200.50". */
-export function fromMinor(minor: bigint): string {
+/** Minor units back to a decimal with ``exponent`` places, e.g. 120050 with 2 -> "1200.50". */
+export function fromMinor(minor: bigint, exponent: number): string {
   const negative = minor < BigInt(0);
-  const digits = (negative ? -minor : minor).toString().padStart(3, "0");
-  return `${negative ? "-" : ""}${digits.slice(0, -2)}.${digits.slice(-2)}`;
+  const sign = negative ? "-" : "";
+  const abs = (negative ? -minor : minor).toString();
+  if (exponent === 0) return `${sign}${abs}`;
+  const digits = abs.padStart(exponent + 1, "0");
+  return `${sign}${digits.slice(0, -exponent)}.${digits.slice(-exponent)}`;
 }

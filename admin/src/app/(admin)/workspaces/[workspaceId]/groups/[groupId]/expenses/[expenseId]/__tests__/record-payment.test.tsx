@@ -267,6 +267,34 @@ describe("record a payment", () => {
     expect(screen.queryByLabelText("Amount (PKR)")).toBeNull();
   });
 
+  it("works in whole yen for a JPY debt", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const calls = stubFetch({
+      [`GET ${API}/groups/${GROUP_ID}/participants?limit=200`]: () => Response.json(PEOPLE),
+      [`GET ${API}/settlements?debt_id=d1&status=pending&limit=200`]: () =>
+        Response.json({
+          items: [{ ...settlement("pending"), amount: { amount: "500", currency: "JPY" } }],
+          next_offset: null,
+        }),
+      [`POST ${API}/settlements`]: () => Response.json(settlement("pending"), { status: 201 }),
+    });
+    const jpy = expense([debt({ original: "1200", outstanding: "1200" })], {
+      amount: { amount: "3000", currency: "JPY" },
+    });
+    render(wrap(<RecordPayment expense={jpy} onRecorded={vi.fn()} />));
+    const amount = (await screen.findByLabelText("Amount (JPY)")) as HTMLInputElement;
+    await waitFor(() => expect(amount.value).toBe("700"));
+    expect(amount.validity.patternMismatch).toBe(false);
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByLabelText("Paid by"), "cash");
+    await user.click(screen.getByRole("button", { name: "Record payment" }));
+    await waitFor(() => expect(calls.some((c) => c.key.startsWith("POST"))).toBe(true));
+    expect(calls.find((c) => c.key.startsWith("POST"))?.body).toMatchObject({ amount: { amount: "700", currency: "JPY" } });
+    await user.clear(amount);
+    await user.type(amount, "700.50");
+    expect(amount.validity.patternMismatch).toBe(true);
+  });
+
   it("sends nothing when the confirmation is dismissed", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(false);
     const calls = stubFetch(people);

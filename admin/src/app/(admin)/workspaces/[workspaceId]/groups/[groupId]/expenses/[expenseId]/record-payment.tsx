@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
 import { api, ApiError } from "@/lib/client/api";
+import { amountPattern, currencyExponent } from "@/lib/client/currencies";
 import { useCanRecordExpense, useParticipantNames } from "@/lib/client/group";
 import { newIdempotencyKey } from "@/lib/client/ids";
 import { SETTLEMENT_METHOD_LABEL } from "@/lib/client/labels";
@@ -86,8 +87,10 @@ function PaymentForm({
   const pending = useLoad<Page<Settlement>>(
     `/workspaces/${workspace.id}/settlements?debt_id=${debt.id}&status=pending&limit=200`,
   );
-  const left = pending.load.state === "ready" ? unclaimed(debt.outstanding, pending.load.data.items) : debt.outstanding;
-  const waiting = (toMinor(left) ?? BigInt(1)) <= BigInt(0);
+  const exponent = currencyExponent(currency);
+  const left =
+    pending.load.state === "ready" ? unclaimed(debt.outstanding, pending.load.data.items, exponent) : debt.outstanding;
+  const waiting = (toMinor(left, exponent) ?? BigInt(1)) <= BigInt(0);
   const value = amount ?? left;
   const describe = (d: ExpenseDebt) =>
     `${capitalise(name(d.debtor_id))} paying ${name(d.creditor_id)} (${currency} ${formatAmount(d.outstanding)?.text ?? "?"} owed)`;
@@ -170,7 +173,7 @@ function PaymentForm({
               onChange={(event) => setAmount(event.target.value)}
               required
               inputMode="decimal"
-              pattern="[0-9]{1,16}(\.[0-9]{1,2})?"
+              pattern={amountPattern(currency)}
             />
           </label>
           <label>
@@ -208,15 +211,15 @@ function PaymentForm({
   );
 }
 
-/** ``outstanding`` less the pending payments, exactly in minor units. */
-function unclaimed(outstanding: string, payments: Settlement[]): string {
-  let left = toMinor(outstanding);
+/** ``outstanding`` less the pending payments, exactly in minor units of ``exponent`` places. */
+function unclaimed(outstanding: string, payments: Settlement[], exponent: number): string {
+  let left = toMinor(outstanding, exponent);
   for (const payment of payments) {
-    const paid = toMinor(payment.amount.amount);
+    const paid = toMinor(payment.amount.amount, exponent);
     if (left === null || paid === null) return outstanding;
     left -= paid;
   }
-  return left === null ? outstanding : fromMinor(left);
+  return left === null ? outstanding : fromMinor(left, exponent);
 }
 
 function capitalise(text: string): string {
