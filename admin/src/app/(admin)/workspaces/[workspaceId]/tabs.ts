@@ -1,3 +1,4 @@
+import { canManageInvitations } from "@/lib/client/permissions";
 import type { Workspace } from "@/lib/client/types";
 
 export interface Tab {
@@ -8,9 +9,9 @@ export interface Tab {
 
 /** The workspace's sections. Later screens add their tab here. */
 export function workspaceTabs(workspace: Workspace): Tab[] {
-  void workspace;
   return [
     { path: "", label: "Settings" },
     { path: "/members", label: "Members" },
+    ...(canManageInvitations(workspace) ? [{ path: "/invitations", label: "Invitations" }] : []),
   ];
 }

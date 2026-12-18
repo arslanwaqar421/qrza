@@ -38,3 +38,28 @@ export function canRemoveMember(workspace: Workspace, target: WorkspaceRole): bo
 export function canLeaveWorkspace(workspace: Workspace): boolean {
   return active(workspace) && workspace.type === "organization" && workspace.role !== "owner";
 }
+
+/** Roles the current user may invite people as (backend can_invite). */
+export function invitableRoles(workspace: Workspace): WorkspaceRole[] {
+  if (!active(workspace) || workspace.type !== "organization") return [];
+  if (workspace.role === "owner") return [...GRANTABLE];
+  if (workspace.role === "admin") return [...ADMIN_MANAGES];
+  return [];
+}
+
+/** Owners and Admins of an organization workspace see the Invitations tab. */
+export function canManageInvitations(workspace: Workspace): boolean {
+  return workspace.type === "organization" && ADMINS.includes(workspace.role);
+}
+
+/**
+ * A pending invitation the current user may revoke: one with a role they could
+ * invite as, so only the Owner revokes an Admin invitation (backend
+ * membership/service/invitations.py).
+ */
+export function canRevokeInvitation(
+  workspace: Workspace,
+  invitation: { role: WorkspaceRole; status: string },
+): boolean {
+  return invitation.status === "pending" && invitableRoles(workspace).includes(invitation.role);
+}

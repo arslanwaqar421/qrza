@@ -4,7 +4,9 @@ import {
   canArchiveWorkspace,
   canEditWorkspace,
   canLeaveWorkspace,
+  canManageInvitations,
   canRemoveMember,
+  canRevokeInvitation,
   grantableRoles,
 } from "../permissions";
 import { workspace } from "./fixtures";
@@ -55,5 +57,23 @@ describe("member permissions", () => {
     expect(canLeaveWorkspace(workspace())).toBe(false);
     expect(canLeaveWorkspace(workspace({ role: "member" }))).toBe(true);
     expect(canLeaveWorkspace(workspace({ role: "member", type: "personal" }))).toBe(false);
+  });
+});
+
+describe("invitation permissions", () => {
+  it("manages invitations only as Owner or Admin of an organization", () => {
+    expect(canManageInvitations(workspace())).toBe(true);
+    expect(canManageInvitations(workspace({ role: "admin" }))).toBe(true);
+    expect(canManageInvitations(workspace({ role: "member" }))).toBe(false);
+    expect(canManageInvitations(workspace({ type: "personal" }))).toBe(false);
+  });
+
+  it("revokes only pending invitations with a role the user could invite as", () => {
+    const admin = workspace({ role: "admin" });
+    expect(canRevokeInvitation(admin, { role: "member", status: "pending" })).toBe(true);
+    expect(canRevokeInvitation(admin, { role: "admin", status: "pending" })).toBe(false);
+    expect(canRevokeInvitation(workspace(), { role: "admin", status: "pending" })).toBe(true);
+    expect(canRevokeInvitation(workspace(), { role: "member", status: "expired" })).toBe(false);
+    expect(canRevokeInvitation(workspace({ status: "archived" }), { role: "member", status: "pending" })).toBe(false);
   });
 });
