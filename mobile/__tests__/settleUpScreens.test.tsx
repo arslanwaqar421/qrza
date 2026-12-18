@@ -27,6 +27,7 @@ const mockSession = {
   getState: () => mockState,
   subscribe: () => () => {},
   restore: jest.fn(async () => {}),
+  refreshUser: jest.fn(async () => {}),
   authorized: jest.fn(async (path: string, options: RequestOptions = {}) =>
     mockApi.handler(path, options),
   ),

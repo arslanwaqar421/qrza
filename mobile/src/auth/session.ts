@@ -89,6 +89,18 @@ export class Session {
     if (this.state.status === "signedIn") this.setState({ status: "signedIn", user });
   }
 
+  /**
+   * Read the signed-in person's profile again, for example once their email
+   * is verified. A profile that arrives after the session changed is dropped.
+   */
+  async refreshUser(): Promise<void> {
+    if (this.state.status !== "signedIn") return;
+    const generation = this.generation;
+    const profile = await this.authorized<Profile>("/me");
+    if (generation !== this.generation || !isAccount(profile)) return;
+    this.updateUser(toAccount(profile));
+  }
+
   // ------------------------------------------------------------ start-up
 
   /**

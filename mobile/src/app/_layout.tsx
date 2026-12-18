@@ -1,12 +1,15 @@
-import { Stack } from "expo-router";
+import { Stack, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 
 import { session } from "../auth/session";
 import { useSession } from "../auth/useSession";
+import { pendingLinks } from "../links/pendingLinks";
 import { Button } from "../ui/Button";
 import { colors, space } from "../ui/theme";
+
+const linkScreen = { headerShown: true, headerBackButtonDisplayMode: "minimal" } as const;
 
 export default function RootLayout() {
   const state = useSession();
@@ -15,6 +18,13 @@ export default function RootLayout() {
   useEffect(() => {
     void session.restore();
   }, []);
+
+  const router = useRouter();
+  const signedIn = state.status === "signedIn";
+  useEffect(() => {
+    // Back to the group invitation that sent the person to sign in.
+    if (signedIn && pendingLinks.takeInviteResume()) router.navigate("/group-invite");
+  }, [signedIn, router]);
 
   async function retry() {
     setRetrying(true);
@@ -45,7 +55,6 @@ export default function RootLayout() {
     );
   }
 
-  const signedIn = state.status === "signedIn";
   return (
     <>
       <Stack screenOptions={{ headerShown: false }}>
@@ -55,7 +64,12 @@ export default function RootLayout() {
         <Stack.Protected guard={!signedIn} redirectTo="(app)">
           <Stack.Screen name="sign-in" />
           <Stack.Screen name="sign-up" />
+          <Stack.Screen name="forgot-password" options={linkScreen} />
         </Stack.Protected>
+        {/* Opened from mails, signed in or not. */}
+        <Stack.Screen name="verify-email" options={linkScreen} />
+        <Stack.Screen name="reset-password" options={linkScreen} />
+        <Stack.Screen name="group-invite" options={linkScreen} />
       </Stack>
       <StatusBar style="auto" />
     </>

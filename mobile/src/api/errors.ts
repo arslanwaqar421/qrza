@@ -113,6 +113,12 @@ const MESSAGES = new Map<string, string>(
     invalid_settlement: "Some details of this payment aren't right. Check them and try again.",
     idempotency_key_reused:
       "A payment from this screen was already saved. Check Settle up before recording another.",
+    token_invalid: "This link is invalid or has expired. Ask for a new one.",
+    email_not_verified: "Verify your email address first, then answer the invitation.",
+    invitation_email_mismatch:
+      "This invitation was sent to another email address. Sign in with that address to answer it.",
+    already_workspace_member:
+      "You're already a member of this workspace. Ask a group manager to add you to the group.",
     // Not an API code: the add-expense screen's name for idempotency_key_reused.
     expense_already_saved:
       "An expense from this screen was already saved. Check the group's expenses before adding another.",
