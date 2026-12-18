@@ -26,6 +26,12 @@ function renderAs(ws: Workspace) {
 }
 
 describe("categories page", () => {
+  it("says when only the first 200 are shown", async () => {
+    stubFetch({ [`GET ${BASE}?limit=200`]: () => Response.json({ items: ITEMS, next_offset: 200 }) });
+    renderAs(workspace());
+    expect(await screen.findByText("Showing the first 200.")).toBeTruthy();
+  });
+
   it("lists built-in and own categories and only uses safe colours", async () => {
     stubFetch({ [`GET ${BASE}?limit=200`]: () => Response.json({ items: ITEMS, next_offset: null }) });
     renderAs(workspace({ role: "viewer" }));

@@ -35,6 +35,7 @@ export default function CategoriesPage() {
           ))}
         </ul>
       )}
+      {load.state === "ready" && load.data.next_offset !== null && <p className="muted">Showing the first 200.</p>}
       {canCreateCategory(workspace) && <CreateCategory onCreated={reload} />}
     </section>
   );
