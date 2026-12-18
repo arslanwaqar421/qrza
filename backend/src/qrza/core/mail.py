@@ -51,15 +51,17 @@ def single_line(value: str) -> str:
     return value.strip()
 
 
+# Characters a plain address never holds: they could add a header or a second
+# recipient, or (quotes and parentheses, a comment in a header) make the To header
+# name someone other than the envelope does.
+ADDRESS_FORBIDDEN = (*_LINE_BREAKS, "\x00", ",", ";", "<", ">", " ", '"', "(", ")")
+
+
 def plain_address(value: str) -> str:
     """A bare address for an envelope or To header; refuses anything that could add
-    a header or a second recipient."""
+    a header or a second recipient, or name another one."""
     address = value.strip()
-    if (
-        not address
-        or any(ch in address for ch in (*_LINE_BREAKS, "\x00", ",", ";", "<", ">", " "))
-        or address.count("@") != 1
-    ):
+    if not address or any(ch in address for ch in ADDRESS_FORBIDDEN) or address.count("@") != 1:
         raise ValueError("not a single plain email address")
     return address
 
@@ -96,6 +98,9 @@ class AppLinks:
 
     def reset_password(self, token: str) -> str:
         return f"{self.base_url}/reset-password#{urlencode({'token': token})}"
+
+    def group_invite(self, token: str) -> str:
+        return f"{self.base_url}/group-invite#{urlencode({'token': token})}"
 
 
 class CeleryMailer:

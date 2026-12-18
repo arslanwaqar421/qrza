@@ -21,6 +21,11 @@ else gets the same 404 as for a workspace that does not exist):
 - ``POST /expenses/preview-split`` computes shares and debts without saving.
 - Reads take ``?oversight=true`` for Owners and Admins reading groups they are
   not in; it is never honoured on a write. Writes are rate limited per user.
+
+External participants (in one group by invitation, no members of the workspace)
+reach only ``POST`` and ``GET /groups/{group_id}/expenses`` of their group and
+``GET /expenses/{id}``, which shows them only expenses of groups they take part
+in; every other route here answers them 404.
 """
 
 import hashlib
@@ -84,7 +89,7 @@ from qrza.modules.expenses.domain.views import (
 )
 from qrza.modules.expenses.repo.ledger import Idempotency
 from qrza.modules.expenses.service import expenses
-from qrza.modules.groups.public import GroupsError
+from qrza.modules.groups.public import GroupsError, GroupSession, ParticipantSession
 from qrza.modules.tenancy.public import WorkspaceSession
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["expenses"])
@@ -346,7 +351,7 @@ async def preview_split(
 async def create_expense(
     group_id: uuid.UUID,
     body: CreateExpenseRequest,
-    scope: WorkspaceSession,
+    scope: GroupSession,
     request: Request,
     response: Response,
     *,
@@ -404,7 +409,7 @@ async def list_expenses(
 async def list_group_expenses(
     *,
     group_id: uuid.UUID,
-    scope: WorkspaceSession,
+    scope: GroupSession,
     response: Response,
     limit: Limit = 50,
     offset: Offset = 0,
@@ -422,7 +427,10 @@ async def list_group_expenses(
 
 @router.get("/expenses/{expense_id}", response_model=ExpenseResponse)
 async def get_expense(
-    expense_id: uuid.UUID, scope: WorkspaceSession, response: Response, oversight: Oversight = False
+    expense_id: uuid.UUID,
+    scope: ParticipantSession,
+    response: Response,
+    oversight: Oversight = False,
 ) -> ExpenseResponse:
     try:
         detail = await expenses.get_expense(scope, expense_id, oversight=oversight)

@@ -8,11 +8,15 @@ from sqlalchemy.exc import DBAPIError
 from qrza.core.db import db_constraint, db_message, sqlstate
 from qrza.modules.groups.domain.errors import (
     AlreadyParticipantError,
+    AlreadyWorkspaceMemberError,
     CategoryExistsError,
     GroupArchivedError,
     GroupForbiddenError,
+    GroupsError,
+    InvitationAlreadyPendingError,
     LastManagerError,
     OpenBalancesError,
+    PersonalWorkspaceRestrictedError,
     WorkspaceArchivedError,
 )
 
@@ -22,6 +26,41 @@ _UNIQUE_VIOLATION = "23505"
 
 _CATEGORY_NAME = "uq_categories_active_name"
 _PARTICIPANT_KEY = "group_participants_pkey"
+_PENDING_INVITATION = "uq_group_invitations_pending"
+
+
+# Guard messages that start with a stable code, and the error each one is.
+_CHECK_CODES: dict[str, type[GroupsError]] = {
+    "open_balances": OpenBalancesError,
+    "last_manager": LastManagerError,
+    "personal_workspace_restricted": PersonalWorkspaceRestrictedError,
+    "already_workspace_member": AlreadyWorkspaceMemberError,
+}
+_CHECK_PHRASES: dict[str, type[GroupsError]] = {
+    "workspace is archived": WorkspaceArchivedError,
+    "group is archived": GroupArchivedError,
+}
+_UNIQUE: dict[str, type[GroupsError]] = {
+    _CATEGORY_NAME: CategoryExistsError,
+    _PARTICIPANT_KEY: AlreadyParticipantError,
+    _PENDING_INVITATION: InvitationAlreadyPendingError,
+}
+
+
+def _known(error: DBAPIError) -> type[GroupsError] | None:
+    code, message = sqlstate(error), db_message(error) or ""
+    if code == _INSUFFICIENT_PRIVILEGE:
+        return GroupForbiddenError
+    if code == _CHECK_VIOLATION:
+        for prefix, known in _CHECK_CODES.items():
+            if message.startswith(prefix):
+                return known
+        for phrase, known in _CHECK_PHRASES.items():
+            if phrase in message:
+                return known
+    if code == _UNIQUE_VIOLATION:
+        return _UNIQUE.get(db_constraint(error) or "")
+    return None
 
 
 @contextmanager
@@ -30,22 +69,7 @@ def translated() -> Iterator[None]:
     try:
         yield
     except DBAPIError as error:
-        code, message = sqlstate(error), db_message(error) or ""
-        if code == _INSUFFICIENT_PRIVILEGE:
-            raise GroupForbiddenError from None
-        if code == _CHECK_VIOLATION:
-            if message.startswith("open_balances"):
-                raise OpenBalancesError from None
-            if message.startswith("last_manager"):
-                raise LastManagerError from None
-            if "workspace is archived" in message:
-                raise WorkspaceArchivedError from None
-            if "group is archived" in message:
-                raise GroupArchivedError from None
-        if code == _UNIQUE_VIOLATION:
-            constraint = db_constraint(error)
-            if constraint == _CATEGORY_NAME:
-                raise CategoryExistsError from None
-            if constraint == _PARTICIPANT_KEY:
-                raise AlreadyParticipantError from None
-        raise
+        known = _known(error)
+        if known is None:
+            raise
+        raise known from None

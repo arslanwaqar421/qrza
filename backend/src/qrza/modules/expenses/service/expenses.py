@@ -47,7 +47,11 @@ from qrza.modules.groups.public import (
 )
 from qrza.modules.tenancy.public import WorkspaceScope, get_workspace
 
-# Roles that may record expenses (a Viewer only reads).
+# Roles that may record expenses (a Viewer only reads). An external participant
+# records them in the one group they take part in.
+_CREATOR_ROLES = ("owner", "admin", "member", "external")
+# Roles that may edit or reverse an expense (their own, or anyone's as an editor);
+# an external participant never does.
 _WRITER_ROLES = ("owner", "admin", "member")
 # Roles that may edit or reverse anyone's expense in a group they take part in.
 _EDITOR_ROLES = ("owner", "admin")
@@ -104,8 +108,8 @@ def _check_date(draft: ExpenseDraft) -> None:
         raise InvalidExpenseError("an expense cannot be dated before 2000-01-01")
 
 
-def _require_writer(scope: WorkspaceScope) -> None:
-    if scope.role not in _WRITER_ROLES:
+def _require_role(scope: WorkspaceScope, roles: tuple[str, ...]) -> None:
+    if scope.role not in roles:
         raise ExpensePermissionError
 
 
@@ -282,7 +286,7 @@ async def create_expense(
         earlier = await ledger.by_key(session, idempotency.key)
         if earlier is not None:
             return await _replay(scope, earlier, idempotency.request_hash)
-    _require_writer(scope)
+    _require_role(scope, _CREATOR_ROLES)
     await writable_group(scope, group_id)
     _check_date(draft)
     if idempotency is None:
@@ -309,7 +313,7 @@ async def _editable(scope: WorkspaceScope, expense_id: uuid.UUID) -> reads.Summa
     row = await reads.get_summary(scope.session, expense_id)
     if row is None:
         raise ExpenseNotFoundError
-    _require_writer(scope)
+    _require_role(scope, _WRITER_ROLES)
     if row.created_by != scope.user_id and scope.role not in _EDITOR_ROLES:
         raise ExpensePermissionError
     await writable_group(scope, row.group_id)
