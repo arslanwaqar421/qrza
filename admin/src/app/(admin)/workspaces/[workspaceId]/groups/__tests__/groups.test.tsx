@@ -66,4 +66,11 @@ describe("groups page", () => {
     await waitFor(() => expect(calls.some((c) => c.key.startsWith("POST"))).toBe(true));
     expect(calls.find((c) => c.key.startsWith("POST"))?.body).toEqual({ name: "Hunza trip", description: null });
   });
+
+  it("takes the description on one line, as the API refuses line breaks there", async () => {
+    stubFetch({ [LIST]: () => Response.json({ items: [], next_offset: null }) });
+    renderAs(workspace({ role: "member" }));
+    await screen.findByText("No groups yet.");
+    expect(screen.getByLabelText("Description").tagName).toBe("INPUT");
+  });
 });
