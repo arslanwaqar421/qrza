@@ -1,8 +1,10 @@
 """Finding a group the caller may see, read with oversight, or change.
 
 Oversight (an Owner or Admin reading groups they are not in) is never implied:
-the caller asks for it, it is honoured only for those roles, only around reads,
-and it is switched off again before anything else runs in the transaction.
+the caller asks for it, it is honoured only for those roles, only while the
+workspace's Owner has it turned on, only around reads, and it is switched off
+again before anything else runs in the transaction. Each such read writes an
+audit event in the same transaction.
 """
 
 import uuid
@@ -13,10 +15,12 @@ from dataclasses import asdict
 from sqlalchemy.exc import DBAPIError
 
 from qrza.core.db import TenantContext, apply_tenant_context
+from qrza.modules.audit.public import record_oversight_read
 from qrza.modules.groups.domain.errors import (
     GroupArchivedError,
     GroupForbiddenError,
     GroupNotFoundError,
+    OversightDisabledError,
     OversightForbiddenError,
     WorkspaceArchivedError,
 )
@@ -41,8 +45,12 @@ async def _set_oversight(scope: WorkspaceScope, on: bool) -> None:
 
 
 @asynccontextmanager
-async def reading(scope: WorkspaceScope, oversight: bool) -> AsyncIterator[None]:
-    """Run the block's reads with oversight on when asked, for Owners and Admins only.
+async def reading(
+    scope: WorkspaceScope, oversight: bool, *, group_id: uuid.UUID | None = None
+) -> AsyncIterator[None]:
+    """Run the block's reads with oversight on when asked, for Owners and Admins
+    only, while the workspace allows it; the read is audited (naming ``group_id``
+    when it is about one group).
 
     Oversight is switched off again when the block ends; after a database error
     the transaction rolls back, which ends it too.
@@ -52,6 +60,8 @@ async def reading(scope: WorkspaceScope, oversight: bool) -> AsyncIterator[None]
         return
     if scope.role not in OVERSIGHT_ROLES:
         raise OversightForbiddenError
+    if not await access_repo.oversight_allowed(scope.session):
+        raise OversightDisabledError
     await _set_oversight(scope, True)
     try:
         yield
@@ -60,6 +70,8 @@ async def reading(scope: WorkspaceScope, oversight: bool) -> AsyncIterator[None]
     except Exception:
         await _set_oversight(scope, False)
         raise
+    # Only a read that went through is recorded (a missing group is a 404 first).
+    await record_oversight_read(scope, group_id)
     await _set_oversight(scope, False)
 
 

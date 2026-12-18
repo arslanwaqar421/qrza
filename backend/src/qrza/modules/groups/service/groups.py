@@ -10,6 +10,7 @@ import uuid
 
 from qrza.core.logging import get_logger
 from qrza.core.paging import split_page
+from qrza.modules.audit.public import AuditEvent, group_activity
 from qrza.modules.groups.domain.errors import GroupForbiddenError, GroupNotFoundError
 from qrza.modules.groups.domain.model import (
     CONTRIBUTOR_ROLES,
@@ -47,8 +48,18 @@ async def list_groups(
 async def get_group(
     scope: WorkspaceScope, group_id: uuid.UUID, *, oversight: bool = False
 ) -> Group:
-    async with reading(scope, oversight):
+    async with reading(scope, oversight, group_id=group_id):
         return await visible(scope, group_id)
+
+
+async def activity(
+    scope: WorkspaceScope, group_id: uuid.UUID, page: Page, *, oversight: bool = False
+) -> tuple[list[AuditEvent], int | None]:
+    """The group's timeline (expenses, edits, settlements, people), newest first;
+    404 unless the caller can see the group."""
+    async with reading(scope, oversight, group_id=group_id):
+        await visible(scope, group_id)
+        return await group_activity(scope, group_id, page.limit, page.offset)
 
 
 async def create_group(scope: WorkspaceScope, new: NewGroup) -> Group:

@@ -10,8 +10,12 @@ else gets the same 404 as for a workspace that does not exist):
   rename and archive them (not while debts are open), and add and remove
   participants. Archived groups are read-only.
 - ``?oversight=true`` lets an Owner or Admin read every group of the workspace,
-  its participants and balances. It is refused (403) for anyone else and is
-  never honoured on a write.
+  its participants, balances and activity, while the Owner has oversight turned
+  on for the workspace (403 oversight_disabled otherwise). It is refused (403)
+  for anyone else, never honoured on a write, and every such read is audited.
+- activity: the group's timeline (expenses, edits, settlements, write-offs,
+  people and settings, oversight reads), newest first, for whoever can see the
+  group, external participants included.
 - participants: names, derived roles and status, never an email. Anyone leaves
   but the last manager; leaving or removal waits until the person owes and is
   owed nothing there. A creator who is a Member cannot remove an Owner or Admin.
@@ -21,7 +25,8 @@ else gets the same 404 as for a workspace that does not exist):
   Members add them.
 
 External participants (who joined one group by invitation and are no members of
-the workspace) reach only GET groups/{group_id}, its participants and leaving it,
+the workspace) reach only GET groups/{group_id}, its participants and activity,
+and leaving it,
 through ``GroupSession``; every other route here answers them 404.
 
 Lists take ``limit`` (1 to 200) and ``offset`` and answer ``next_offset``.
@@ -37,6 +42,7 @@ from qrza.core.errors import ApiError
 from qrza.core.money import Money
 from qrza.core.paging import Limit, Offset
 from qrza.core.rate_limit import RateRule, enforce
+from qrza.modules.audit.public import ActivityListResponse, activity_page
 from qrza.modules.groups.api.dependencies import GroupSession
 from qrza.modules.groups.api.schemas import (
     AddParticipantRequest,
@@ -231,6 +237,26 @@ async def leave_group(group_id: uuid.UUID, scope: GroupSession, request: Request
     except GroupsError as error:
         raise _api_error(error) from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/groups/{group_id}/activity", response_model=ActivityListResponse)
+async def group_activity(
+    *,
+    group_id: uuid.UUID,
+    scope: GroupSession,
+    response: Response,
+    limit: Limit = 50,
+    offset: Offset = 0,
+    oversight: Oversight = False,
+) -> ActivityListResponse:
+    try:
+        found, following = await groups.activity(
+            scope, group_id, Page(limit, offset), oversight=oversight
+        )
+    except GroupsError as error:
+        raise _api_error(error) from None
+    response.headers["Cache-Control"] = "private, no-store"
+    return activity_page(found, following)
 
 
 @router.get("/groups/{group_id}/balances", response_model=GroupBalancesResponse)

@@ -34,3 +34,9 @@ async def group_is_writable(session: AsyncSession, group_id: uuid.UUID) -> bool:
         await session.execute(text("SELECT app.group_is_writable(:g)"), {"g": group_id})
     ).scalar_one()
     return bool(found)
+
+
+async def oversight_allowed(session: AsyncSession) -> bool:
+    """The current workspace's Owner has turned oversight on."""
+    found = (await session.execute(text("SELECT app.oversight_allowed()"))).scalar_one()
+    return bool(found)

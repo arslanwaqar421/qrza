@@ -130,7 +130,7 @@ async def list_expenses(
     With a group filter, a group the caller cannot see is a 404 (raised by the
     groups module), not an empty page.
     """
-    async with oversight_reading(scope, oversight):
+    async with oversight_reading(scope, oversight, group_id=filters.group_id):
         if filters.group_id is not None:
             await visible_group(scope, filters.group_id)
         rows = await reads.list_expenses(scope.session, asdict(filters), limit, offset)

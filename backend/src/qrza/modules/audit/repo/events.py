@@ -1,0 +1,118 @@
+"""Reading audit events, and writing the one kind the application writes itself.
+
+Row-level security decides what the caller sees: Owners and Admins the whole
+log of the current workspace, group participants their groups' events.
+"""
+
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import Row, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+_COLUMNS = (
+    "SELECT e.id, e.group_id, e.actor_user_id, e.actor_type, u.display_name AS actor_name,"
+    " e.action, e.entity_type, e.entity_id, e.summary, e.before, e.after, e.created_at"
+    " FROM audit_events e LEFT JOIN users u ON u.id = e.actor_user_id"
+)
+_ORDER = " ORDER BY e.created_at DESC, e.seq DESC LIMIT :limit OFFSET :offset"
+
+_FILTERS = {
+    "actor_id": "e.actor_user_id = :actor_id",
+    "action": "e.action = :action",
+    "entity_type": "e.entity_type = :entity_type",
+    "entity_id": "e.entity_id = :entity_id",
+    "group_id": "e.group_id = :group_id",
+    "since": "e.created_at >= :since",
+    "until": "e.created_at < :until",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class EventRow:
+    id: uuid.UUID
+    group_id: uuid.UUID | None
+    actor_id: uuid.UUID | None
+    actor_type: str
+    actor_name: str | None
+    action: str
+    entity_type: str
+    entity_id: uuid.UUID | None
+    summary: str
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+    created_at: datetime
+
+
+def _event(row: Row[Any]) -> EventRow:
+    return EventRow(
+        id=row.id,
+        group_id=row.group_id,
+        actor_id=row.actor_user_id,
+        actor_type=row.actor_type,
+        actor_name=row.actor_name,
+        action=row.action,
+        entity_type=row.entity_type,
+        entity_id=row.entity_id,
+        summary=row.summary,
+        before=row.before,
+        after=row.after,
+        created_at=row.created_at,
+    )
+
+
+async def list_events(
+    session: AsyncSession, filters: Mapping[str, Any], limit: int, offset: int
+) -> list[EventRow]:
+    """Newest first, ``limit`` rows from ``offset``, of the current workspace;
+    ``filters`` keys are those of ``_FILTERS``, a None value is no filter."""
+    params: dict[str, Any] = {"limit": limit, "offset": offset}
+    where = ["e.workspace_id = app.current_workspace()"]
+    for name, clause in _FILTERS.items():
+        value = filters.get(name)
+        if value is not None:
+            where.append(clause)
+            params[name] = value
+    # Only the fixed clauses above are joined in; every value is a bound parameter.
+    sql = f"{_COLUMNS} WHERE {' AND '.join(where)}{_ORDER}"
+    result = await session.execute(text(sql), params)
+    return [_event(r) for r in result.all()]
+
+
+async def insert_event(
+    session: AsyncSession,
+    *,
+    action: str,
+    workspace_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    group_id: uuid.UUID | None,
+    summary: str,
+) -> None:
+    await session.execute(
+        text(
+            "INSERT INTO audit_events (workspace_id, group_id, actor_user_id, actor_type,"
+            " action, entity_type, entity_id, summary, request_id)"
+            " VALUES (:ws, :g, :me, 'user', :action, :etype, :eid, :summary,"
+            " left(nullif(current_setting('app.request_id', true), ''), 128))"
+        ),
+        {
+            "ws": workspace_id,
+            "g": group_id,
+            "me": actor_id,
+            "action": action,
+            "etype": "group" if group_id else "workspace",
+            "eid": group_id or workspace_id,
+            "summary": summary,
+        },
+    )
+
+
+async def actor_name(session: AsyncSession, user_id: uuid.UUID) -> str | None:
+    result = await session.execute(
+        text("SELECT left(display_name, 60) FROM users WHERE id = :id"), {"id": user_id}
+    )
+    name = result.scalar_one_or_none()
+    return str(name) if name is not None else None
