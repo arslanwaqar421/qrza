@@ -299,6 +299,33 @@ describe("/api/bff proxy", () => {
     ]);
   });
 
+  it("forwards a well-formed Idempotency-Key on POST only", async () => {
+    const api = mockApi(() => json(201, {}));
+    const cookies = { qrza_at: "a" };
+    const key = "0b6f3c2e-8d1a-4f5b-9c7e-2a4d6f8b1c3e";
+    const post = (value: string) =>
+      proxyPost(
+        request("/api/bff/settlements", { method: "POST", cookies, headers: { ...WRITE, "idempotency-key": value }, body: "{}" }),
+        params(["settlements"]),
+      );
+    await post(key);
+    await post("short");
+    await post("has spaces and more than sixteen");
+    await proxy.PUT(
+      request("/api/bff/x", { method: "PUT", cookies, headers: { ...WRITE, "idempotency-key": key }, body: "{}" }),
+      params(["x"]),
+    );
+    await proxyGet(request("/api/bff/x", { cookies, headers: { "idempotency-key": key } }), params(["x"]));
+    const forwarded = api.requests.map((call) => [call.method, new Headers(call.init.headers).get("idempotency-key")]);
+    expect(forwarded).toEqual([
+      ["POST", key],
+      ["POST", null],
+      ["POST", null],
+      ["PUT", null],
+      ["GET", null],
+    ]);
+  });
+
   it("refuses an auth path, a traversal and a cross-site write", async () => {
     const api = mockApi(() => json(200, {}));
     const cookies = { qrza_at: "a", qrza_rt: "r" };

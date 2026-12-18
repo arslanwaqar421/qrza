@@ -6,6 +6,7 @@ import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
 import { api } from "@/lib/client/api";
+import { localDate } from "@/lib/client/dates";
 import { useGroup, useParticipantNames } from "@/lib/client/group";
 import { isUuid } from "@/lib/client/ids";
 import { formatAmount, trimDecimal } from "@/lib/client/money";
@@ -14,6 +15,8 @@ import { useAccount } from "@/lib/client/session";
 import type { Expense, ExpenseRevision, ExpenseSplit, SplitMethod } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
+
+import { RecordPayment } from "./record-payment";
 
 const METHOD_LABEL: Record<SplitMethod, string> = {
   equal: "Split equally",
@@ -55,6 +58,7 @@ export function ExpenseView() {
         <Link href={groupHref}>Back to {group.name}</Link>
       </p>
       <ExpenseDetails expense={load.data} />
+      <RecordPayment expense={load.data} onRecorded={reload} />
       <History path={`${path}/history${readQuery}`} revision={load.data.revision_no} />
       {/* Routes stay mounted (cacheComponents keeps them in hidden Activity boundaries), so the
           form's own state is reset whenever the revision it would send as If-Match changes. */}
@@ -162,12 +166,6 @@ function splitInput(split: ExpenseSplit): string | null {
     return `${shares} ${shares === "1" ? "share" : "shares"}`;
   }
   return null;
-}
-
-/** A timestamp from the API as YYYY-MM-DD in the viewer's own time zone. */
-function localDate(timestamp: string): string {
-  const date = new Date(timestamp);
-  return Number.isNaN(date.getTime()) ? timestamp.slice(0, 10) : date.toLocaleDateString("en-CA");
 }
 
 function History({ path, revision }: { path: string; revision: number }) {
