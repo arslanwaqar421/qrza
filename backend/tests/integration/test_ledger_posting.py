@@ -714,7 +714,8 @@ async def test_balances_match_posted_expenses_and_settlements(
         for share in calculate_shares(amount, spec["method"], parts):
             expected[share.user_id] -= share.amount.minor_units
 
-        # Settle part of some open debts, as their debtors.
+        # Settle part of some open debts, as their debtors, or as the creditor
+        # receiving it when the debtor is the Viewer, who cannot record payments.
         async with acting(app_sessions, team, team.ali) as s:
             open_debts = await user_debts(s, team.group)
         for debt, percent in zip(open_debts, spec["settle"], strict=False):
@@ -724,9 +725,8 @@ async def test_balances_match_posted_expenses_and_settlements(
             row = SimpleNamespace(
                 id=debt.id, debtor_user_id=debt.debtor, creditor_user_id=debt.creditor
             )
-            await settle(
-                app_sessions, team, debt.debtor, row, str(Money(paid_back, "PKR").to_decimal())
-            )
+            by = debt.creditor if debt.debtor == team.viewer else debt.debtor
+            await settle(app_sessions, team, by, row, str(Money(paid_back, "PKR").to_decimal()))
             expected[debt.debtor] += paid_back
             expected[debt.creditor] -= paid_back
 
