@@ -84,3 +84,11 @@ export interface GroupBalances {
   currency: string;
   items: Balance[];
 }
+
+export interface Category {
+  id: string;
+  name: string;
+  icon: string;
+  color: string;
+  system: boolean;
+}
