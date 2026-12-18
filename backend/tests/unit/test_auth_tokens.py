@@ -128,8 +128,10 @@ def test_previous_key_needs_an_expiry(keys: SigningKeys) -> None:
 @pytest.mark.parametrize(
     "changes",
     [
-        {"exp": datetime.now(UTC) - timedelta(minutes=5)},
-        {"nbf": datetime.now(UTC) + timedelta(minutes=5)},
+        # Offsets from the moment the test runs, not from collection time: a
+        # long suite would otherwise outrun the 30 s leeway.
+        {"exp": -timedelta(minutes=5)},
+        {"nbf": timedelta(minutes=5)},
         {"aud": "someone-else"},
         {"iss": "not-qrza"},
         {"tv": "1"},
@@ -139,6 +141,8 @@ def test_previous_key_needs_an_expiry(keys: SigningKeys) -> None:
     ],
 )
 def test_bad_claims_are_rejected(keys: SigningKeys, changes: dict[str, Any]) -> None:
+    now = datetime.now(UTC)
+    changes = {k: now + v if isinstance(v, timedelta) else v for k, v in changes.items()}
     with pytest.raises(NotAuthenticatedError):
         tokens.verify_access_token(keys, _signed(keys, **changes))
 
