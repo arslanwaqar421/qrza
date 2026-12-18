@@ -177,6 +177,9 @@ OWNERSHIP = {
     "auth_tokens": Ownership("user_id = ANY(:users)", own="user_id = :me"),
     "workspaces": Ownership("id = :ws", own="true"),  # "my workspaces" needs no context
     "workspace_members": Ownership("workspace_id = :ws", own="user_id = :me"),
+    # Each user's own inbox, readable with no or any workspace in context.
+    "notifications": Ownership("workspace_id = :ws", own="user_id = :me"),
+    "notification_preferences": Ownership("user_id = ANY(:users)", own="user_id = :me"),
 }
 
 
@@ -407,6 +410,8 @@ OWN_ROWS = (
     " VALUES (:used, :sid, :me, now())",
     "INSERT INTO qrza.auth_tokens (id, user_id, purpose, token_hash, expires_at) VALUES"
     " (gen_random_uuid(), :me, 'email_verification', :hash, now() + interval '1 day')",
+    "INSERT INTO qrza.notification_preferences (user_id, category, channel, enabled)"
+    " VALUES (:me, 'expense_added', 'email', true)",
 )
 OWNER_ROWS = (
     "INSERT INTO qrza.categories (id, workspace_id, name, icon, color, created_by)"
@@ -543,6 +548,8 @@ async def test_every_table_has_rows_for_each_tenant(
         "auth_sessions",
         "auth_refresh_tokens",
         "auth_tokens",
+        "notifications",
+        "notification_preferences",
     }
     for t in world.values():
         async with seed.connect() as conn:
@@ -888,6 +895,22 @@ INSERTS = {
         {"actor": DENIED, "workspace": DENIED, "parent": DENIED},
         lambda t: {"s": t.settlement},
         control=DENIED,
+    ),
+    # Only the notify_* triggers write notifications (the insert policy needs
+    # pg_trigger_depth() > 0), so a direct insert is refused even for A's owner; the
+    # expenses, settlements and ownership_transfers cases cover the paths that write them.
+    "notifications": InsertCase(
+        "INSERT INTO qrza.notifications (user_id, workspace_id, category, title, body)"
+        " VALUES (:uid, :ws, 'security', 'Forged', 'Forged')",
+        {"actor": DENIED, "workspace": DENIED, "parent": DENIED},
+        lambda t: {"uid": t.ali},
+        control=DENIED,
+    ),
+    "notification_preferences": InsertCase(
+        "INSERT INTO qrza.notification_preferences (user_id, category, channel, enabled)"
+        " VALUES (:uid, 'invitation', 'push', false)",
+        {"actor": DENIED, "parent": DENIED},
+        lambda t: {"uid": t.owner},
     ),
 }
 NOT_INSERTED = {

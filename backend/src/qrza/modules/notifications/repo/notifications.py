@@ -1,0 +1,149 @@
+"""Reads and writes of the caller's own notifications and preferences.
+
+Every function takes the caller's session: row-level security limits both tables
+to the session's user, with or without a workspace in context. Notifications
+are only ever written by the database's notify_* triggers, so nothing here
+inserts one.
+"""
+
+import json
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+# Only while the user is an active member of the notification's workspace: someone
+# removed (or who left) sees none of its notifications, until they rejoin.
+_IN_MY_WORKSPACE = "(n.workspace_id IS NULL OR app.is_active_member(n.workspace_id, n.user_id))"
+# A category the user turned off for in_app stays out of the inbox and the count.
+_SHOWN = (
+    f"n.user_id = app.current_user_id() AND {_IN_MY_WORKSPACE}"  # noqa: S608 - constants only
+    " AND NOT EXISTS (SELECT 1 FROM notification_preferences p"
+    " WHERE p.user_id = n.user_id AND p.category = n.category AND p.channel = 'in_app'"
+    " AND NOT p.enabled)"
+)
+_COLUMNS = (
+    "n.id, n.workspace_id, n.category, n.title, n.body, n.entity_type, n.entity_id, n.data,"
+    " n.read_at, n.created_at"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class NotificationRow:
+    id: uuid.UUID
+    workspace_id: uuid.UUID | None
+    category: str
+    title: str
+    body: str
+    entity_type: str | None
+    entity_id: uuid.UUID | None
+    data: dict[str, Any]
+    read_at: datetime | None
+    created_at: datetime
+
+
+def _data(value: object) -> dict[str, Any]:
+    if isinstance(value, str):
+        value = json.loads(value)
+    return dict(value) if isinstance(value, dict) else {}
+
+
+async def page(
+    session: AsyncSession,
+    *,
+    unread_only: bool,
+    workspace_id: uuid.UUID | None,
+    limit: int,
+    offset: int,
+) -> list[NotificationRow]:
+    """Newest first; ``limit`` rows from ``offset``."""
+    result = await session.execute(
+        text(
+            f"SELECT {_COLUMNS} FROM notifications n WHERE {_SHOWN}"  # noqa: S608
+            " AND (NOT :unread OR n.read_at IS NULL)"
+            " AND (CAST(:ws AS uuid) IS NULL OR n.workspace_id = CAST(:ws AS uuid))"
+            " ORDER BY n.created_at DESC, n.id DESC LIMIT :limit OFFSET :offset"
+        ),
+        {"unread": unread_only, "ws": workspace_id, "limit": limit, "offset": offset},
+    )
+    return [
+        NotificationRow(
+            id=r.id,
+            workspace_id=r.workspace_id,
+            category=r.category,
+            title=r.title,
+            body=r.body,
+            entity_type=r.entity_type,
+            entity_id=r.entity_id,
+            data=_data(r.data),
+            read_at=r.read_at,
+            created_at=r.created_at,
+        )
+        for r in result
+    ]
+
+
+async def unread_count(session: AsyncSession, cap: int) -> int:
+    """Unread rows shown in the inbox, counting no further than ``cap``."""
+    result = await session.execute(
+        text(
+            "SELECT count(*) FROM (SELECT 1 FROM notifications n"  # noqa: S608
+            f" WHERE {_SHOWN} AND n.read_at IS NULL LIMIT :cap) unread"
+        ),
+        {"cap": cap},
+    )
+    return int(result.scalar_one())
+
+
+async def mark_read(session: AsyncSession, notification_id: uuid.UUID) -> bool:
+    """Mark one read (keeping the first time); False if the caller has no such one."""
+    result = await session.execute(
+        text(
+            "UPDATE notifications n SET read_at = coalesce(n.read_at, now())"  # noqa: S608
+            f" WHERE n.id = :id AND n.user_id = app.current_user_id() AND {_IN_MY_WORKSPACE}"
+            " RETURNING n.id"
+        ),
+        {"id": notification_id},
+    )
+    return result.first() is not None
+
+
+async def mark_all_read(session: AsyncSession, workspace_id: uuid.UUID | None) -> None:
+    await session.execute(
+        text(
+            "UPDATE notifications n SET read_at = now()"  # noqa: S608
+            f" WHERE n.user_id = app.current_user_id() AND n.read_at IS NULL AND {_IN_MY_WORKSPACE}"
+            " AND (CAST(:ws AS uuid) IS NULL OR n.workspace_id = CAST(:ws AS uuid))"
+        ),
+        {"ws": workspace_id},
+    )
+
+
+async def preferences(session: AsyncSession) -> dict[tuple[str, str], bool]:
+    """The caller's stored choices, by (category, channel)."""
+    result = await session.execute(
+        text(
+            "SELECT category, channel, enabled FROM notification_preferences"
+            " WHERE user_id = app.current_user_id()"
+        )
+    )
+    return {(r.category, r.channel): bool(r.enabled) for r in result}
+
+
+async def save_preferences(session: AsyncSession, choices: Sequence[tuple[str, str, bool]]) -> None:
+    """Store each (category, channel, enabled), replacing what was there."""
+    if not choices:
+        return
+    await session.execute(
+        text(
+            "INSERT INTO notification_preferences (user_id, category, channel, enabled)"
+            " VALUES (app.current_user_id(), :category, :channel, :enabled)"
+            " ON CONFLICT (user_id, category, channel)"
+            " DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = now()"
+        ),
+        [{"category": c, "channel": ch, "enabled": e} for c, ch, e in choices],
+    )
