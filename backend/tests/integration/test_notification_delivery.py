@@ -1,0 +1,223 @@
+"""Push and email delivery of notifications, against the real database: the API
+queues what a request caused, and ``deliver`` (the worker's job, run here
+directly) sends it to the recipient as their preferences say."""
+
+import uuid
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx2
+import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from qrza.core.config import Settings
+from qrza.core.mail import AppLinks, EmailMessage
+from qrza.core.push import PushMessage, PushTicket
+from qrza.main import create_app
+from qrza.modules.notifications.public import deliver
+
+from .helpers import Sessions, run
+from .test_expenses_api import body, post, trip
+from .test_groups_api import Api, Person, Team, team
+from .test_notifications_api import inbox, matrix
+from .test_ownership_transfers_api import offer
+from .test_workspaces_api import random_ip, verify
+
+pytestmark = pytest.mark.integration
+
+__all__ = ["team"]  # fixtures used by name
+
+LINKS = AppLinks("https://app.qrza.example")
+
+
+class Queue:
+    def __init__(self) -> None:
+        self.queued: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+    async def enqueue(self, deliveries: Sequence[tuple[uuid.UUID, uuid.UUID]]) -> None:
+        self.queued.extend(deliveries)
+
+
+@dataclass
+class Push:
+    """Answers DeviceNotRegistered for the tokens in ``unknown``."""
+
+    unknown: set[str] = field(default_factory=set)
+    sent: list[PushMessage] = field(default_factory=list)
+
+    async def send(self, messages: Sequence[PushMessage]) -> list[PushTicket]:
+        self.sent.extend(messages)
+        return [
+            PushTicket("DeviceNotRegistered" if m.to in self.unknown else None) for m in messages
+        ]
+
+
+@dataclass
+class Mail:
+    sent: list[EmailMessage] = field(default_factory=list)
+
+    async def send(self, message: EmailMessage) -> None:
+        self.sent.append(message)
+
+
+@pytest.fixture
+def queue() -> Queue:
+    return Queue()
+
+
+@pytest.fixture
+async def api(db_settings: Settings, queue: Queue) -> AsyncIterator[Api]:
+    """The app with push on, its delivery queue replaced by ``queue``."""
+    app = create_app(db_settings.model_copy(update={"push_enabled": True}))
+    async with app.router.lifespan_context(app):
+        app.state.notification_delivery.queue = queue
+        transport = httpx2.ASGITransport(app=app, client=(random_ip(), 40000))
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as http:
+            yield Api(app=app, http=http)
+
+
+def token() -> str:
+    return f"ExponentPushToken[{uuid.uuid4().hex}]"
+
+
+async def devices(api: Api, who: Person, count: int = 2) -> list[str]:
+    tokens = [token() for _ in range(count)]
+    for t in tokens:
+        await api.ok(
+            "POST",
+            "/me/push-devices",
+            who,
+            {"expo_push_token": t, "platform": "ios", "app_version": "1.0"},
+        )
+    return tokens
+
+
+async def expense_for(api: Api, team: Team, queue: Queue) -> uuid.UUID:
+    """The member adds an expense shared with the other member; the queued id."""
+    group = await trip(api, team)
+    queue.queued.clear()
+    created = await post(api, team, group, team.member, body(team.member, team.member, team.other))
+    assert created.status_code == 201, created.text
+    [(note, recipient)] = queue.queued
+    assert recipient == team.other.id
+    return note
+
+
+async def send(
+    sessions: Sessions, note: uuid.UUID, who: Person, **options: Any
+) -> tuple[Push, Mail]:
+    push: Push = options.pop("push", Push())
+    mail = Mail()
+    await deliver(sessions, note, who.id, push=push, mailer=mail, links=LINKS, **options)
+    return push, mail
+
+
+async def test_a_request_queues_each_notification_it_caused_once_committed(
+    api: Api, team: Team, queue: Queue
+) -> None:
+    note = await expense_for(api, team, queue)
+    [seen] = await inbox(api, team.other)
+    assert seen["id"] == str(note)
+    # Requests that cause nothing queue nothing.
+    await api.ok("GET", f"{team.path}/groups", team.member)
+    await api.ok("PUT", "/me/notification-preferences", team.member, matrix())
+    assert queue.queued == [(note, team.other.id)]
+
+
+async def test_push_goes_to_the_recipients_devices_and_mail_only_when_chosen(
+    api: Api, team: Team, queue: Queue, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    tokens = await devices(api, team.other)
+    await devices(api, team.member)  # the actor's own devices get nothing
+    await verify(seed, team.other)
+    note = await expense_for(api, team, queue)
+
+    # Defaults: push on, email off for expenses.
+    push, mail = await send(app_sessions, note, team.other)
+    assert sorted(m.to for m in push.sent) == sorted(tokens)
+    message = push.sent[0]
+    assert (message.title, message.body) == ("New expense", 'Member added "Groceries": PKR 300.00')
+    assert message.data["notification_id"] == str(note)
+    assert message.data["category"] == "expense_added"
+    assert mail.sent == []
+
+    # Email on, push off.
+    await api.ok(
+        "PUT",
+        "/me/notification-preferences",
+        team.other,
+        matrix(expense_added={"in_app": True, "push": False, "email": True}),
+    )
+    push, mail = await send(app_sessions, note, team.other)
+    assert push.sent == []
+    [email] = mail.sent
+    assert (email.to, email.subject) == (team.other.email, "QRZA: New expense")
+    assert 'Member added "Groceries": PKR 300.00' in email.body
+    assert "https://app.qrza.example/notifications" in email.body
+    # A retry of the push part sends no second mail; no mailer, no mail.
+    assert (await send(app_sessions, note, team.other, email=False))[1].sent == []
+    await deliver(app_sessions, note, team.other.id, push=None, mailer=None, links=LINKS)
+
+
+async def test_no_mail_to_an_unverified_address(
+    api: Api, team: Team, queue: Queue, app_sessions: Sessions
+) -> None:
+    await api.ok(
+        "PUT",
+        "/me/notification-preferences",
+        team.other,
+        matrix(expense_added={"in_app": True, "push": True, "email": True}),
+    )
+    note = await expense_for(api, team, queue)
+    _, mail = await send(app_sessions, note, team.other)
+    assert mail.sent == []
+
+
+async def test_mandatory_categories_always_go_out(
+    api: Api, team: Team, queue: Queue, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    everything_off = {"in_app": False, "push": False, "email": False}
+    await api.ok(
+        "PUT",
+        "/me/notification-preferences",
+        team.admin,
+        matrix(**{c: everything_off for c in ("ownership_transfer", "role_changed")}),
+    )
+    tokens = await devices(api, team.admin, count=1)
+    await verify(seed, team.admin)
+    queue.queued.clear()
+    await offer(api, team, team.admin)
+    [(note, recipient)] = queue.queued
+    assert recipient == team.admin.id
+    push, mail = await send(app_sessions, note, team.admin)
+    assert [m.to for m in push.sent] == tokens
+    assert [(m.to, m.subject) for m in mail.sent] == [(team.admin.email, "QRZA: Ownership offered")]
+
+
+async def test_only_the_recipient_can_be_delivered_to(
+    api: Api, team: Team, queue: Queue, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    await devices(api, team.member)
+    await verify(seed, team.member)
+    note = await expense_for(api, team, queue)
+    # Named with someone else as recipient, the notification is not found.
+    push, mail = await send(app_sessions, note, team.member)
+    assert (push.sent, mail.sent) == ([], [])
+
+
+async def test_a_device_expo_no_longer_knows_is_removed(
+    api: Api, team: Team, queue: Queue, app_sessions: Sessions
+) -> None:
+    stale, kept = await devices(api, team.other)
+    note = await expense_for(api, team, queue)
+    push, _ = await send(app_sessions, note, team.other, push=Push(unknown={stale}))
+    assert len(push.sent) == 2
+    rows = await run(
+        app_sessions,
+        "SELECT expo_push_token FROM push_devices WHERE removed_at IS NULL",
+        user=team.other.id,
+    )
+    assert [r.expo_push_token for r in rows] == [kept]
+    push, _ = await send(app_sessions, note, team.other)
+    assert [m.to for m in push.sent] == [kept]

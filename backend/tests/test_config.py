@@ -412,3 +412,35 @@ def test_mail_settings_are_checked(values: dict[str, object], message: str) -> N
 def test_plain_smtp_is_allowed_for_a_local_mail_catcher() -> None:
     settings = _local(smtp_host="localhost", smtp_from="dev@qrza.example", smtp_security="none")
     assert settings.smtp_port_or_default == 25
+
+
+# ---------------------------------------------------------------- push
+
+
+def test_push_is_off_locally_and_on_when_deployed_by_default() -> None:
+    assert _local().push_on is False
+    assert _local(push_enabled=True).push_on is True
+    deployed = _deployed(Environment.PRODUCTION)
+    assert deployed.push_on is True
+    assert deployed.expo_push_url == "https://exp.host/--/api/v2/push/send"
+    assert deployed.expo_access_token is None
+    assert _deployed(Environment.STAGING, push_enabled=False).push_on is False
+
+
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+def test_deployed_push_goes_over_https(environment: Environment) -> None:
+    with pytest.raises(ValidationError, match="expo_push_url must be https"):
+        _deployed(environment, expo_push_url="http://exp.host/--/api/v2/push/send")
+
+
+@pytest.mark.parametrize(
+    "url", ["ftp://exp.host/x", "https://user:pw@exp.host/x", "https://exp.host/x?y=1", "exp.host"]
+)
+def test_push_urls_are_checked(url: str) -> None:
+    with pytest.raises(ValidationError, match="expo_push_url"):
+        _local(expo_push_url=url)
+
+
+def test_the_expo_access_token_is_not_printed() -> None:
+    settings = _local(expo_access_token="expo-secret-token")  # noqa: S106 - a test value
+    assert "expo-secret-token" not in repr(settings)

@@ -48,6 +48,21 @@ def _data(value: object) -> dict[str, Any]:
     return dict(value) if isinstance(value, dict) else {}
 
 
+def _row(r: Any) -> NotificationRow:
+    return NotificationRow(
+        id=r.id,
+        workspace_id=r.workspace_id,
+        category=r.category,
+        title=r.title,
+        body=r.body,
+        entity_type=r.entity_type,
+        entity_id=r.entity_id,
+        data=_data(r.data),
+        read_at=r.read_at,
+        created_at=r.created_at,
+    )
+
+
 async def page(
     session: AsyncSession,
     *,
@@ -66,21 +81,7 @@ async def page(
         ),
         {"unread": unread_only, "ws": workspace_id, "limit": limit, "offset": offset},
     )
-    return [
-        NotificationRow(
-            id=r.id,
-            workspace_id=r.workspace_id,
-            category=r.category,
-            title=r.title,
-            body=r.body,
-            entity_type=r.entity_type,
-            entity_id=r.entity_id,
-            data=_data(r.data),
-            read_at=r.read_at,
-            created_at=r.created_at,
-        )
-        for r in result
-    ]
+    return [_row(r) for r in result]
 
 
 async def unread_count(session: AsyncSession, cap: int) -> int:
@@ -142,3 +143,25 @@ async def save_preferences(session: AsyncSession, choices: Sequence[tuple[str, s
         ),
         [{"category": c, "channel": ch, "enabled": e} for c, ch, e in choices],
     )
+
+
+async def caused(session: AsyncSession) -> list[tuple[uuid.UUID, uuid.UUID]]:
+    """(notification, recipient) of each notification this transaction caused,
+    read last before COMMIT (``app.notifications_caused``, migration 0018)."""
+    result = await session.execute(
+        text("SELECT notification_id, recipient_id FROM app.notifications_caused()")
+    )
+    return [(r.notification_id, r.recipient_id) for r in result]
+
+
+async def own(session: AsyncSession, notification_id: uuid.UUID) -> NotificationRow | None:
+    """One of the caller's notifications, whatever their in_app preference."""
+    result = await session.execute(
+        text(
+            f"SELECT {_COLUMNS} FROM notifications n"  # noqa: S608
+            " WHERE n.id = :id AND n.user_id = app.current_user_id()"
+        ),
+        {"id": notification_id},
+    )
+    r = result.first()
+    return None if r is None else _row(r)

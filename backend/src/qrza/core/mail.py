@@ -102,6 +102,20 @@ class AppLinks:
     def group_invite(self, token: str) -> str:
         return f"{self.base_url}/group-invite#{urlencode({'token': token})}"
 
+    def notifications(self) -> str:
+        return f"{self.base_url}/notifications"
+
+
+def celery_producer(settings: Settings) -> Celery:
+    """A Celery app that only publishes, to the broker the worker consumes."""
+    celery = Celery("qrza", broker=settings.redis_url)
+    celery.conf.update(
+        task_serializer="json",
+        accept_content=["json"],
+        broker_connection_retry_on_startup=True,
+    )
+    return celery
+
 
 class CeleryMailer:
     """Queues every message for the worker's ``qrza.send_email`` task."""
@@ -111,14 +125,7 @@ class CeleryMailer:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "CeleryMailer":
-        # A producer only: it publishes to the broker the worker consumes.
-        celery = Celery("qrza", broker=settings.redis_url)
-        celery.conf.update(
-            task_serializer="json",
-            accept_content=["json"],
-            broker_connection_retry_on_startup=True,
-        )
-        return cls(celery)
+        return cls(celery_producer(settings))
 
     async def send(self, message: EmailMessage) -> None:
         # Publishing talks to Redis, so it runs off the event loop.

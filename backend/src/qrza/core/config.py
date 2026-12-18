@@ -34,6 +34,7 @@ LOCAL_S3_SECRET_KEYS = frozenset({LOCAL_S3_SECRET_KEY, "qrza-local-secret"})
 # Where links in mails point when nothing else is configured (local and test
 # runs only: staging and production must set QRZA_APP_BASE_URL).
 LOCAL_APP_BASE_URL = "http://localhost:3000"
+EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
 # The previous signing key verifies tokens only while ones it signed can still be
 # live (15 minutes); an expiry further ahead than this is a mistake.
 PREVIOUS_KEY_MAX_AHEAD = timedelta(hours=1)
@@ -152,6 +153,14 @@ class Settings(BaseSettings):
     # {base}/reset-password?token=... (the apps open those paths). https when deployed.
     app_base_url: str = LOCAL_APP_BASE_URL
 
+    # Push notifications through Expo's push service, sent by the worker. Unset:
+    # on in staging and production, off in local and test (no network there).
+    push_enabled: bool | None = None
+    # https outside local and test.
+    expo_push_url: str = EXPO_PUSH_URL
+    # Only needed when the Expo project requires access tokens for push.
+    expo_access_token: SecretStr | None = None
+
     @field_validator("smtp_host", "smtp_username", "smtp_from", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
@@ -176,6 +185,16 @@ class Settings(BaseSettings):
         if parts.query or parts.fragment or parts.username or parts.password:
             raise ValueError("app_base_url must not have a query, fragment or credentials")
         return value
+
+    @field_validator("expo_push_url")
+    @classmethod
+    def _valid_push_url(cls, value: str) -> str:
+        parts = urlsplit(value.strip())
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("expo_push_url must be an http(s) URL")
+        if parts.query or parts.fragment or parts.username or parts.password:
+            raise ValueError("expo_push_url must not have a query, fragment or credentials")
+        return value.strip()
 
     @field_validator("cors_origins", "trusted_proxy_ips", mode="before")
     @classmethod
@@ -314,6 +333,19 @@ class Settings(BaseSettings):
             if self.app_base_url == LOCAL_APP_BASE_URL or parts.scheme != "https":
                 raise ValueError(f"app_base_url must be an https URL in {self.environment}")
         return self
+
+    @model_validator(mode="after")
+    def _push_over_https(self) -> "Settings":
+        local = self.environment in (Environment.LOCAL, Environment.TEST)
+        if not local and urlsplit(self.expo_push_url).scheme != "https":
+            raise ValueError(f"expo_push_url must be https in {self.environment}")
+        return self
+
+    @property
+    def push_on(self) -> bool:
+        """Whether the worker sends push notifications (QRZA_PUSH_ENABLED, else
+        on only where deployed)."""
+        return self.is_deployed if self.push_enabled is None else self.push_enabled
 
     @property
     def smtp_port_or_default(self) -> int:

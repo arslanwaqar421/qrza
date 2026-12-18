@@ -72,7 +72,14 @@ defaults to `local`. Staging and production also need, among others:
 - `QRZA_APP_BASE_URL`: an https base for the links in mails
   (`{base}/verify-email#token=...`, `{base}/reset-password#token=...`). The token
   is in the fragment, so it never reaches a server or a Referer header; the app
-  reads it from there and posts it to the API.
+  reads it from there and posts it to the API. Notification emails link to
+  `{base}/notifications`.
+- Push notifications go through Expo's push service and are on by default in
+  staging and production (`QRZA_PUSH_ENABLED=false` turns them off; local and
+  test runs default to off and never call Expo). `QRZA_EXPO_PUSH_URL` defaults
+  to `https://exp.host/--/api/v2/push/send` and must be https when deployed;
+  `QRZA_EXPO_ACCESS_TOKEN` is optional, needed only if the Expo project
+  requires access tokens for push.
 
 Optional: `QRZA_PASSWORD_HASH_CONCURRENCY` (default 4 per process) and
 `QRZA_PASSWORD_HASH_WAIT_SECONDS` (default 5) bound password hashing; past the

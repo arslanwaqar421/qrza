@@ -16,3 +16,11 @@ class NotificationNotFoundError(NotificationError):
     status = 404
     code = "notification_not_found"
     message = "notification not found"
+
+
+class PushDeviceNotFoundError(NotificationError):
+    """The device does not exist, was removed, or is someone else's."""
+
+    status = 404
+    code = "push_device_not_found"
+    message = "push device not found"

@@ -1,0 +1,160 @@
+"""Push and email delivery of notifications.
+
+The notify_* triggers write notifications in the actor's transaction, where
+row-level security hides other users' rows. ``DeliveryHook`` runs last before
+that transaction commits and asks the database which notifications it caused
+(``app.notifications_caused``: only this transaction's, and only their ids and
+recipients); once it has committed, it queues one ``qrza.deliver_notification``
+task per notification with just those two ids.
+
+The worker runs ``deliver`` as the recipient: it reads the notification, their
+preferences, devices and, for email, their own profile, all through the same
+row-level security as the API. Mandatory categories always go out; email only
+to a verified address. A device Expo reports as no longer registered is removed.
+Tokens and message text are never logged.
+"""
+
+import uuid
+from collections.abc import Sequence
+from typing import Protocol
+
+from anyio import to_thread
+from celery import Celery
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from qrza.core.db import AfterCommit, TenantContext, tenant_session
+from qrza.core.logging import get_logger
+from qrza.core.mail import AppLinks, EmailMessage, Mailer
+from qrza.core.push import DEVICE_NOT_REGISTERED, PushMessage, PushSender
+from qrza.modules.auth.public import get_own_profile
+from qrza.modules.notifications.domain.model import MAX_PUSH_DEVICES, enabled
+from qrza.modules.notifications.repo import devices
+from qrza.modules.notifications.repo import notifications as repo
+from qrza.modules.notifications.repo.notifications import NotificationRow
+from qrza.modules.notifications.service.notifications import Sessions
+
+DELIVER_TASK = "qrza.deliver_notification"
+DELIVERY_QUEUE = "notifications"
+
+Delivery = tuple[uuid.UUID, uuid.UUID]  # (notification, recipient)
+
+log = get_logger(__name__)
+
+
+class DeliveryQueue(Protocol):
+    async def enqueue(self, deliveries: Sequence[Delivery]) -> None:
+        """Queue one delivery task per notification."""
+
+
+class CeleryDeliveryQueue:
+    def __init__(self, celery: Celery) -> None:
+        self._celery = celery
+
+    async def enqueue(self, deliveries: Sequence[Delivery]) -> None:
+        # Publishing talks to Redis, so it runs off the event loop.
+        await to_thread.run_sync(self._publish, deliveries)
+
+    def _publish(self, deliveries: Sequence[Delivery]) -> None:
+        for notification_id, user_id in deliveries:
+            self._celery.send_task(
+                DELIVER_TASK,
+                kwargs={"notification_id": str(notification_id), "user_id": str(user_id)},
+                queue=DELIVERY_QUEUE,
+                argsrepr="()",
+                kwargsrepr="{...}",
+            )
+
+
+class DeliveryHook:
+    """The session factory's commit hook (``qrza.core.db.CommitHook``)."""
+
+    def __init__(self, queue: DeliveryQueue) -> None:
+        self.queue = queue
+
+    async def __call__(self, session: AsyncSession, context: TenantContext) -> AfterCommit | None:
+        # Notifications are only written with a user and a workspace in context.
+        if context.user_id is None or context.workspace_id is None:
+            return None
+        caused = await repo.caused(session)
+        if not caused:
+            return None
+
+        async def enqueue() -> None:
+            try:
+                await self.queue.enqueue(caused)
+            except Exception as error:  # committed already: the change stands, unpushed
+                log.error(
+                    "notification_enqueue_failed", error=type(error).__name__, count=len(caused)
+                )
+
+        return enqueue
+
+
+def _push(note: NotificationRow, token: str) -> PushMessage:
+    data = {"notification_id": str(note.id), "category": note.category}
+    if note.workspace_id is not None:
+        data["workspace_id"] = str(note.workspace_id)
+    if note.entity_type is not None and note.entity_id is not None:
+        data["entity_type"] = note.entity_type
+        data["entity_id"] = str(note.entity_id)
+    return PushMessage(to=token, title=note.title, body=note.body, data=data)
+
+
+def _email(note: NotificationRow, to: str, links: AppLinks) -> EmailMessage:
+    body = (
+        f"{note.title}\n\n{note.body}\n\n"
+        f"Open QRZA to see it: {links.notifications()}\n\n"
+        "You can choose which notifications reach you by email in the app's settings.\n"
+    )
+    return EmailMessage(to=to, subject=f"QRZA: {note.title}", body=body)
+
+
+async def _verified_email(sessions: Sessions, user_id: uuid.UUID) -> str | None:
+    profile = await get_own_profile(sessions, user_id)
+    if profile is None or profile.status != "active" or profile.email_verified_at is None:
+        return None
+    return profile.email
+
+
+async def deliver(
+    sessions: Sessions,
+    notification_id: uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    push: PushSender | None,
+    mailer: Mailer | None,
+    links: AppLinks,
+    email: bool = True,
+) -> None:
+    """Send one notification to its recipient ``user_id`` by push and email, as
+    their preferences say. ``push`` or ``mailer`` None: that channel is off.
+    ``email`` False skips mail (a retry of the push part). A transient push
+    failure (``PushTransientError``) is raised for the caller to retry."""
+    async with tenant_session(sessions, TenantContext(user_id=user_id)) as session:
+        note = await repo.own(session, notification_id)
+        if note is None:
+            return
+        stored = await repo.preferences(session)
+        targets = (
+            await devices.targets(session, MAX_PUSH_DEVICES)
+            if push is not None and enabled(stored, note.category, "push")
+            else []
+        )
+    if email and mailer is not None and enabled(stored, note.category, "email"):
+        to = await _verified_email(sessions, user_id)
+        if to is not None:
+            await mailer.send(_email(note, to, links))
+    if push is None or not targets:
+        return
+    tickets = await push.send([_push(note, t.token) for t in targets])
+    gone = [
+        t
+        for t, ticket in zip(targets, tickets, strict=True)
+        if ticket.error == DEVICE_NOT_REGISTERED
+    ]
+    if gone:
+        async with tenant_session(sessions, TenantContext(user_id=user_id)) as session:
+            await devices.remove_targets(session, gone)
+    refused = sorted({t.error for t in tickets if t.error and t.error != DEVICE_NOT_REGISTERED})
+    if refused:
+        log.warning("push_tickets_refused", errors=refused, notification_id=str(note.id))

@@ -180,6 +180,7 @@ OWNERSHIP = {
     # Each user's own inbox, readable with no or any workspace in context.
     "notifications": Ownership("workspace_id = :ws", own="user_id = :me"),
     "notification_preferences": Ownership("user_id = ANY(:users)", own="user_id = :me"),
+    "push_devices": Ownership("user_id = ANY(:users)", own="user_id = :me"),
 }
 
 
@@ -412,6 +413,8 @@ OWN_ROWS = (
     " (gen_random_uuid(), :me, 'email_verification', :hash, now() + interval '1 day')",
     "INSERT INTO qrza.notification_preferences (user_id, category, channel, enabled)"
     " VALUES (:me, 'expense_added', 'email', true)",
+    "INSERT INTO qrza.push_devices (user_id, session_id, expo_push_token, platform, app_version)"
+    " VALUES (:me, :sid, 'ExponentPushToken[' || md5(random()::text) || ']', 'ios', '1.0.0')",
 )
 OWNER_ROWS = (
     "INSERT INTO qrza.categories (id, workspace_id, name, icon, color, created_by)"
@@ -550,6 +553,7 @@ async def test_every_table_has_rows_for_each_tenant(
         "auth_tokens",
         "notifications",
         "notification_preferences",
+        "push_devices",
     }
     for t in world.values():
         async with seed.connect() as conn:
@@ -909,6 +913,12 @@ INSERTS = {
     "notification_preferences": InsertCase(
         "INSERT INTO qrza.notification_preferences (user_id, category, channel, enabled)"
         " VALUES (:uid, 'invitation', 'push', false)",
+        {"actor": DENIED, "parent": DENIED},
+        lambda t: {"uid": t.owner},
+    ),
+    "push_devices": InsertCase(
+        "INSERT INTO qrza.push_devices (user_id, expo_push_token, platform, app_version)"
+        " VALUES (:uid, 'ExpoPushToken[' || md5(random()::text) || ']', 'android', '2.0')",
         {"actor": DENIED, "parent": DENIED},
         lambda t: {"uid": t.owner},
     ),

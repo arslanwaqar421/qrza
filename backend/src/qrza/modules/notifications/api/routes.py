@@ -21,6 +21,7 @@ from qrza.core.errors import ApiError
 from qrza.core.paging import Limit, Offset
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.auth.public import CurrentUser
+from qrza.modules.notifications.api import devices
 from qrza.modules.notifications.api.schemas import (
     CategoryPreferenceResponse,
     Channels,
@@ -36,6 +37,7 @@ from qrza.modules.notifications.service import notifications
 from qrza.modules.tenancy.public import Sessions
 
 router = APIRouter(prefix="/me", tags=["notifications"])
+router.include_router(devices.router)
 
 # Per minute, per user.
 NOTIFICATION_WRITES_PER_USER = 120
