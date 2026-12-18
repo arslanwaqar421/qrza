@@ -17,8 +17,10 @@ the row stays as a placeholder so threads keep their shape.
   never a Viewer, while the expense is active and its group writable.
 - Editing: the author only, under the same conditions; only ``body`` changes
   (column privileges allow ``body``, ``edited_at`` and ``deleted_at``).
-- Deleting: the author only, while they can see the expense. Once deleted, a
-  comment never changes again (no edit, no un-delete).
+- Deleting: the author only, while they can see the expense and its group and
+  workspace are not archived (archived means read-only, PRD 6.6 and 19); a
+  reversed expense's comments can still be deleted. Once deleted, a comment
+  never changes again (no edit, no un-delete).
 - An author who is no longer on the expense's current revision (an edit took
   them off it) but is still in the group may still edit or delete their own
   comments: only their own words, and posting new ones needs them on it again.
@@ -29,6 +31,18 @@ expense's creator and the people on its current revision who are still active
 in the group, never the author, in the ``comment`` category (in-app and push
 on by default, email off). The notification says who commented on which
 expense, never what they wrote.
+
+Two changes to notifications come with it:
+
+- ``app.is_external_participant(ws, g)`` lets the inbox and the delivery worker
+  show an external participant (who is in no workspace) the notifications of a
+  group while, and only while, they actively take part in that group as an
+  external. Notifications with no group (role, ownership) stay for active
+  members of the workspace only.
+- ``notifications.sent_at``: when the delivery worker first sent the
+  notification by push or email. A ``comment`` notification is held back from
+  push and email only when an earlier one about the same expense was actually
+  sent in the five minutes before it.
 """
 
 from collections.abc import Sequence
@@ -109,6 +123,16 @@ BEGIN
             NEW.deleted_at := now();
             NEW.body := NULL;
             NEW.edited_at := OLD.edited_at;
+            -- Archived groups and workspaces are read-only; a reversed expense
+            -- still lets its authors take their words back.
+            SELECT e.group_id INTO exp FROM qrza.expenses e
+            WHERE e.id = NEW.expense_id AND e.workspace_id = NEW.workspace_id;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'expense not found' USING ERRCODE = 'no_data_found';
+            END IF;
+            IF NOT app.group_is_writable(exp.group_id) THEN
+                RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
+            END IF;
             RETURN NEW;
         END IF;
         NEW.edited_at := now();
@@ -244,17 +268,21 @@ TRIGGER_FUNCTIONS = ("app.guard_expense_comment()", "app.notify_expense_comment(
 
 # An external participant is in no workspace, so the inbox's "active member of
 # the notification's workspace" test needs this to show them their own
-# notifications (a comment on an expense they share, say). It answers only for
-# the caller, and only while one of their participations there is active.
-PARTICIPANT_FN = "app.takes_part_in_workspace(uuid)"
+# notifications of a group (a comment on an expense they share, say). It answers
+# only for the caller, and only while their external participation in that group
+# of that workspace is active: a former member who comes back as an external in
+# one group sees none of the other groups' notifications.
+PARTICIPANT_FN = "app.is_external_participant(uuid, uuid)"
 PARTICIPANT_SQL = """
-CREATE FUNCTION app.takes_part_in_workspace(ws uuid) RETURNS boolean
+CREATE FUNCTION app.is_external_participant(ws uuid, g uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT EXISTS (
         SELECT 1 FROM qrza.group_participants p
         WHERE p.workspace_id = ws
+          AND p.group_id = g
           AND p.user_id = app.current_user_id()
           AND p.status = 'active'
+          AND p.participant_type = 'external'
     )
 $$;
 """
@@ -290,12 +318,17 @@ def upgrade() -> None:
     op.execute(f"GRANT EXECUTE ON FUNCTION {PARTICIPANT_FN} TO qrza_app")
     op.execute(f"ALTER FUNCTION {PARTICIPANT_FN} OWNER TO qrza_policy")
     op.execute("REVOKE CREATE ON SCHEMA app FROM qrza_policy")
+    # Set by the delivery worker, as the recipient (notifications_update).
+    op.execute("ALTER TABLE qrza.notifications ADD COLUMN sent_at timestamptz")
+    op.execute("GRANT UPDATE (sent_at) ON qrza.notifications TO qrza_app")
     # Comments are not for reports, so qrza_readonly gets nothing.
     op.execute("GRANT SELECT, INSERT ON qrza.expense_comments TO qrza_app")
     op.execute("GRANT UPDATE (body, edited_at, deleted_at) ON qrza.expense_comments TO qrza_app")
 
 
 def downgrade() -> None:
+    op.execute("REVOKE UPDATE (sent_at) ON qrza.notifications FROM qrza_app")
+    op.execute("ALTER TABLE qrza.notifications DROP COLUMN sent_at")
     op.execute(f"DROP FUNCTION {PARTICIPANT_FN}")
     op.execute("DROP TABLE qrza.expense_comments")
     for fn in TRIGGER_FUNCTIONS:

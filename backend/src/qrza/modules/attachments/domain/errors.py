@@ -34,6 +34,18 @@ class TooManyPendingUploadsError(FileError):
     message = "finish or wait out your other uploads first"
 
 
+class StorageQuotaExceededError(FileError):
+    status = 409
+    code = "storage_quota_exceeded"
+    message = "this workspace has used all of its file storage"
+
+
+class WorkspaceArchivedError(FileError):
+    status = 409
+    code = "workspace_archived"
+    message = "The workspace is archived and can no longer change."
+
+
 class NoSuchFileError(FileError):
     """The file does not exist, or the caller cannot see it."""
 

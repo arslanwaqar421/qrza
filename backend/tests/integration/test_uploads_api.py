@@ -1,12 +1,17 @@
 """File uploads through the API and the worker's check, against the real database,
 with object storage and the check queue faked."""
 
+import asyncio
+import hashlib
+import threading
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from anyio import to_thread
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 from structlog.testing import capture_logs
@@ -35,17 +40,26 @@ class Stored:
     data: bytes
     content_type: str | None
 
+    @property
+    def etag(self) -> str:
+        return f'"{hashlib.md5(self.data, usedforsecurity=False).hexdigest()}"'
+
 
 @dataclass
 class FakeStorage:
     """In-memory ``ObjectStorage``. ``failing`` makes every call raise
     ``StorageError``; ``replace_after_copy`` swaps the copied source's bytes
-    right after the copy, as a second upload in the window would."""
+    right after the copy, as a second upload in the window would;
+    ``after_head`` and ``after_copy`` run (in the worker's thread) after each
+    head and copy. Copies are recorded in ``copies``."""
 
     objects: dict[str, Stored] = field(default_factory=dict)
     posts: list[tuple[str, str, int, int]] = field(default_factory=list)
+    copies: list[tuple[str, str]] = field(default_factory=list)
     failing: bool = False
     replace_after_copy: bytes | None = None
+    after_head: Callable[[str], None] | None = None
+    after_copy: Callable[[str, str], None] | None = None
 
     def put(self, key: str, data: bytes, content_type: str | None) -> None:
         self.objects[key] = Stored(data, content_type)
@@ -74,23 +88,30 @@ class FakeStorage:
     def head(self, key: str) -> StoredObject | None:
         self._check()
         found = self.objects.get(key)
+        if self.after_head is not None:
+            self.after_head(key)
         if found is None:
             return None
-        return StoredObject(len(found.data), found.content_type)
+        return StoredObject(len(found.data), found.content_type, found.etag)
 
     def read_prefix(self, key: str, length: int) -> bytes:
         self._check()
         found = self.objects.get(key)
         return b"" if found is None else found.data[:length]
 
-    def copy(self, source: str, target: str) -> bool:
+    def copy(self, source: str, target: str, *, if_match: str | None = None) -> bool:
         self._check()
         found = self.objects.get(source)
         if found is None:
             return False
+        if if_match is not None and found.etag != if_match:
+            raise StorageError("PreconditionFailed")
+        self.copies.append((source, target))
         self.objects[target] = Stored(found.data, found.content_type)
         if self.replace_after_copy is not None:
             found.data = self.replace_after_copy
+        if self.after_copy is not None:
+            self.after_copy(source, target)
         return True
 
     def delete(self, key: str) -> None:
@@ -500,3 +521,131 @@ async def test_a_check_for_another_user_or_workspace_does_nothing(
     ):
         assert await check_upload(app_sessions, fakes.storage, forged) is None
     assert await status(app_sessions, request) == ("uploaded", None)
+
+
+# ------------------------------------------------- storage quota and archiving
+
+
+async def test_uploads_are_refused_in_an_archived_workspace(
+    api: Api, team: Team, fakes: Fakes
+) -> None:
+    archived = await api.call("POST", f"{team.path}/archive", team.owner)
+    assert archived.status_code == 200, archived.text
+    for who in (team.owner, team.member):
+        refused = await api.call("POST", f"{team.path}/uploads", who, ask())
+        assert codes(refused) == [(409, "workspace_archived")]
+    assert fakes.storage.posts == []
+
+
+async def test_a_workspace_holds_at_most_its_storage_quota(
+    api: Api,
+    team: Team,
+    *,
+    fakes: Fakes,
+    app_sessions: Sessions,
+    seed: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(uploads, "WORKSPACE_STORAGE_BYTES", 3 * len(PNG))
+    # Two uploaders share the quota: one file each is counted while it is pending...
+    pending = await request_upload(api, team, team.member, ask())
+    checked = await uploaded(api, team, fakes, team.other)
+    assert await check_upload(app_sessions, fakes.storage, checked) == "ready"
+    # ...and the last one that fits exactly is still accepted.
+    last = await request_upload(api, team, team.member, ask())
+    for who in (team.member, team.other, team.owner):
+        refused = await api.call("POST", f"{team.path}/uploads", who, ask())
+        assert codes(refused) == [(409, "storage_quota_exceeded")]
+    # A smaller file is not refused for the size of a bigger one.
+    monkeypatch.setattr(uploads, "WORKSPACE_STORAGE_BYTES", 3 * len(PNG) + 10)
+    await request_upload(api, team, team.member, ask(size=10))
+    monkeypatch.setattr(uploads, "WORKSPACE_STORAGE_BYTES", 3 * len(PNG))
+    # An upload whose window closed, and a quarantined file, free their room.
+    await execute(
+        seed,
+        "UPDATE qrza.files SET upload_expires_at = now() - interval '1 second'"
+        " WHERE id IN (:a, :b)",
+        a=pending["file_id"],
+        b=last["file_id"],
+    )
+    bad = await uploaded(api, team, fakes, team.member, data=JPEG, stored_type="image/png")
+    assert await check_upload(app_sessions, fakes.storage, bad) == "quarantined"
+    await request_upload(api, team, team.member, ask())
+
+
+# ---------------------------------------------- the check: read, lock, copy
+
+
+@pytest.mark.parametrize(
+    "posted",
+    [
+        pytest.param((PNG + b"\x00", "image/png"), id="larger-than-declared"),
+        pytest.param((PNG, "text/html"), id="other-type"),
+    ],
+)
+async def test_an_upload_that_does_not_fit_is_never_copied(
+    api: Api,
+    team: Team,
+    fakes: Fakes,
+    app_sessions: Sessions,
+    posted: tuple[bytes, str],
+) -> None:
+    request = await uploaded(api, team, fakes, team.member)
+    data, stored_type = posted
+    fakes.storage.put(f"uploads/ws/{team.ws}/{request.file_id}", data, stored_type)
+    assert await check_upload(app_sessions, fakes.storage, request) == "quarantined"
+    assert fakes.storage.copies == []
+    assert fakes.storage.objects == {}
+    assert await status(app_sessions, request) == ("quarantined", len(data))
+
+
+async def test_bytes_posted_between_the_read_and_the_copy_are_not_copied(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    request = await uploaded(api, team, fakes, team.member)
+    source = f"uploads/ws/{team.ws}/{request.file_id}"
+
+    def repost(key: str) -> None:
+        if key == source:
+            fakes.storage.after_head = None
+            fakes.storage.put(source, b"<html>not an image</html>", "image/png")
+
+    fakes.storage.after_head = repost
+    with pytest.raises(StorageError, match="PreconditionFailed"):
+        await check_upload(app_sessions, fakes.storage, request)
+    assert fakes.storage.copies == []
+    assert await status(app_sessions, request) == ("uploaded", None)
+    # The retry reads what is there now, and refuses it.
+    assert await check_upload(app_sessions, fakes.storage, request) == "quarantined"
+    assert fakes.storage.objects == {}
+
+
+async def test_two_checks_of_one_file_run_one_after_the_other(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    request = await uploaded(api, team, fakes, team.member)
+    source = f"uploads/ws/{team.ws}/{request.file_id}"
+    target = f"ws/{team.ws}/{request.file_id}"
+    copied, release = threading.Event(), threading.Event()
+
+    def hold(_: str, __: str) -> None:
+        fakes.storage.after_copy = None
+        copied.set()
+        assert release.wait(10)
+
+    fakes.storage.after_copy = hold
+    first = asyncio.create_task(check_upload(app_sessions, fakes.storage, request))
+    assert await to_thread.run_sync(copied.wait, 10)
+    # A second check of the same file (a retry, or a re-queued one) starts now,
+    # and the uploader posts other bytes while the window is still open.
+    second = asyncio.create_task(check_upload(app_sessions, fakes.storage, request))
+    await asyncio.sleep(0.5)
+    assert not second.done()
+    fakes.storage.put(source, b"<html>not an image</html>", "image/png")
+    release.set()
+    assert await first == "ready"
+    # The second waited for the first, then found the file checked already.
+    assert await second is None
+    assert fakes.storage.copies == [(source, target)]
+    assert fakes.storage.objects[target].data == PNG
+    assert await status(app_sessions, request) == ("ready", len(PNG))

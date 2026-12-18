@@ -71,6 +71,10 @@ DEFINER_EXECUTE = {
     "app.group_is_writable": "Policies and guards: a group of this workspace is not archived.",
     "app.workspace_is_writable": "Policies and guards: this workspace is not archived.",
     "app.group_profiles": "Co-participants' id and display_name, for groups the caller can see.",
+    "app.workspace_file_bytes": (
+        "Upload quota: one total of the current workspace's live file sizes, for its"
+        " Owners, Admins and Members only; no row or uploader."
+    ),
     "app.current_user_profile": "The caller's own profile, which column privileges hide.",
     "app.membership_ended": (
         "Participant policies, from a trigger only: someone's membership of the current"
@@ -108,9 +112,9 @@ DEFINER_EXECUTE = {
         "Inviting, from the invitation guard only, for Owners and Admins of the current"
         " workspace: an email belongs to one of its active members."
     ),
-    "app.takes_part_in_workspace": (
-        "Inbox: the caller has an active group participation in that workspace, so an"
-        " external participant sees their own notifications from it."
+    "app.is_external_participant": (
+        "Inbox and delivery: the caller actively takes part in that group of that workspace"
+        " as an external, so they see their own notifications about that group alone."
     ),
     "app.group_roster": (
         "Names and derived roles of a visible group's active participants, so an external"
@@ -150,6 +154,7 @@ DEFINER_EXECUTE = {
 # Reports have no user and never sign anyone in.
 NOT_FOR_REPORTS = {
     "app.is_active_member",
+    "app.workspace_file_bytes",
     "app.membership_ended",
     "app.invitation_acceptable",
     "app.invitation_accepted_now",
@@ -162,7 +167,7 @@ NOT_FOR_REPORTS = {
     "app.group_invitation_accepted_now",
     "app.workspace_member_email",
     "app.group_roster",
-    "app.takes_part_in_workspace",
+    "app.is_external_participant",
     "app.current_user_profile",
     "app.auth_user_for_login",
     "app.auth_session_for_refresh",

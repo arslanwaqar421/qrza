@@ -218,8 +218,32 @@ def deliver_notification(self: Task[..., None], notification_id: str, user_id: s
         ) from None
 
 
-# Retries of an upload check after object storage failed (same backoff as mail).
+# Retries of an upload check after object storage or the database failed in a
+# way that may pass (same backoff as mail).
 CHECK_MAX_RETRIES = 5
+CHECK_RETRYABLE: tuple[type[BaseException], ...] = (
+    StorageError,
+    OperationalError,
+    InterfaceError,
+    OSError,
+)
+
+
+class TransientCheckError(RuntimeError):
+    """A database failure of an upload check, by type only, for Celery's retry."""
+
+
+def _check_retryable(error: BaseException) -> bool:
+    """Storage errors, and database errors of the connection or server rather
+    than of the statement (a dropped connection, a restart, a pooler hiccup)."""
+    if isinstance(error, CHECK_RETRYABLE):
+        return True
+    return isinstance(error, DBAPIError) and error.connection_invalidated
+
+
+def _reason(error: BaseException) -> str:
+    # A storage error carries only a code; a database error's text can carry SQL.
+    return str(error) if isinstance(error, StorageError) else type(error).__name__
 
 
 async def _check(request: CheckRequest) -> None:
@@ -238,21 +262,25 @@ def check_uploaded_file(
 ) -> None:
     """Check one uploaded file as its uploader and mark it ready or quarantined
     (queued by the API once the upload's completion committed). Storage errors
-    are retried with backoff; after the last one the file stays uploaded and
-    completing it again queues a new check. Only ids travel, hidden all the same.
+    and transient database errors are retried with backoff; after the last one
+    the file stays uploaded and completing it again queues a new check. Only
+    ids travel, hidden all the same.
     """
     request = CheckRequest(uuid.UUID(file_id), uuid.UUID(user_id), uuid.UUID(workspace_id))
     retries: int = self.request.retries
     try:
         asyncio.run(_check(request))
-    except StorageError as error:
+    except Exception as error:
+        if not _check_retryable(error):
+            raise
+        reason = _reason(error)
         if retries >= CHECK_MAX_RETRIES:
-            log.error("upload_check_gave_up", error=str(error), attempts=retries + 1)
+            log.error("upload_check_gave_up", error=reason, attempts=retries + 1)
             return
-        log.warning("upload_check_retrying", error=str(error), attempt=retries + 1)
+        log.warning("upload_check_retrying", error=reason, attempt=retries + 1)
         hidden: dict[str, Any] = {"argsrepr": "()", "kwargsrepr": "{...}"}
         raise self.retry(
-            exc=error,
+            exc=error if isinstance(error, StorageError) else TransientCheckError(reason),
             countdown=mail_retry_countdown(retries),
             max_retries=CHECK_MAX_RETRIES,
             **hidden,
