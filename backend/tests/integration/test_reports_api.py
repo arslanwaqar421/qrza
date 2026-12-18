@@ -5,9 +5,12 @@ from datetime import date, timedelta
 from typing import Any
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from qrza.modules.reporting.api import routes
 from qrza.modules.reporting.domain.reports import today
+from qrza.modules.reporting.repo import reports as repo
 
 from .helpers import FOOD
 from .test_expenses_api import body, post, trip
@@ -340,3 +343,127 @@ async def test_reports_are_rate_limited_per_user(
     limited = await api.call("GET", f"{team.path}/reports/personal", team.owner)
     assert codes(limited) == [(429, "rate_limited")]
     assert (await api.call("GET", f"{team.path}/reports/personal", team.member)).status_code == 200
+
+
+async def test_a_removed_member_gets_404_on_every_report(api: Api, team: Team) -> None:
+    group = await scenario(api, team)
+    await add(api, team, group, team.owner, team.admin)
+    paths = ("personal", "workspace", f"groups/{group}")
+    for path in paths:
+        assert (await report(api, team, team.admin, path))["currency"] == "PKR"
+    removed = await api.call("DELETE", f"{team.path}/members/{team.admin.id}", team.owner)
+    assert removed.status_code == 204, removed.text
+    for path in paths:
+        for params in ({}, {"oversight": "true"}):
+            response = await api.call("GET", f"{team.path}/reports/{path}", team.admin, **params)
+            assert codes(response) == [(404, "not_found")], (path, params)
+
+
+async def test_leaving_a_group_with_an_open_balance_keeps_it_outstanding_only(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    group = await scenario(api, team)
+    before = await report(api, team, team.member, "personal")
+    # The API refuses leaving with an open balance, so build that state
+    # directly, skipping the triggers.
+    async with seed.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(
+            text(
+                "UPDATE qrza.group_participants SET status = 'left', removed_at = now()"
+                " WHERE group_id = :g AND user_id = :u"
+            ),
+            {"g": uuid.UUID(group), "u": team.member.id},
+        )
+    assert (await api.call("GET", f"{team.path}/groups/{group}", team.member)).status_code == 404
+
+    after = await report(api, team, team.member, "personal")
+    # Still owed and owing, exactly as before and as /balances/me says ...
+    assert after["outstanding"] == before["outstanding"]
+    assert after["outstanding"] == {"owed_to_me": "100.00", "i_owe": "15.00", "net": "85.00"}
+    balances = await api.ok("GET", f"{team.path}/balances/me", team.member)
+    assert (balances["owed_to_me"], balances["i_owe"]) == ("100.00", "15.00")
+    # ... but nothing paid or shared in a group they can no longer open.
+    assert after["totals"] == paid_share("0.00", "0.00", "0.00")
+    assert (after["by_month"], after["by_category"]) == ([], [])
+    assert codes(await api.call("GET", f"{team.path}/reports/groups/{group}", team.member)) == [
+        (404, "not_found")
+    ]
+
+
+async def test_a_viewer_cannot_ask_for_oversight(api: Api, team: Team) -> None:
+    group = await scenario(api, team)
+    for params in ({}, {"oversight": "true"}):
+        response = await api.call("GET", f"{team.path}/reports/workspace", team.viewer, **params)
+        assert codes(response) == [(403, "forbidden")], params
+    oversight = await api.call(
+        "GET", f"{team.path}/reports/groups/{group}", team.viewer, oversight="true"
+    )
+    assert codes(oversight) == [(403, "forbidden")]
+    # Even in a group of their own.
+    await add(api, team, group, team.owner, team.viewer)
+    oversight = await api.call(
+        "GET", f"{team.path}/reports/groups/{group}", team.viewer, oversight="true"
+    )
+    assert codes(oversight) == [(403, "forbidden")]
+
+
+async def test_former_members_keep_their_figures_but_lose_their_name(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    await add(api, team, group, team.owner, team.admin)
+    a, m = team.admin, team.member
+    # The admin pays 100.00 for themselves alone (no debt), so they may leave.
+    await created(api, team, group, a, expense({a: "100.00"}, [a], "100.00", TODAY, FOOD))
+    await created(api, team, group, m, expense({m: "40.00"}, [m], "40.00", TODAY, FOOD))
+    left = await api.call("POST", f"{team.path}/leave", a)
+    assert left.status_code == 204, left.text
+
+    found = await report(api, team, team.member, f"groups/{group}")
+    assert found["totals"] == {"expense_count": 2, "amount": "140.00"}
+    people = {p["person"]["id"]: p for p in found["people"]}
+    assert people[str(a.id)] == {
+        "person": {"id": str(a.id), "display_name": None},
+        **paid_share("100.00", "100.00", "0.00"),
+    }
+    assert people[str(m.id)]["person"]["display_name"] == "Member"
+    assert "Admin" not in str(found)
+
+
+async def test_report_statements_have_a_time_limit(
+    api: Api, team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+    spent = repo.spent
+
+    async def watched(session: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        seen.append((await session.execute(text("SHOW statement_timeout"))).scalar_one())
+        return await spent(session, *args, **kwargs)
+
+    monkeypatch.setattr(repo, "spent", watched)
+    await report(api, team, team.owner, "workspace")
+    assert seen == ["15s"]
+
+
+async def test_a_report_that_runs_out_of_time_answers_503(
+    api: Api, team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    group = await trip(api, team)
+
+    async def slow(session: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        await session.execute(text("SELECT pg_sleep(2)"))
+        raise AssertionError("the statement should have been cancelled")
+
+    monkeypatch.setattr(repo, "STATEMENT_TIMEOUT_MS", 100)
+    monkeypatch.setattr(repo, "spent", slow)
+    monkeypatch.setattr(repo, "my_paid_share", slow)
+    for path, params in (
+        ("workspace", {}),
+        ("workspace", {"oversight": "true"}),
+        (f"groups/{group}", {}),
+        ("personal", {}),
+    ):
+        response = await api.call("GET", f"{team.path}/reports/{path}", team.owner, **params)
+        assert codes(response) == [(503, "report_timeout")], (path, params)
+    # The connection is fine afterwards, with no limit left behind.
+    monkeypatch.undo()
+    assert (await report(api, team, team.owner, "workspace"))["open_balances"] == "0.00"

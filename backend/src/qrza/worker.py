@@ -1,8 +1,10 @@
 """Celery application shared by the worker and beat containers (SAD section 7.1).
 
 Start a worker with
-``celery -A qrza.worker worker -Q critical,notifications,files,reports,scheduled``
-and the scheduler with ``celery -A qrza.worker beat``.
+``celery -A qrza.worker worker -Q critical,notifications,files,scheduled``, a
+separate one for report exports with ``celery -A qrza.worker worker -Q reports``
+(so a slow build never holds up a password-reset mail), and the scheduler with
+``celery -A qrza.worker beat``.
 """
 
 import asyncio
@@ -12,6 +14,7 @@ import uuid
 from typing import Any
 
 from celery import Celery, Task
+from celery.exceptions import SoftTimeLimitExceeded
 from celery.signals import worker_init
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -56,6 +59,7 @@ from qrza.modules.recurring.public import QUEUE as RECURRING_QUEUE
 from qrza.modules.reporting.public import (
     BUILD_FAILED,
     BUILD_TASK,
+    BUILD_TIMED_OUT,
     EXPORT_QUEUE,
     STORAGE_UNAVAILABLE,
     ExportJob,
@@ -279,6 +283,10 @@ def transient(error: BaseException) -> bool:
 # Retries of an export build after object storage or the database failed in a
 # way that may pass (same backoff as mail).
 EXPORT_MAX_RETRIES = 5
+# Seconds one try of a build may take: past the soft limit the export is failed
+# with build_timed_out; the hard limit ends the worker process if even that hangs.
+EXPORT_SOFT_TIME_LIMIT = 120
+EXPORT_TIME_LIMIT = 150
 
 
 async def _export(job: ExportJob) -> None:
@@ -299,7 +307,14 @@ async def _export_failed(job: ExportJob, code: str) -> None:
         await engine.dispose()
 
 
-@celery_app.task(name=BUILD_TASK, bind=True, max_retries=EXPORT_MAX_RETRIES, ignore_result=True)
+@celery_app.task(
+    name=BUILD_TASK,
+    bind=True,
+    max_retries=EXPORT_MAX_RETRIES,
+    ignore_result=True,
+    soft_time_limit=EXPORT_SOFT_TIME_LIMIT,
+    time_limit=EXPORT_TIME_LIMIT,
+)
 def build_report_export(
     self: Task[..., None], export_id: str, user_id: str, workspace_id: str
 ) -> None:
@@ -307,11 +322,15 @@ def build_report_export(
     request committed). Storage errors and transient database errors (a lost
     connection, a serialization failure or deadlock) are retried with backoff;
     after the last one, or any other error, the export is marked failed. Only
-    ids travel, hidden all the same."""
+    ids travel, hidden all the same. A try that runs past
+    ``EXPORT_SOFT_TIME_LIMIT`` fails the export with ``build_timed_out``."""
     job = ExportJob(uuid.UUID(export_id), uuid.UUID(user_id), uuid.UUID(workspace_id))
     retries: int = self.request.retries
     try:
         asyncio.run(_export(job))
+    except SoftTimeLimitExceeded:
+        log.error("export_timed_out", attempts=retries + 1)
+        asyncio.run(_export_failed(job, BUILD_TIMED_OUT))
     except Exception as error:
         storage = isinstance(error, StorageError)
         if not (storage or transient(error)):
