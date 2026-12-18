@@ -9,5 +9,8 @@ export interface Tab {
 /** The workspace's sections. Later screens add their tab here. */
 export function workspaceTabs(workspace: Workspace): Tab[] {
   void workspace;
-  return [{ path: "", label: "Settings" }];
+  return [
+    { path: "", label: "Settings" },
+    { path: "/members", label: "Members" },
+  ];
 }

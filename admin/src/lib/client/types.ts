@@ -22,3 +22,11 @@ export interface Page<T> {
   items: T[];
   next_offset: number | null;
 }
+
+export interface Member {
+  id: string;
+  display_name: string;
+  role: WorkspaceRole;
+  status: "active" | "left" | "removed";
+  joined_at: string;
+}
