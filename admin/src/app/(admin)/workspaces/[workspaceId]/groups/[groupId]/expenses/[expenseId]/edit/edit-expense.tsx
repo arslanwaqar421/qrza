@@ -20,7 +20,9 @@ export function EditExpense() {
   const canRecord = useCanRecordExpense();
   const { expenseId } = useParams<{ expenseId: string }>();
   const valid = isUuid(expenseId);
-  const { load } = useLoad<Expense>(valid && canRecord ? `/workspaces/${workspace.id}/expenses/${expenseId}` : null);
+  const { load, answers } = useLoad<Expense>(
+    valid && canRecord ? `/workspaces/${workspace.id}/expenses/${expenseId}` : null,
+  );
 
   if (!valid) return <p className="fail">That expense doesn&apos;t exist.</p>;
   if (!canRecord) return <p className="muted">You can&apos;t change expenses in this group.</p>;
@@ -36,8 +38,10 @@ export function EditExpense() {
       <h3>Edit {expense.title}</h3>
       {/* The page stays mounted between visits (cacheComponents keeps it in a hidden Activity
           boundary) and the expense is read again on each one: a newer revision remounts the
-          form, so its values and the If-Match it sends both come from that revision. */}
-      <ExpenseForm key={`${expense.id}:${expense.revision_no}`} expense={expense} userId={account.id} />
+          form, so its values and the If-Match it sends both come from that revision. Each
+          read remounts it too, so an edit left unsaved on an earlier visit is not shown
+          again (and then saved unnoticed). */}
+      <ExpenseForm key={`${expense.id}:${expense.revision_no}:${answers}`} expense={expense} userId={account.id} />
     </section>
   );
 }

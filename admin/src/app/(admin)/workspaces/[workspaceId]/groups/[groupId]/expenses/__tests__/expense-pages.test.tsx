@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
+import userEvent from "@testing-library/user-event";
+import { Activity, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
@@ -87,6 +88,25 @@ describe("edit expense page", () => {
     render(wrap(<EditExpense />, { ws: workspace({ role: "member" }) }));
     expect(await screen.findByRole("form", { name: "Edit expense" })).toBeTruthy();
     expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Dinner");
+  });
+
+  it("drops an edit left unsaved when the page is visited again", async () => {
+    routes();
+    const page = (mode: "visible" | "hidden") =>
+      wrap(
+        <Activity mode={mode}>
+          <EditExpense />
+        </Activity>,
+        { ws: workspace({ role: "member" }) },
+      );
+    const { rerender } = render(page("visible"));
+    await screen.findByRole("form", { name: "Edit expense" });
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Title"), " (draft)");
+    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Dinner (draft)");
+    rerender(page("hidden"));
+    rerender(page("visible"));
+    await vi.waitFor(() => expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Dinner"));
   });
 
   it("lets an Admin edit someone else's expense", async () => {
