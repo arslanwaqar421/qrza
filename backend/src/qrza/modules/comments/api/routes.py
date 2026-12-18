@@ -12,9 +12,10 @@
   someone else's, 409 comment_deleted once deleted.
 
 Reversed expenses keep their comments readable but take no new comments or
-edits (409 expense_reversed); archived groups answer 409 group_archived. The
-author can still delete their own comment there. Other refusals: 404
-expense_not_found, 403 forbidden, 422 invalid_parent.
+edits (409 expense_reversed); the author can still delete their own comment
+there. Archived groups and workspaces are read-only: posts, edits and deletes
+answer 409 group_archived. Other refusals: 404 expense_not_found, 403
+forbidden, 422 invalid_parent.
 
 External participants reach all four for expenses of groups they take part in;
 the database confines them as it does for the expense itself. Bodies are text
