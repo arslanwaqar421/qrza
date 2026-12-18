@@ -210,6 +210,25 @@ describe("expense view", () => {
     expect(await screen.findByRole("form", { name: "Reverse expense" })).toBeTruthy();
   });
 
+  it("links to the edit page only for someone who may change the expense", async () => {
+    const editHref = `/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/expenses/${EXPENSE_ID}/edit`;
+    stubFetch(routes());
+    render(wrap(<ExpenseView />, workspace({ role: "member" })));
+    const link = await screen.findByRole("link", { name: "Edit expense" });
+    expect(link.getAttribute("href")).toBe(editHref);
+    cleanup();
+
+    stubFetch(routes(expense({ created_by: { id: "u2", display_name: "Sana" } })));
+    render(wrap(<ExpenseView />, workspace({ role: "member" })));
+    await screen.findByRole("heading", { name: "Dinner" });
+    expect(screen.queryByRole("link", { name: "Edit expense" })).toBeNull();
+    cleanup();
+
+    stubFetch(routes(expense({ created_by: { id: "u2", display_name: "Sana" } })));
+    render(wrap(<ExpenseView />, workspace({ role: "admin" })));
+    expect((await screen.findByRole("link", { name: "Edit expense" })).getAttribute("href")).toBe(editHref);
+  });
+
   it("doesn't show an expense of another group under this one", async () => {
     stubFetch(routes(expense({ group_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" })));
     render(wrap(<ExpenseView />));

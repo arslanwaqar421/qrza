@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -34,6 +34,37 @@ const CATEGORIES = {
   next_offset: null,
 };
 const SAVED = { id: "e9" };
+
+/** The form's default date: today in the person's own time zone. */
+const today = () => new Date().toLocaleDateString("en-CA");
+
+function edited(overrides: Partial<Expense> = {}): Expense {
+  return {
+    id: "e1",
+    group_id: GROUP_ID,
+    status: "active",
+    title: "Fuel",
+    description: "Return trip",
+    amount: { amount: "900.00", currency: "PKR" },
+    category: { id: "c1", name: "Food" },
+    expense_date: "2026-12-10",
+    split_method: "shares",
+    revision_no: 4,
+    created_by: { id: "me", display_name: "Arslan" },
+    payers: [{ user_id: "me", amount: "900.00" }],
+    splits: [
+      { user_id: "me", share: "600.00", amount: null, percent: null, shares: "2.0000" },
+      { user_id: "u3", share: "300.00", amount: null, percent: null, shares: "1.0000" },
+    ],
+    ...overrides,
+  } as unknown as Expense;
+}
+
+function optionLabels(select: HTMLElement): string[] {
+  return within(select)
+    .getAllByRole("option")
+    .map((option) => option.textContent ?? "");
+}
 
 function routes(extra: Record<string, (init: RequestInit) => Response> = {}) {
   return stubFetch({
@@ -71,16 +102,15 @@ describe("expense form", () => {
     await waitFor(() =>
       expect(push).toHaveBeenCalledWith(`/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/expenses/e9`),
     );
-    const body = calls.find((c) => c.key.startsWith("POST"))?.body as Record<string, unknown>;
-    expect(body).toMatchObject({
+    expect(calls.find((c) => c.key.startsWith("POST"))?.body).toEqual({
       title: "Dinner",
       description: null,
       category_id: "c1",
+      expense_date: today(),
       amount: { amount: "3000", currency: "PKR" },
       payers: [{ user_id: "me", amount: "3000" }],
       split: { method: "equal", participants: [{ user_id: "me" }, { user_id: "u2" }] },
     });
-    expect(body).not.toHaveProperty("reason");
   });
 
   it("sends each person's percentage and each payer's amount", async () => {
@@ -96,7 +126,12 @@ describe("expense form", () => {
     await user.type(screen.getByLabelText("Percent for Sana"), "40");
     await user.click(screen.getByRole("button", { name: "Add expense" }));
     await waitFor(() => expect(push).toHaveBeenCalled());
-    expect(calls.find((c) => c.key.startsWith("POST"))?.body).toMatchObject({
+    expect(calls.find((c) => c.key.startsWith("POST"))?.body).toEqual({
+      title: "Dinner",
+      description: null,
+      category_id: "c1",
+      expense_date: today(),
+      amount: { amount: "3000", currency: "PKR" },
       payers: [
         { user_id: "me", amount: "2000" },
         { user_id: "u2", amount: "1000" },
@@ -111,6 +146,36 @@ describe("expense form", () => {
     });
   });
 
+  it("doesn't offer a payer someone already chosen in another row", async () => {
+    routes();
+    render(wrap(<ExpenseForm userId="me" />));
+    const user = userEvent.setup();
+    expect(optionLabels(await screen.findByLabelText("Payer 1"))).toEqual(["Arslan", "Sana"]);
+    await user.click(screen.getByRole("button", { name: "Add another payer" }));
+    expect(optionLabels(screen.getByLabelText("Payer 1"))).toEqual(["Arslan"]);
+    expect(optionLabels(screen.getByLabelText("Payer 2"))).toEqual(["Sana"]);
+    expect((screen.getByLabelText("Payer 2") as HTMLSelectElement).value).toBe("u2");
+    await user.click(screen.getAllByRole("button", { name: "Remove" })[1]);
+    expect(optionLabels(screen.getByLabelText("Payer 1"))).toEqual(["Arslan", "Sana"]);
+  });
+
+  it("empties itself after adding, so the next visit starts fresh", async () => {
+    routes();
+    render(wrap(<ExpenseForm userId="me" />));
+    const user = userEvent.setup();
+    await fillBasics(user);
+    await user.click(screen.getByRole("button", { name: "Add another payer" }));
+    await user.type(screen.getByLabelText("Payer 1 paid"), "2000");
+    await user.type(screen.getByLabelText("Payer 2 paid"), "1000");
+    await user.click(screen.getByRole("button", { name: "Add expense" }));
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Amount (PKR)") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Category") as HTMLSelectElement).value).toBe("");
+    expect(screen.queryByLabelText("Payer 2")).toBeNull();
+    expect((screen.getByRole("button", { name: "Add expense" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("shows the API's refusal and stays on the form", async () => {
     routes({
       [`POST ${API}/groups/${GROUP_ID}/expenses`]: () =>
@@ -122,27 +187,11 @@ describe("expense form", () => {
     await user.click(screen.getByRole("button", { name: "Add expense" }));
     expect((await screen.findByRole("alert")).textContent).toBe("the payers must add up to the amount");
     expect(push).not.toHaveBeenCalled();
+    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Dinner");
+    expect((screen.getByRole("button", { name: "Add expense" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("edits with the ETag it was read at and leaves out someone who left", async () => {
-    const expense = {
-      id: "e1",
-      group_id: GROUP_ID,
-      status: "active",
-      title: "Fuel",
-      description: "Return trip",
-      amount: { amount: "900.00", currency: "PKR" },
-      category: { id: "c1", name: "Food" },
-      expense_date: "2026-12-10",
-      split_method: "shares",
-      revision_no: 4,
-      created_by: { id: "me", display_name: "Arslan" },
-      payers: [{ user_id: "me", amount: "900.00" }],
-      splits: [
-        { user_id: "me", share: "600.00", amount: null, percent: null, shares: "2" },
-        { user_id: "u3", share: "300.00", amount: null, percent: null, shares: "1" },
-      ],
-    } as unknown as Expense;
     let ifMatch: string | null = null;
     const calls = routes({
       [`PUT ${API}/expenses/e1`]: (init) => {
@@ -150,8 +199,9 @@ describe("expense form", () => {
         return Response.json({ id: "e1" });
       },
     });
-    render(wrap(<ExpenseForm userId="me" expense={expense} />));
+    render(wrap(<ExpenseForm userId="me" expense={edited()} />));
     expect(await screen.findByText(/Bilal left the group/)).toBeTruthy();
+    // The API's "2.0000" is filled in as "2".
     expect((screen.getByLabelText("Shares for Arslan") as HTMLInputElement).value).toBe("2");
     expect((screen.getByRole("checkbox", { name: "Sana" }) as HTMLInputElement).checked).toBe(false);
     const user = userEvent.setup();
@@ -159,13 +209,53 @@ describe("expense form", () => {
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(push).toHaveBeenCalled());
     expect(ifMatch).toBe('"4"');
-    const put = calls.find((c) => c.key.startsWith("PUT"));
-    expect(put?.body).toMatchObject({
+    expect(calls.find((c) => c.key.startsWith("PUT"))?.body).toEqual({
       title: "Fuel",
       description: "Return trip",
+      category_id: "c1",
       expense_date: "2026-12-10",
-      reason: "Bilal left",
+      amount: { amount: "900.00", currency: "PKR" },
+      payers: [{ user_id: "me", amount: "900.00" }],
       split: { method: "shares", participants: [{ user_id: "me", shares: "2" }] },
+      reason: "Bilal left",
     });
+  });
+
+  it("sends If-Match for the revision it was filled from, not a newer prop", async () => {
+    let ifMatch: string | null = null;
+    const calls = routes({
+      [`PUT ${API}/expenses/e1`]: (init) => {
+        ifMatch = new Headers(init.headers).get("If-Match");
+        return Response.json({ id: "e1" });
+      },
+    });
+    const { rerender } = render(wrap(<ExpenseForm userId="me" expense={edited()} />));
+    await screen.findByLabelText("Shares for Arslan");
+    // Without a new key the form keeps the values it shows, so it must keep their revision too.
+    rerender(wrap(<ExpenseForm userId="me" expense={edited({ revision_no: 5, title: "Fuel and tolls" })} />));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    expect(ifMatch).toBe('"4"');
+    expect(calls.find((c) => c.key.startsWith("PUT"))?.body).toMatchObject({ title: "Fuel" });
+  });
+
+  it("keeps a category that is no longer in the list instead of switching it", async () => {
+    const calls = routes({ [`PUT ${API}/expenses/e1`]: () => Response.json({ id: "e1" }) });
+    render(wrap(<ExpenseForm userId="me" expense={edited({ category: { id: "c-old", name: null } })} />));
+    const select = (await screen.findByLabelText("Category")) as HTMLSelectElement;
+    expect(select.value).toBe("c-old");
+    expect(optionLabels(select)).toEqual(["Choose a category", "Removed category", "Food"]);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    expect(calls.find((c) => c.key.startsWith("PUT"))?.body).toMatchObject({ category_id: "c-old" });
+    cleanup();
+
+    routes();
+    render(wrap(<ExpenseForm userId="me" expense={edited({ category: { id: "c-trip", name: "Travel" } })} />));
+    const named = (await screen.findByLabelText("Category")) as HTMLSelectElement;
+    expect(named.value).toBe("c-trip");
+    expect(optionLabels(named)).toEqual(["Choose a category", "Travel", "Food"]);
   });
 });

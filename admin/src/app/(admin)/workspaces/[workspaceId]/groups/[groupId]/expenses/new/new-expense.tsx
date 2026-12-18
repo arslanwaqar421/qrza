@@ -11,6 +11,8 @@ export function NewExpense() {
   return (
     <section className="stack">
       <h3>Add an expense</h3>
+      {/* This page stays mounted between visits (cacheComponents keeps it in a hidden Activity
+          boundary), so ExpenseForm empties itself after a successful create. */}
       <ExpenseForm userId={account.id} />
     </section>
   );

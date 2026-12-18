@@ -6,6 +6,7 @@ import { useState, type FormEvent } from "react";
 import { ErrorText } from "@/components/error-text";
 import { api } from "@/lib/client/api";
 import { useGroup } from "@/lib/client/group";
+import { trimDecimal } from "@/lib/client/money";
 import type { Category, Expense, Page, Participant, SplitMethod } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
@@ -31,9 +32,15 @@ interface PayerRow {
 /** Each person sharing, with what they put in for the chosen method. */
 type Shares = Record<string, { included: boolean; value: string }>;
 
-/** The value a split line holds for its method, to fill the form when editing. */
+/**
+ * The value a split line holds for its method, to fill the form when editing.
+ * Percentages and shares come as numeric text with four decimals ("2.0000").
+ */
 function splitValue(split: Expense["splits"][number]): string {
-  return split.amount ?? split.percent ?? split.shares ?? "";
+  if (split.amount !== null) return split.amount;
+  if (split.percent !== null) return trimDecimal(split.percent);
+  if (split.shares !== null) return trimDecimal(split.shares);
+  return "";
 }
 
 function today(): string {
@@ -92,19 +99,23 @@ function Fields({
   const currency = expense?.amount.currency ?? workspace.base_currency;
   const firstPayer = people.some((p) => p.user_id === userId) ? userId : (people[0]?.user_id ?? "");
 
-  const [amount, setAmount] = useState(expense?.amount.amount ?? "");
-  const [payers, setPayers] = useState<PayerRow[]>(
-    expense?.payers.map((p) => ({ ...p })) ?? [{ user_id: firstPayer, amount: "" }],
-  );
-  const [method, setMethod] = useState<SplitMethod>(expense?.split_method ?? "equal");
-  const [shares, setShares] = useState<Shares>(() =>
+  const initialShares = (): Shares =>
     Object.fromEntries(
       people.map((p) => {
         const split = expense?.splits.find((s) => s.user_id === p.user_id);
         return [p.user_id, { included: expense ? split !== undefined : true, value: split ? splitValue(split) : "" }];
       }),
-    ),
+    );
+
+  // The revision the form was filled from, sent as If-Match: the parent remounts the form
+  // (its key) for a newer revision, so the values and the precondition always match.
+  const [baseRevision] = useState(expense?.revision_no);
+  const [amount, setAmount] = useState(expense?.amount.amount ?? "");
+  const [payers, setPayers] = useState<PayerRow[]>(
+    expense?.payers.map((p) => ({ ...p })) ?? [{ user_id: firstPayer, amount: "" }],
   );
+  const [method, setMethod] = useState<SplitMethod>(expense?.split_method ?? "equal");
+  const [shares, setShares] = useState<Shares>(initialShares);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
 
@@ -133,7 +144,8 @@ function Fields({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    const element = event.currentTarget;
+    const form = new FormData(element);
     const text = (key: string) => String(form.get(key) ?? "").trim();
     const field = { exact: "amount", percentage: "percent", shares: "shares" } as const;
     const body: Record<string, unknown> = {
@@ -164,12 +176,23 @@ function Fields({
         ? await api<Expense>(`/workspaces/${workspace.id}/expenses/${expense.id}`, {
             method: "PUT",
             body,
-            ifMatch: `"${expense.revision_no}"`,
+            ifMatch: `"${baseRevision}"`,
           })
         : await api<Expense>(`/workspaces/${workspace.id}/groups/${group.id}/expenses`, { method: "POST", body });
+      if (!expense) {
+        // Routes stay mounted in hidden Activity boundaries (cacheComponents), so this form
+        // keeps its state after we navigate away. Empty it, so the next visit to "Add an
+        // expense" starts fresh instead of showing (and resubmitting) this expense.
+        element.reset();
+        setAmount("");
+        setPayers([{ user_id: firstPayer, amount: "" }]);
+        setMethod("equal");
+        setShares(initialShares());
+      }
       onSaved(saved);
     } catch (caught) {
       setError(caught);
+    } finally {
       setBusy(false);
     }
   }
@@ -201,6 +224,11 @@ function Fields({
           <option value="" disabled>
             Choose a category
           </option>
+          {/* Keep an edited expense's category even when it isn't in the list any more,
+              rather than silently switching it to another one. */}
+          {expense && !categories.some((c) => c.id === expense.category.id) && (
+            <option value={expense.category.id}>{expense.category.name ?? "Removed category"}</option>
+          )}
           {categories.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name}
@@ -226,11 +254,17 @@ function Fields({
               {!people.some((p) => p.user_id === payer.user_id) && (
                 <option value={payer.user_id}>{name(payer.user_id)}</option>
               )}
-              {people.map((p) => (
-                <option key={p.user_id} value={p.user_id}>
-                  {p.display_name}
-                </option>
-              ))}
+              {people
+                // Someone already chosen in another payer row isn't offered again.
+                .filter(
+                  (p) =>
+                    p.user_id === payer.user_id || !payers.some((row, i) => i !== index && row.user_id === p.user_id),
+                )
+                .map((p) => (
+                  <option key={p.user_id} value={p.user_id}>
+                    {p.display_name}
+                  </option>
+                ))}
             </select>
             {payers.length > 1 && (
               <>
