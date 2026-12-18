@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
@@ -26,23 +27,31 @@ export function SignInForm() {
   }
 
   return (
-    <form onSubmit={submit} className="stack" aria-label="Sign in">
-      <label>
-        Email
-        <input name="email" type="email" autoComplete="username" required maxLength={254} />
-      </label>
-      <label>
-        Password
-        <input name="password" type="password" autoComplete="current-password" required maxLength={128} />
-      </label>
-      {error && (
-        <p role="alert" className="fail">
-          {error}
-        </p>
-      )}
-      <button type="submit" disabled={busy}>
-        {busy ? "Signing in…" : "Sign in"}
-      </button>
-    </form>
+    <>
+      <form onSubmit={submit} className="stack" aria-label="Sign in">
+        <label>
+          Email
+          <input name="email" type="email" autoComplete="username" required maxLength={254} />
+        </label>
+        <label>
+          Password
+          <input name="password" type="password" autoComplete="current-password" required maxLength={128} />
+        </label>
+        {error && (
+          <p role="alert" className="fail">
+            {error}
+          </p>
+        )}
+        <button type="submit" disabled={busy}>
+          {busy ? "Signing in…" : "Sign in"}
+        </button>
+      </form>
+      <p>
+        <Link href="/forgot-password">Forgot your password?</Link>
+      </p>
+      <p>
+        New to QRZA? <Link href={`/sign-up?next=${encodeURIComponent(next)}`}>Create an account</Link>
+      </p>
+    </>
   );
 }
