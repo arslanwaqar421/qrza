@@ -40,6 +40,9 @@ Sessions = async_sessionmaker[AsyncSession]
 
 PERSONAL_WORKSPACE_NAME = "Personal"
 USER_AGENT_MAX = 512
+# How long a just-rotated refresh token may be presented again and get the same
+# successor back, instead of counting as reuse.
+REFRESH_GRACE_SECONDS = 30
 
 log = get_logger(__name__)
 
@@ -181,12 +184,49 @@ async def _lookup(sessions: Sessions, presented: bytes) -> sessions_repo.Refresh
         return await sessions_repo.find_by_token_hash(session, presented)
 
 
+async def _replay_or_revoke(
+    sessions: Sessions,
+    keys: SigningKeys,
+    refresh_token: str,
+    presented: bytes,
+    found: sessions_repo.RefreshLookup,
+) -> TokenPair:
+    """A used token came back. If it was rotated moments ago and its successor is
+    still current, the caller most likely lost the response (or raced itself):
+    answer with the same successor and a fresh access token, changing nothing.
+    Anything else is reuse and ends the whole family."""
+    successor, successor_hash = tokens.successor_refresh_token(keys, refresh_token)
+    async with tenant_session(sessions, _context(found.user_id)) as session:
+        replay = await sessions_repo.rotated_moments_ago(
+            session, found.session_id, presented, successor_hash, REFRESH_GRACE_SECONDS
+        )
+        profile = await accounts_repo.own_profile(session) if replay else None
+    if profile is None or profile.status != "active":
+        await _revoke_reused(sessions, found)
+        raise InvalidRefreshTokenError
+    log.info(
+        "refresh_grace_replay",
+        user_id=str(found.user_id),
+        session_id=str(found.session_id),
+    )
+    return TokenPair(
+        access_token=tokens.issue_access_token(
+            keys, found.user_id, found.session_id, profile.token_version
+        ),
+        access_expires_in=int(tokens.ACCESS_TOKEN_TTL.total_seconds()),
+        refresh_token=successor,
+        refresh_expires_at=found.expires_at,
+    )
+
+
 async def refresh(
     sessions: Sessions, keys: SigningKeys, refresh_token: str, client: ClientInfo
 ) -> TokenPair:
-    """Rotate a refresh token. Any token that was already used revokes its whole
-    family, however many rotations ago it was used, and so does losing a race to
-    another use of the same token: there is no grace window."""
+    """Rotate a refresh token. A token that was already used revokes its whole
+    family, however many rotations ago it was used, with one exception: within
+    REFRESH_GRACE_SECONDS of its rotation, while its successor is still current, it
+    gets that same successor back (see ``_replay_or_revoke``). Losing a race to
+    another use of the same token goes the same way."""
     presented = tokens.refresh_token_hash(refresh_token)
     if presented is None:
         raise InvalidRefreshTokenError
@@ -194,12 +234,11 @@ async def refresh(
     if found is None:
         raise InvalidRefreshTokenError
     if not found.is_current:
-        await _revoke_reused(sessions, found)
-        raise InvalidRefreshTokenError
+        return await _replay_or_revoke(sessions, keys, refresh_token, presented, found)
     if found.revoked_at is not None or found.expires_at <= datetime.now(UTC):
         raise InvalidRefreshTokenError
 
-    new_token, new_hash = tokens.new_refresh_token()
+    new_token, new_hash = tokens.successor_refresh_token(keys, refresh_token)
     async with tenant_session(sessions, _context(found.user_id)) as session:
         rotated = await sessions_repo.rotate(
             session, found.session_id, presented, new_hash, client.ip_address
@@ -209,11 +248,11 @@ async def refresh(
             await sessions_repo.revoke_family(session, found.family_id, "deactivated")
     if not rotated:
         # Between the lookup and the rotation the token stopped being current.
-        # If another request used it meanwhile, two parties hold it: treat it as
-        # reuse. Otherwise the session was revoked or expired.
+        # If another request used it meanwhile, this is a replay or reuse.
+        # Otherwise the session was revoked or expired.
         again = await _lookup(sessions, presented)
         if again is not None and not again.is_current:
-            await _revoke_reused(sessions, again)
+            return await _replay_or_revoke(sessions, keys, refresh_token, presented, again)
         raise InvalidRefreshTokenError
     if profile is None or profile.status != "active":
         raise InvalidRefreshTokenError

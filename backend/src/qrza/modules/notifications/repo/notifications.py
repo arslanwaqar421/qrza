@@ -16,9 +16,13 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+# Only while the user is an active member of the notification's workspace: someone
+# removed (or who left) sees none of its notifications, until they rejoin.
+_IN_MY_WORKSPACE = "(n.workspace_id IS NULL OR app.is_active_member(n.workspace_id, n.user_id))"
 # A category the user turned off for in_app stays out of the inbox and the count.
 _SHOWN = (
-    "n.user_id = app.current_user_id() AND NOT EXISTS (SELECT 1 FROM notification_preferences p"
+    f"n.user_id = app.current_user_id() AND {_IN_MY_WORKSPACE}"  # noqa: S608 - constants only
+    " AND NOT EXISTS (SELECT 1 FROM notification_preferences p"
     " WHERE p.user_id = n.user_id AND p.category = n.category AND p.channel = 'in_app'"
     " AND NOT p.enabled)"
 )
@@ -100,8 +104,9 @@ async def mark_read(session: AsyncSession, notification_id: uuid.UUID) -> bool:
     """Mark one read (keeping the first time); False if the caller has no such one."""
     result = await session.execute(
         text(
-            "UPDATE notifications SET read_at = coalesce(read_at, now())"
-            " WHERE id = :id AND user_id = app.current_user_id() RETURNING id"
+            "UPDATE notifications n SET read_at = coalesce(n.read_at, now())"  # noqa: S608
+            f" WHERE n.id = :id AND n.user_id = app.current_user_id() AND {_IN_MY_WORKSPACE}"
+            " RETURNING n.id"
         ),
         {"id": notification_id},
     )
@@ -111,9 +116,9 @@ async def mark_read(session: AsyncSession, notification_id: uuid.UUID) -> bool:
 async def mark_all_read(session: AsyncSession, workspace_id: uuid.UUID | None) -> None:
     await session.execute(
         text(
-            "UPDATE notifications SET read_at = now()"
-            " WHERE user_id = app.current_user_id() AND read_at IS NULL"
-            " AND (CAST(:ws AS uuid) IS NULL OR workspace_id = CAST(:ws AS uuid))"
+            "UPDATE notifications n SET read_at = now()"  # noqa: S608
+            f" WHERE n.user_id = app.current_user_id() AND n.read_at IS NULL AND {_IN_MY_WORKSPACE}"
+            " AND (CAST(:ws AS uuid) IS NULL OR n.workspace_id = CAST(:ws AS uuid))"
         ),
         {"ws": workspace_id},
     )
@@ -155,11 +160,13 @@ async def caused(session: AsyncSession) -> list[tuple[uuid.UUID, uuid.UUID]]:
 
 
 async def own(session: AsyncSession, notification_id: uuid.UUID) -> NotificationRow | None:
-    """One of the caller's notifications, whatever their in_app preference."""
+    """One of the caller's notifications, whatever their in_app preference; None
+    once they are no longer an active member of its workspace."""
     result = await session.execute(
         text(
             f"SELECT {_COLUMNS} FROM notifications n"  # noqa: S608
             " WHERE n.id = :id AND n.user_id = app.current_user_id()"
+            " AND (n.workspace_id IS NULL OR app.is_active_member(n.workspace_id, n.user_id))"
         ),
         {"id": notification_id},
     )

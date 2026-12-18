@@ -93,9 +93,7 @@ def _invitation(invitation: GroupInvitation, now: datetime) -> GroupInvitationRe
 
 async def _send(mailer: Mailer, links: AppLinks, issued: invitations.IssuedInvitation) -> None:
     """Hand the mail over after the transaction committed; log, never raise, on failure."""
-    message = group_invitation_email(
-        issued.invitation.email, links.group_invite(issued.token), issued.inviter_name
-    )
+    message = group_invitation_email(issued.invitation.email, links.group_invite(issued.token))
     try:
         await mailer.send(message)
     except Exception as error:  # any failure: the manager can invite again
