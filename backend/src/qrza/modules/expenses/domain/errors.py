@@ -48,3 +48,10 @@ class GroupArchivedError(ExpenseError):
 class ExpenseReversedError(ExpenseError):
     code = "expense_reversed"
     message = "a reversed expense cannot change"
+
+
+class IdempotencyKeyReusedError(ExpenseError):
+    """The caller's Idempotency-Key already created a different expense."""
+
+    code = "idempotency_key_reused"
+    message = "this Idempotency-Key was already used for a different expense"
