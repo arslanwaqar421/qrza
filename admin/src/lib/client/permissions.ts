@@ -63,3 +63,13 @@ export function canRevokeInvitation(
 ): boolean {
   return invitation.status === "pending" && invitableRoles(workspace).includes(invitation.role);
 }
+
+/** Owners, Admins and Members create groups. */
+export function canCreateGroup(workspace: Workspace): boolean {
+  return active(workspace) && workspace.role !== "viewer";
+}
+
+/** Owners and Admins may read every group (?oversight=true); never for writes. */
+export function canOversee(workspace: Workspace): boolean {
+  return ADMINS.includes(workspace.role);
+}

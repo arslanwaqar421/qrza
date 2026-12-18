@@ -50,3 +50,17 @@ export interface CreatedInvitation extends Invitation {
   /** Shown once, when the invitation is created. Never stored. */
   token: string;
 }
+
+export interface Group {
+  id: string;
+  name: string;
+  description: string | null;
+  status: "active" | "archived";
+  created_by: string;
+  archived_at: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  /** True when the current user may rename, archive and change participants. */
+  is_manager: boolean;
+}
