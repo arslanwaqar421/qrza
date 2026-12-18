@@ -108,9 +108,9 @@ DEFINER_EXECUTE = {
         "Inviting, from the invitation guard only, for Owners and Admins of the current"
         " workspace: an email belongs to one of its active members."
     ),
-    "app.takes_part_in_workspace": (
-        "Inbox: the caller has an active group participation in that workspace, so an"
-        " external participant sees their own notifications from it."
+    "app.is_external_participant": (
+        "Inbox and delivery: the caller actively takes part in that group of that workspace"
+        " as an external, so they see their own notifications about that group alone."
     ),
     "app.group_roster": (
         "Names and derived roles of a visible group's active participants, so an external"
@@ -153,7 +153,7 @@ NOT_FOR_REPORTS = {
     "app.group_invitation_accepted_now",
     "app.workspace_member_email",
     "app.group_roster",
-    "app.takes_part_in_workspace",
+    "app.is_external_participant",
     "app.current_user_profile",
     "app.auth_user_for_login",
     "app.auth_session_for_refresh",

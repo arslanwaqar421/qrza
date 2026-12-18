@@ -16,12 +16,15 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-# Only while the user is an active member of the notification's workspace, or an
-# external participant in one of its groups: someone removed (or who left) sees
-# none of its notifications, until they rejoin.
+# Only while the user is an active member of the notification's workspace, or,
+# for a notification about a group, an active external participant in that very
+# group: someone removed (or who left) sees none of its notifications until they
+# rejoin, and coming back as an external in one group shows that group's alone.
+# ``data`` is written only by the notify_* triggers (qrza_app may update read_at
+# alone), and its group_id comes from a uuid column.
 _IN_MY_WORKSPACE = (
     "(n.workspace_id IS NULL OR app.is_active_member(n.workspace_id, n.user_id)"
-    " OR app.takes_part_in_workspace(n.workspace_id))"
+    " OR app.is_external_participant(n.workspace_id, CAST(n.data->>'group_id' AS uuid)))"
 )
 # A category the user turned off for in_app stays out of the inbox and the count.
 _SHOWN = (
@@ -166,7 +169,7 @@ async def caused(session: AsyncSession) -> list[tuple[uuid.UUID, uuid.UUID]]:
 async def own(session: AsyncSession, notification_id: uuid.UUID) -> NotificationRow | None:
     """One of the caller's notifications, whatever their in_app preference; None
     once they are neither an active member of its workspace nor an active
-    participant in one of its groups."""
+    external participant in the group it is about."""
     result = await session.execute(
         text(
             f"SELECT {_COLUMNS} FROM notifications n"  # noqa: S608

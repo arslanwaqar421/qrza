@@ -29,6 +29,12 @@ expense's creator and the people on its current revision who are still active
 in the group, never the author, in the ``comment`` category (in-app and push
 on by default, email off). The notification says who commented on which
 expense, never what they wrote.
+
+``app.is_external_participant(ws, g)`` lets the inbox and the delivery worker
+show an external participant (who is in no workspace) the notifications of a
+group while, and only while, they actively take part in that group as an
+external. Notifications with no group (role, ownership) stay for active members
+of the workspace only.
 """
 
 from collections.abc import Sequence
@@ -244,17 +250,21 @@ TRIGGER_FUNCTIONS = ("app.guard_expense_comment()", "app.notify_expense_comment(
 
 # An external participant is in no workspace, so the inbox's "active member of
 # the notification's workspace" test needs this to show them their own
-# notifications (a comment on an expense they share, say). It answers only for
-# the caller, and only while one of their participations there is active.
-PARTICIPANT_FN = "app.takes_part_in_workspace(uuid)"
+# notifications of a group (a comment on an expense they share, say). It answers
+# only for the caller, and only while their external participation in that group
+# of that workspace is active: a former member who comes back as an external in
+# one group sees none of the other groups' notifications.
+PARTICIPANT_FN = "app.is_external_participant(uuid, uuid)"
 PARTICIPANT_SQL = """
-CREATE FUNCTION app.takes_part_in_workspace(ws uuid) RETURNS boolean
+CREATE FUNCTION app.is_external_participant(ws uuid, g uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT EXISTS (
         SELECT 1 FROM qrza.group_participants p
         WHERE p.workspace_id = ws
+          AND p.group_id = g
           AND p.user_id = app.current_user_id()
           AND p.status = 'active'
+          AND p.participant_type = 'external'
     )
 $$;
 """

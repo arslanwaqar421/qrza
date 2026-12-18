@@ -19,8 +19,10 @@ from qrza.main import create_app
 from qrza.modules.notifications.public import deliver
 
 from .helpers import Sessions, run
+from .test_email_password_api import CapturingMailer
 from .test_expenses_api import body, post, trip
-from .test_groups_api import Api, Person, Team, team
+from .test_group_invitations_api import answer, invited_token
+from .test_groups_api import Api, Person, Team, create_group, team
 from .test_notifications_api import inbox, matrix
 from .test_ownership_transfers_api import offer
 from .test_workspaces_api import execute, random_ip, verify
@@ -345,3 +347,52 @@ async def test_a_comment_is_queued_and_a_busy_thread_rings_once(
     )
     push, mail = await send(app_sessions, second, team.other)
     assert (len(push.sent), len(mail.sent)) == (len(tokens), 1)
+
+
+async def commented(api: Api, team: Team, queue: Queue, expense_id: str, to: Person) -> uuid.UUID:
+    """The member comments on the expense; the notification queued for ``to``."""
+    queue.queued.clear()
+    await api.ok("POST", f"{team.path}/expenses/{expense_id}/comments", team.member, {"body": "Hi"})
+    [note] = [n for n, recipient in queue.queued if recipient == to.id]
+    return note
+
+
+async def test_an_external_participant_is_delivered_to_only_while_in_that_group(
+    api: Api, team: Team, queue: Queue, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    api.app.state.mailer = CapturingMailer()  # the invitation mails carry the tokens
+    me = team.outsider
+    await verify(seed, me)
+    tokens = await devices(api, me, count=1)
+    spent: dict[str, str] = {}
+    for name in ("A", "B"):
+        group = await create_group(api, team, team.member, name)
+        token = await invited_token(api, team, group, team.member, me)
+        accepted = await answer(api, "accept", me, token)
+        assert accepted.status_code == 200, accepted.text
+        # The outsider pays for themselves alone: on the expense, owing nothing.
+        created = await post(api, team, group, team.member, body(me, me))
+        assert created.status_code == 201, created.text
+        spent[name] = created.json()["id"]
+        spent[f"{name}-group"] = group
+
+    in_a = await commented(api, team, queue, spent["A"], me)
+    in_b = await commented(api, team, queue, spent["B"], me)
+    # The worker runs with no workspace in context, and still reaches them.
+    push, _ = await send(app_sessions, in_a, me)
+    assert [m.to for m in push.sent] == tokens
+    assert push.sent[0].data["entity_id"] == spent["A"]
+
+    removed = await api.call(
+        "DELETE", f"{team.path}/groups/{spent['A-group']}/participants/{me.id}", team.member
+    )
+    assert removed.status_code == 204, removed.text
+    # A retry after the removal sends nothing; group B's still goes out.
+    push, mail = await send(app_sessions, in_a, me)
+    assert (push.sent, mail.sent) == ([], [])
+    push, _ = await send(app_sessions, in_b, me)
+    assert [m.to for m in push.sent] == tokens
+    assert push.sent[0].data["entity_id"] == spent["B"]
+    # And the inbox shows group B's alone.
+    shown = {n["entity_id"] for n in await inbox(api, me) if n["workspace_id"] == team.ws}
+    assert shown == {spent["B"]}
