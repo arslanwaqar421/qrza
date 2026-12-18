@@ -97,8 +97,9 @@ async def test_an_outsider_is_invited_by_mail_and_joins_one_group(
     assert (invitation["email"], invitation["status"]) == (team.outsider.email, "pending")
 
     (mail,) = mails(api, team.outsider)
-    assert "Member" not in mail.subject  # no display name in a header
-    assert '"Member" invited you' in mail.body
+    # Nothing a user typed: neither the inviter's display name nor the group's name.
+    assert "Member" not in mail.subject
+    assert "Member" not in mail.body
     assert "Trip" not in mail.body
     token = link_token(mail, "/group-invite")
 

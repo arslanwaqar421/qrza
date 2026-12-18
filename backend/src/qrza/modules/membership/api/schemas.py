@@ -5,7 +5,14 @@ import uuid
 from datetime import datetime
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from qrza.modules.membership.domain.tokens import TOKEN_LENGTH
 
@@ -46,13 +53,13 @@ class ChangeRoleRequest(_Body):
 class CreateInvitationRequest(_Body):
     """An email invitation is for one person (its max_uses is always 1); a link
     invitation is for anyone who has the token, up to max_uses (no limit if
-    null) until it expires."""
+    null) until it expires. An admin link invitation must have max_uses 1."""
 
     kind: Literal["email", "link"]
     email: str | None = Field(default=None, max_length=EMAIL_MAX_LENGTH)
     role: GrantableRole = "member"
     expires_in_days: int = Field(default=DEFAULT_EXPIRY_DAYS, ge=1, le=MAX_EXPIRY_DAYS)
-    max_uses: int | None = Field(default=None, ge=1, le=MAX_USES_LIMIT)
+    max_uses: int | None = Field(default=None, ge=1, le=MAX_USES_LIMIT, validate_default=True)
 
     @field_validator("email", mode="before")
     @classmethod
@@ -64,6 +71,14 @@ class CreateInvitationRequest(_Body):
     def _valid_email(cls, value: str | None) -> str | None:
         if value is not None and not _EMAIL.match(value):
             raise ValueError("must be a valid email address")
+        return value
+
+    @field_validator("max_uses")
+    @classmethod
+    def _admin_link_is_single_use(cls, value: int | None, info: ValidationInfo) -> int | None:
+        # Anyone holding a link becomes its role: an Admin link is for one person.
+        if info.data.get("kind") == "link" and info.data.get("role") == "admin" and value != 1:
+            raise ValueError("an admin link invitation must have max_uses 1")
         return value
 
     @model_validator(mode="after")

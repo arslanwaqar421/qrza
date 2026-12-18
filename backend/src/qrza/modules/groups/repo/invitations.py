@@ -141,14 +141,6 @@ async def revoke(session: AsyncSession, group_id: uuid.UUID, invitation_id: uuid
     return bool(getattr(result, "rowcount", 0))
 
 
-async def inviter_name(session: AsyncSession) -> str:
-    """The caller's own display name."""
-    name = (
-        await session.execute(text("SELECT display_name FROM app.current_user_profile()"))
-    ).scalar_one_or_none()
-    return str(name) if name is not None else ""
-
-
 async def preview(session: AsyncSession, token_hash: bytes) -> PreviewRow | None:
     row = (
         await session.execute(
