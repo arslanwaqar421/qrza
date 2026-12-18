@@ -1068,6 +1068,15 @@ async def test_expenses_in_one_workspace_do_not_wait_for_each_other(
     """Posting holds the currency key shared: other expenses go through, and only
     a currency change waits for the open transaction."""
     first = lunch(team)
+    # Another group, so nothing but the workspace-wide currency key is shared.
+    other = replace(team, group=await make_group(app_sessions, team.ws, team.sara, "Rent"))
+    await add_participant(app_sessions, team.sara, team.ws, other.group, team.ali)
+    rent = Draft(
+        amount="50.00",
+        payers={team.sara: "50.00"},
+        shares={team.sara: "25.00", team.ali: "25.00"},
+        debts=[(team.ali, team.sara, "25.00")],
+    )
     async with tenant_session(
         app_sessions, TenantContext(user_id=team.ali, workspace_id=team.ws)
     ) as s:
@@ -1084,7 +1093,7 @@ async def test_expenses_in_one_workspace_do_not_wait_for_each_other(
         )
         await write_revision(s, team, team.ali, first, revision_no=1, kind="original")
         # Still open here: a second expense posts and commits without waiting.
-        await asyncio.wait_for(post_expense(app_sessions, team, team.sara, dinner(team)), 5)
+        await asyncio.wait_for(post_expense(app_sessions, other, team.sara, rent), 5)
         changing = asyncio.create_task(
             run(
                 app_sessions,
