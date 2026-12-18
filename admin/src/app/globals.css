@@ -203,3 +203,15 @@ td {
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+
+fieldset {
+  border: none;
+}
+
+.token {
+  font-family: ui-monospace, monospace;
+  word-break: break-all;
+  padding: 0.5rem;
+  border: 1px dashed var(--muted);
+  border-radius: 0.375rem;
+}

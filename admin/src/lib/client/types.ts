@@ -30,3 +30,23 @@ export interface Member {
   status: "active" | "left" | "removed";
   joined_at: string;
 }
+
+export type GrantableRole = Exclude<WorkspaceRole, "owner">;
+
+export interface Invitation {
+  id: string;
+  kind: "email" | "link";
+  email: string | null;
+  role: GrantableRole;
+  max_uses: number | null;
+  use_count: number;
+  status: "pending" | "accepted" | "rejected" | "revoked" | "expired" | "exhausted";
+  expires_at: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface CreatedInvitation extends Invitation {
+  /** Shown once, when the invitation is created. Never stored. */
+  token: string;
+}
