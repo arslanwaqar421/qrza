@@ -21,3 +21,9 @@ class ReportForbiddenError(ReportError):
     status = 403
     code = "forbidden"
     message = "Only the workspace owner and admins can read the workspace report."
+
+
+class ReportTimeoutError(ReportError):
+    status = 503
+    code = "report_timeout"
+    message = "The report took too long. Try a shorter period."
