@@ -79,22 +79,31 @@ export type Revision = {
 export const REASON_MAX = 500;
 /** One page of a group's expenses; "Load more" asks for the next. */
 export const EXPENSE_PAGE_LIMIT = 50;
+/** The API's largest page (`PAGE_MAX`). */
+export const EXPENSE_PAGE_MAX = 200;
 
 const workspacePath = (workspaceId: string) => `/workspaces/${segment(workspaceId)}`;
 const expensePath = (workspaceId: string, expenseId: string) =>
   `${workspacePath(workspaceId)}/expenses/${segment(expenseId)}`;
 
-/** One page of a group's expenses, newest expense date first. */
+/**
+ * One page of a group's expenses, newest expense date first. `limit` is
+ * kept between 1 and the API's largest page.
+ */
 export function listGroupExpenses(
   workspaceId: string,
   groupId: string,
   signal?: AbortSignal,
   offset = 0,
+  limit = EXPENSE_PAGE_LIMIT,
 ): Promise<Page<ExpenseSummary>> {
+  const size = Number.isFinite(limit)
+    ? Math.min(EXPENSE_PAGE_MAX, Math.max(1, Math.floor(limit)))
+    : EXPENSE_PAGE_LIMIT;
   return session.authorized<Page<ExpenseSummary>>(
     `${workspacePath(workspaceId)}/groups/${segment(groupId)}/expenses`,
     {
-      query: offset ? { limit: EXPENSE_PAGE_LIMIT, offset } : { limit: EXPENSE_PAGE_LIMIT },
+      query: offset ? { limit: size, offset } : { limit: size },
       signal,
     },
   );
@@ -122,13 +131,19 @@ export async function getExpenseHistory(
 
 /**
  * Reverse the expense as it was read: If-Match names that revision, so the
- * server refuses (412) if it has changed since.
+ * server refuses (412) if it has changed since. A revision that isn't a
+ * positive whole number is refused before anything is sent, so a malformed
+ * answer can never turn into an If-Match that matches nothing, or anything.
  */
-export function reverseExpense(
+export async function reverseExpense(
   workspaceId: string,
   expense: Pick<Expense, "id" | "revision_no">,
   reason: string,
 ): Promise<Expense> {
+  const revision: unknown = expense.revision_no;
+  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1) {
+    throw new Error("invalid_revision");
+  }
   return session.authorized<Expense>(`${expensePath(workspaceId, expense.id)}/reverse`, {
     method: "POST",
     body: { reason },

@@ -2,6 +2,7 @@ import { messageFor, ApiError } from "../src/api/errors";
 import {
   canReverse,
   EXPENSE_PAGE_LIMIT,
+  EXPENSE_PAGE_MAX,
   getExpense,
   getExpenseHistory,
   listGroupExpenses,
@@ -11,7 +12,7 @@ import {
 import { request } from "../src/api/http";
 import { myNetText } from "../src/data/expenseText";
 import { formatDay } from "../src/data/dates";
-import { reasonError } from "../src/data/textRules";
+import { nameError, reasonError } from "../src/data/textRules";
 
 const mockAuthorized = jest.fn();
 jest.mock("../src/auth/session", () => ({
@@ -54,6 +55,31 @@ describe("expenses API", () => {
       signal: undefined,
     });
   });
+
+  it("asks for more rows at once, up to the API's largest page", async () => {
+    mockAuthorized.mockResolvedValue({ items: [], next_offset: null });
+    await listGroupExpenses("w1", "g1", undefined, 0, 120);
+    expect(mockAuthorized).toHaveBeenLastCalledWith("/workspaces/w1/groups/g1/expenses", {
+      query: { limit: 120 },
+      signal: undefined,
+    });
+    await listGroupExpenses("w1", "g1", undefined, 0, 500);
+    expect(mockAuthorized).toHaveBeenLastCalledWith("/workspaces/w1/groups/g1/expenses", {
+      query: { limit: EXPENSE_PAGE_MAX },
+      signal: undefined,
+    });
+    expect(EXPENSE_PAGE_MAX).toBe(200);
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, 2 ** 53, "3"])(
+    "refuses to reverse with a revision of %p, sending nothing",
+    async (revision) => {
+      await expect(
+        reverseExpense("w1", { id: "e1", revision_no: revision as number }, "Entered twice"),
+      ).rejects.toThrow("invalid_revision");
+      expect(mockAuthorized).not.toHaveBeenCalled();
+    },
+  );
 
   it("reverses with the reason and the revision read as If-Match", async () => {
     mockAuthorized.mockResolvedValue({});
@@ -127,12 +153,18 @@ describe("expense text", () => {
   };
 
   it("says where an expense leaves me", () => {
-    expect(myNetText({ ...base, my_net: "1000.00" })).toBe("You get back PKR 1,000.00");
-    expect(myNetText({ ...base, my_net: "-500.00" })).toBe("You owe PKR 500.00");
-    expect(myNetText(base)).toBe("Settled");
+    // The net is fixed when the expense is recorded, so it never says what is still owed.
+    expect(myNetText({ ...base, my_net: "1000.00" })).toBe("You lent PKR 1,000.00");
+    expect(myNetText({ ...base, my_net: "-500.00" })).toBe("You borrowed PKR 500.00");
+    expect(myNetText(base)).toBe("You paid your share");
+    expect(myNetText({ ...base, my_net: "-0.00" })).toBe("You paid your share");
     expect(myNetText({ ...base, my_share: "0.00" })).toBe("Not involved");
+    expect(myNetText({ ...base, my_share: "0", my_net: "-0.00" })).toBe("Not involved");
     expect(myNetText({ ...base, status: "reversed", my_net: "-500.00" })).toBe("Reversed");
     expect(myNetText({ ...base, my_net: "1e3" })).toBe("Balance unavailable");
+    expect(myNetText({ ...base, my_share: "abc" })).toBe("Balance unavailable");
+    expect(myNetText({ ...base, my_share: "", my_net: "100.00" })).toBe("Balance unavailable");
+    expect(myNetText({ ...base, my_share: "-1.00" })).toBe("Balance unavailable");
   });
 
   it("shows a calendar day without a time zone", () => {
@@ -149,6 +181,21 @@ describe("expense text", () => {
     expect(reasonError("rtl\u202Eoverride", REASON_MAX)).toBe(
       "Remove hidden or control characters.",
     );
+    expect(reasonError("isolate\u2067", REASON_MAX)).toBe("Remove hidden or control characters.");
+    expect(reasonError("private\uE000use", REASON_MAX)).toBe(
+      "Remove hidden or control characters.",
+    );
+  });
+
+  it("allows the format characters the API allows in a reason", () => {
+    // Zero-width non-joiner, as Urdu writes it.
+    expect(reasonError("ab\u200Ccd", REASON_MAX)).toBeUndefined();
+    // Zero-width joiners inside a family emoji.
+    expect(reasonError("Family \u{1F468}\u200D\u{1F469}\u200D\u{1F467}", REASON_MAX)).toBeUndefined();
+  });
+
+  it("keeps the stricter rule for group and workspace names, as their API does", () => {
+    expect(nameError("ab\u200Ccd", 80)).toBe("Remove hidden or control characters.");
   });
 
   it("has the app's own words for expense refusals", () => {

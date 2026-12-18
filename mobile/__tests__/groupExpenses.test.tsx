@@ -1,3 +1,4 @@
+import { router } from "expo-router";
 import { act, fireEvent, renderRouter, screen, waitFor } from "expo-router/testing-library";
 import { Alert, type AlertButton } from "react-native";
 
@@ -220,8 +221,8 @@ describe("a group's expenses", () => {
       },
     });
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
-    expect(await screen.findByText("17 Dec 2026 · You get back PKR 1,000.00")).toBeTruthy();
-    expect(screen.getByText("17 Dec 2026 · You owe PKR 500.00")).toBeTruthy();
+    expect(await screen.findByText("17 Dec 2026 · You lent PKR 1,000.00")).toBeTruthy();
+    expect(screen.getByText("17 Dec 2026 · You borrowed PKR 500.00")).toBeTruthy();
     expect(screen.getByText("17 Dec 2026 · Not involved")).toBeTruthy();
     expect(screen.getByText("17 Dec 2026 · Reversed")).toBeTruthy();
     expect(screen.getAllByText("PKR 1,500.00")).toHaveLength(4);
@@ -251,8 +252,69 @@ describe("a group's expenses", () => {
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
     expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/groups/g1/expenses", {
       query: { limit: 50, offset: 50 },
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     });
+  });
+
+  it("keeps pages loaded with Load more when coming back to the group", async () => {
+    serve({
+      pages: {
+        0: { items: [summary("e1", { title: "Dinner" })], next_offset: 50 },
+        50: { items: [summary("e2", { title: "Jeep" })], next_offset: null },
+      },
+      extra: (path, options) => {
+        // One bigger first page, as asked for when coming back.
+        if (path.endsWith("/groups/g1/expenses") && Number(options.query?.limit) > 50) {
+          return {
+            items: [summary("e1", { title: "Dinner" }), summary("e2", { title: "Jeep" })],
+            next_offset: null,
+          };
+        }
+        return undefined;
+      },
+    });
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await fireEvent.press(await screen.findByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("Jeep")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: /Dinner/ }));
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/expenses/e1"));
+    mockSession.authorized.mockClear();
+    await act(async () => router.back());
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1"));
+    const listCalls = () =>
+      mockSession.authorized.mock.calls.filter(
+        (call) => call[0] === "/workspaces/w1/groups/g1/expenses",
+      );
+    await waitFor(() => expect(listCalls()).toHaveLength(1));
+    // Both pages again, in one request: 50 rows skipped plus the one after them.
+    expect(listCalls()[0][1]).toEqual({ query: { limit: 51 }, signal: expect.anything() });
+    expect(await screen.findByText("Jeep")).toBeTruthy();
+    expect(screen.getAllByText("Dinner")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  it("cancels a Load more still running when the group is left", async () => {
+    let signal: AbortSignal | undefined;
+    serve({
+      pages: { 0: { items: [summary("e1", { title: "Dinner" })], next_offset: 50 } },
+      extra: (path, options) => {
+        if (path.endsWith("/groups/g1/expenses") && options.query?.offset === 50) {
+          signal = options.signal;
+          return new Promise(() => {});
+        }
+        return undefined;
+      },
+    });
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    const loadMore = await screen.findByRole("button", { name: "Load more" });
+    await act(async () => {
+      void fireEvent.press(loadMore);
+    });
+    await waitFor(() => expect(signal).toBeDefined());
+    expect(signal?.aborted).toBe(false);
+    await fireEvent.press(screen.getByRole("button", { name: /Dinner/ }));
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/expenses/e1"));
+    expect(signal?.aborted).toBe(true);
   });
 
   it("keeps the group shown when expenses fail to load", async () => {
@@ -294,7 +356,7 @@ describe("an expense", () => {
     expect(screen.getByText("Food")).toBeTruthy();
     expect(screen.getByText("17 Dec 2026")).toBeTruthy();
     expect(screen.getByText("Split equally")).toBeTruthy();
-    expect(screen.getByText("Sana owes you PKR 500.00")).toBeTruthy();
+    expect(screen.getByText("Sana owes you")).toBeTruthy();
     // A settled debt isn't open.
     expect(screen.queryByText(/Former participant owes/)).toBeNull();
     expect(screen.getByText("Former participant")).toBeTruthy();
@@ -326,7 +388,8 @@ describe("an expense", () => {
     await renderRouter("src/app", { initialUrl: expenseUrl });
     expect(await screen.findByText("Uncategorised")).toBeTruthy();
     expect(screen.getAllByText("50%")).toHaveLength(2);
-    expect(screen.getByText("You owe Sana PKR 250.00")).toBeTruthy();
+    expect(screen.getByText("You owe Sana")).toBeTruthy();
+    expect(screen.getByText("PKR 250.00")).toBeTruthy();
   });
 
   it("reverses after a reason and a confirmation, then reloads", async () => {
@@ -449,6 +512,136 @@ describe("an expense", () => {
       release(detail({ status: "reversed" }));
     });
     expect(reverseCalls()).toHaveLength(1);
+  });
+
+  it("explains a refusal because it was reversed already, and shows it reversed", async () => {
+    let gone = false;
+    serve({
+      extra: (path, options) => {
+        if (path.endsWith("/reverse")) {
+          gone = true;
+          throw new ApiError(409, "expense_reversed", "server words");
+        }
+        if (path === "/workspaces/w1/expenses/e1" && !options.method && gone) {
+          return detail({ status: "reversed", revision_no: 2 });
+        }
+        return undefined;
+      },
+    });
+    const alert = jest.spyOn(Alert, "alert");
+    await renderRouter("src/app", { initialUrl: expenseUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: "Reverse expense" }));
+    await fireEvent.changeText(screen.getByLabelText("Why reverse it?"), "Wrong group");
+    await fireEvent.press(screen.getByRole("button", { name: "Continue" }));
+    await pressDestructive(alert);
+    expect(
+      await screen.findByText("This expense has been reversed, so it can't be changed."),
+    ).toBeTruthy();
+    expect(
+      await screen.findByText("Reversed: no longer counts towards balances"),
+    ).toBeTruthy();
+    expect(screen.queryByText("server words")).toBeNull();
+    await waitFor(() => expect(screen.queryByLabelText("Why reverse it?")).toBeNull());
+  });
+
+  it.each([
+    [403, "forbidden"],
+    [404, "expense_not_found"],
+  ] as const)("reloads after a %i refusal", async (status, code) => {
+    serve({
+      extra: (path) => {
+        if (path.endsWith("/reverse")) throw new ApiError(status, code, "server words");
+        return undefined;
+      },
+    });
+    const alert = jest.spyOn(Alert, "alert");
+    await renderRouter("src/app", { initialUrl: expenseUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: "Reverse expense" }));
+    await fireEvent.changeText(screen.getByLabelText("Why reverse it?"), "Wrong group");
+    await fireEvent.press(screen.getByRole("button", { name: "Continue" }));
+    const reads = () =>
+      mockSession.authorized.mock.calls.filter(
+        (call) => call[0] === "/workspaces/w1/expenses/e1" && !call[1]?.method,
+      ).length;
+    const before = reads();
+    await pressDestructive(alert);
+    await waitFor(() => expect(reads()).toBe(before + 1));
+  });
+
+  it("shows the history in the order it came, oldest first", async () => {
+    const history: Revision[] = [
+      revisions[0],
+      { ...revisions[0], revision_no: 2, kind: "correction", reason: "Wrong amount" },
+      { ...revisions[0], revision_no: 3, kind: "edit", reason: null },
+    ];
+    serve({
+      extra: (path) => (path.endsWith("/history") ? { items: history } : undefined),
+    });
+    await renderRouter("src/app", { initialUrl: expenseUrl });
+    expect(await screen.findByText("Wrong amount")).toBeTruthy();
+    const labels = screen
+      .getAllByText(/^(Added|Corrected|Edited)$/)
+      .map((node) => node.props.children);
+    expect(labels).toEqual(["Added", "Corrected", "Edited"]);
+  });
+
+  it("doesn't show an expense of another group", async () => {
+    serve({ expense: detail({ group_id: "g2" }) });
+    await renderRouter("src/app", { initialUrl: expenseUrl });
+    expect(
+      await screen.findByText(
+        "We couldn't find that expense. It may have been removed, or you no longer have access.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("Dinner at Cafe Hunza")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reverse expense" })).toBeNull();
+  });
+
+  it("opens one confirmation when Continue is pressed twice, and another after Cancel", async () => {
+    serve();
+    const alert = jest.spyOn(Alert, "alert");
+    await renderRouter("src/app", { initialUrl: expenseUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: "Reverse expense" }));
+    await fireEvent.changeText(screen.getByLabelText("Why reverse it?"), "Wrong group");
+    const continueButton = screen.getByRole("button", { name: "Continue" });
+    await fireEvent.press(continueButton);
+    await fireEvent.press(continueButton);
+    expect(alert).toHaveBeenCalledTimes(1);
+    const buttons = alert.mock.calls[0][2] as AlertButton[];
+    await act(async () => {
+      buttons.find((b) => b.style === "cancel")?.onPress?.();
+    });
+    await fireEvent.press(continueButton);
+    expect(alert).toHaveBeenCalledTimes(2);
+    expect(reverseCalls()).toHaveLength(0);
+  });
+
+  it("shows the reversed expense while it reloads, without offering to reverse it", async () => {
+    let reversedAlready = false;
+    serve({
+      extra: (path, options) => {
+        if (path.endsWith("/reverse")) {
+          reversedAlready = true;
+          return detail({ status: "reversed", revision_no: 2 });
+        }
+        // The reload after the reversal never answers in this test.
+        if (path === "/workspaces/w1/expenses/e1" && !options.method && reversedAlready) {
+          return new Promise(() => {});
+        }
+        return undefined;
+      },
+    });
+    const alert = jest.spyOn(Alert, "alert");
+    await renderRouter("src/app", { initialUrl: expenseUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: "Reverse expense" }));
+    await fireEvent.changeText(screen.getByLabelText("Why reverse it?"), "Wrong group");
+    await fireEvent.press(screen.getByRole("button", { name: "Continue" }));
+    await pressDestructive(alert);
+    expect(
+      await screen.findByText("Reversed: no longer counts towards balances"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reverse expense" })).toBeNull();
+    expect(screen.queryByLabelText("Why reverse it?")).toBeNull();
   });
 
   it("lets an Owner reverse someone else's expense", async () => {

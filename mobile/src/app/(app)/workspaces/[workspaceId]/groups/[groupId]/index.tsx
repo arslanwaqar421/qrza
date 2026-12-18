@@ -1,9 +1,14 @@
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
 
-import { messageFor } from "../../../../../../api/errors";
-import { type ExpenseSummary, listGroupExpenses } from "../../../../../../api/expenses";
+import { AbortedError, messageFor } from "../../../../../../api/errors";
+import {
+  EXPENSE_PAGE_LIMIT,
+  EXPENSE_PAGE_MAX,
+  type ExpenseSummary,
+  listGroupExpenses,
+} from "../../../../../../api/expenses";
 import { canManageGroup, loadGroupWithWorkspace } from "../../../../../../api/groups";
 import {
   type Balance,
@@ -297,15 +302,35 @@ function GroupExpenses({
   groupId: string;
   onOpen: (expense: ExpenseSummary) => void;
 }) {
+  // How many rows "Load more" has brought in, so coming back to the screen
+  // reloads them in one request (up to the API's largest page) instead of
+  // dropping them.
+  const loaded = useRef({ key: "", count: EXPENSE_PAGE_LIMIT });
+  const key = `${workspaceId}/${groupId}`;
   const load = useCallback(
-    (signal: AbortSignal) => listGroupExpenses(workspaceId, groupId, signal),
-    [workspaceId, groupId],
+    (signal: AbortSignal) => {
+      const limit = loaded.current.key === key ? loaded.current.count : EXPENSE_PAGE_LIMIT;
+      return listGroupExpenses(workspaceId, groupId, signal, 0, limit);
+    },
+    [workspaceId, groupId, key],
   );
   const query = useQuery(load);
   const [more, setMore] = useState<MorePages | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
   const inFlight = useRef(false);
+  const moreRequest = useRef<AbortController | null>(null);
+
+  // A "Load more" still running when the screen leaves is cancelled.
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        moreRequest.current?.abort();
+        moreRequest.current = null;
+      },
+      [],
+    ),
+  );
 
   const first = query.data;
   // Pages loaded after an earlier first page are dropped when it reloads.
@@ -322,17 +347,27 @@ function GroupExpenses({
 
   async function loadMore() {
     if (inFlight.current || !first || next === null) return;
+    const offset = next;
+    const controller = new AbortController();
+    moreRequest.current = controller;
     inFlight.current = true;
     setLoadingMore(true);
     setMoreError(null);
     try {
-      const page = await listGroupExpenses(workspaceId, groupId, undefined, next);
+      const page = await listGroupExpenses(workspaceId, groupId, controller.signal, offset);
+      if (controller.signal.aborted) return;
+      loaded.current = {
+        key,
+        count: Math.min(EXPENSE_PAGE_MAX, Math.max(EXPENSE_PAGE_LIMIT, offset + page.items.length)),
+      };
       setMore({ first, items: [...(extra?.items ?? []), ...page.items], next: page.next_offset });
     } catch (error) {
+      if (controller.signal.aborted || error instanceof AbortedError) return;
       const message = messageFor(error);
       setMoreError(message);
       AccessibilityInfo.announceForAccessibility(message);
     } finally {
+      if (moreRequest.current === controller) moreRequest.current = null;
       inFlight.current = false;
       setLoadingMore(false);
     }

@@ -56,6 +56,8 @@ export default function ExpenseScreen() {
         getExpense(workspaceId, expenseId, signal),
         listParticipants(workspaceId, groupId, signal),
       ]);
+      // An expense of another group isn't this group's to show, even if readable.
+      if (expense.group_id !== groupId) throw new ApiError(404, "expense_not_found", null);
       return { workspace, group, expense, participants };
     },
     [workspaceId, groupId, expenseId],
@@ -75,13 +77,19 @@ export default function ExpenseScreen() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
+  // A confirmation is open, so another press of Continue opens no second one.
+  const confirming = useRef(false);
+  // The expense the reversal answered with, shown until the reload replaces
+  // the data it was made from, so the old state never offers reversing again.
+  const [reversed, setReversed] = useState<{ expense: Expense; base: unknown } | null>(null);
 
   const data = query.data;
-  const expense = data?.expense;
+  const expense = reversed && reversed.base === data ? reversed.expense : data?.expense;
   const reversible =
     !!data &&
+    !!expense &&
     canReverse(
-      data.expense,
+      expense,
       myId,
       data.workspace.role,
       data.workspace.status === "active",
@@ -95,11 +103,11 @@ export default function ExpenseScreen() {
   const nameOf = (userId: string, fallback?: string | null) =>
     userId === myId ? "You" : (names.get(userId) ?? fallback ?? "Former participant");
 
-  function debtText(debt: Debt, currency: string): string {
-    const amount = formatAmount(debt.outstanding, currency);
+  /** Who owes whom; the amount goes beside it, so the names keep the line. */
+  function debtPeople(debt: Debt): string {
     const creditor = debt.creditor_id === myId ? "you" : nameOf(debt.creditor_id);
-    if (debt.debtor_id === myId) return `You owe ${creditor} ${amount}`;
-    return `${nameOf(debt.debtor_id)} owes ${creditor} ${amount}`;
+    if (debt.debtor_id === myId) return `You owe ${creditor}`;
+    return `${nameOf(debt.debtor_id)} owes ${creditor}`;
   }
 
   function reload() {
@@ -120,19 +128,32 @@ export default function ExpenseScreen() {
   }
 
   function confirmReverse() {
+    if (confirming.current || inFlight.current) return;
     const problem = reasonError(reason, REASON_MAX);
     setReasonProblem(problem);
     if (problem) {
       AccessibilityInfo.announceForAccessibility(problem);
       return;
     }
+    confirming.current = true;
+    const closed = () => {
+      confirming.current = false;
+    };
     Alert.alert(
       "Reverse this expense?",
       "Its shares and the debts it made are cancelled for everyone in the group. This can't be undone.",
       [
-        { text: "Cancel", style: "cancel" },
-        { text: "Reverse", style: "destructive", onPress: () => reverse() },
+        { text: "Cancel", style: "cancel", onPress: closed },
+        {
+          text: "Reverse",
+          style: "destructive",
+          onPress: () => {
+            closed();
+            return reverse();
+          },
+        },
       ],
+      { cancelable: true, onDismiss: closed },
     );
   }
 
@@ -142,7 +163,8 @@ export default function ExpenseScreen() {
     setBusy(true);
     setNotice(null);
     try {
-      await reverseExpense(workspaceId, expense, cleanMultiline(reason));
+      const answer = await reverseExpense(workspaceId, expense, cleanMultiline(reason));
+      setReversed({ expense: answer, base: data });
       setStep("view");
       setReason("");
       AccessibilityInfo.announceForAccessibility("Expense reversed");
@@ -151,8 +173,9 @@ export default function ExpenseScreen() {
       const message = messageFor(error);
       setNotice(message);
       AccessibilityInfo.announceForAccessibility(message);
-      // The expense moved on or can no longer change: show it as it is now.
-      if (error instanceof ApiError && (error.status === 412 || error.status === 409)) reload();
+      // The expense moved on, can no longer change, or is gone or out of
+      // reach: show it as it is now.
+      if (error instanceof ApiError && [403, 404, 409, 412].includes(error.status)) reload();
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -225,7 +248,11 @@ export default function ExpenseScreen() {
             ) : (
               <View style={styles.list}>
                 {expense.debts.filter(isOpenDebt).map((debt) => (
-                  <Row key={debt.id} title={debtText(debt, expense.amount.currency)} />
+                  <Row
+                    key={debt.id}
+                    title={debtPeople(debt)}
+                    detail={formatAmount(debt.outstanding, expense.amount.currency)}
+                  />
                 ))}
               </View>
             )}

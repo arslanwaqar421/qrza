@@ -1,6 +1,18 @@
 /** Checks shared by names and descriptions, matching the API's text rules. */
 
+/**
+ * Workspace and group names and descriptions: the API refuses every "C"
+ * category character there, format characters (Cf) included.
+ */
 const CONTROL = /\p{C}/u;
+
+/**
+ * Expense text (titles, descriptions, reasons): the API refuses control,
+ * surrogate, private-use and unassigned characters and the bidi embeddings,
+ * overrides and isolates, but allows other format characters, such as the
+ * zero-width non-joiner Urdu needs (U+200C) and the joiner in emoji (U+200D).
+ */
+const EXPENSE_CONTROL = /[\p{Cc}\p{Cs}\p{Co}\p{Cn}\u202A-\u202E\u2066-\u2069]/u;
 
 /** A required one-line name, counted in code points like the API. */
 export function nameError(value: string, max: number): string | undefined {
@@ -30,6 +42,6 @@ export function reasonError(value: string, max: number): string | undefined {
   const text = cleanMultiline(value);
   if (!text) return "Enter a reason.";
   if ([...text].length > max) return `Use at most ${max} characters.`;
-  if (CONTROL.test(text.replace(/\n/g, ""))) return "Remove hidden or control characters.";
+  if (EXPENSE_CONTROL.test(text.replace(/\n/g, ""))) return "Remove hidden or control characters.";
   return undefined;
 }
