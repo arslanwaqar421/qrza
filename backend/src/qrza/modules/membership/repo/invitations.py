@@ -74,15 +74,17 @@ async def insert(
     token_hash: bytes,
     role: str,
     max_uses: int | None,
-    expires_at: datetime,
+    expires_in_days: int,
 ) -> InvitationRow:
-    """created_by, status and use_count are set by the database."""
+    """created_by, status and use_count are set by the database. The expiry is
+    counted from the database's now(), the same clock its 30-day check uses."""
     row = (
         await session.execute(
             text(
                 "INSERT INTO workspace_invitations (id, workspace_id, kind, email, token_hash,"  # noqa: S608
                 " role, max_uses, expires_at, created_by) VALUES (:id, app.current_workspace(),"
-                " :kind, :email, :hash, :role, :max_uses, :expires_at, app.current_user_id())"
+                " :kind, :email, :hash, :role, :max_uses, now() + make_interval(days => :days),"
+                " app.current_user_id())"
                 f" RETURNING {_COLUMNS}"
             ),
             {
@@ -92,7 +94,7 @@ async def insert(
                 "hash": token_hash,
                 "role": role,
                 "max_uses": max_uses,
-                "expires_at": expires_at,
+                "days": expires_in_days,
             },
         )
     ).one()
