@@ -72,6 +72,13 @@ describe("invitations page", () => {
     await waitFor(() => expect(calls.some((c) => c.key === `POST ${BASE}/i1/revoke`)).toBe(true));
   });
 
+  it("does not offer an Admin to revoke an Admin invitation", async () => {
+    stubFetch({ [`GET ${BASE}`]: () => Response.json({ items: [{ ...PENDING, role: "admin" }] }) });
+    renderAs(workspace({ role: "admin" }));
+    await screen.findByText("sana@example.pk");
+    expect(screen.queryByRole("button", { name: "Revoke" })).toBeNull();
+  });
+
   it("shows nothing to manage to a member and never calls the API", () => {
     const calls = stubFetch({});
     renderAs(workspace({ role: "member" }));

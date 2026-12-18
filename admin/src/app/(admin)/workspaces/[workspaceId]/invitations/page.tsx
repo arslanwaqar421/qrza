@@ -5,7 +5,7 @@ import { useState, type FormEvent } from "react";
 import { ErrorText } from "@/components/error-text";
 import { api } from "@/lib/client/api";
 import { ROLE_LABEL } from "@/lib/client/labels";
-import { canManageInvitations, invitableRoles } from "@/lib/client/permissions";
+import { canManageInvitations, canRevokeInvitation, invitableRoles } from "@/lib/client/permissions";
 import type { CreatedInvitation, GrantableRole, Invitation } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
@@ -28,7 +28,15 @@ export default function InvitationsPage() {
   const [created, setCreated] = useState<CreatedInvitation | null>(null);
   const [error, setError] = useState<unknown>(null);
 
-  if (!allowed) return <p className="muted">Only Owners and Admins manage invitations.</p>;
+  if (!allowed) {
+    return (
+      <p className="muted">
+        {workspace.type === "personal"
+          ? "A personal workspace takes no invitations."
+          : "Only Owners and Admins manage invitations."}
+      </p>
+    );
+  }
 
   async function revoke(invitation: Invitation) {
     const who = invitation.email ?? "this link";
@@ -86,7 +94,7 @@ export default function InvitationsPage() {
                   </td>
                   <td>{new Date(invitation.expires_at).toLocaleDateString()}</td>
                   <td>
-                    {invitation.status === "pending" && workspace.status === "active" && (
+                    {canRevokeInvitation(workspace, invitation) && (
                       <button type="button" className="secondary" onClick={() => revoke(invitation)}>
                         Revoke
                       </button>

@@ -47,7 +47,19 @@ export function invitableRoles(workspace: Workspace): WorkspaceRole[] {
   return [];
 }
 
-/** Owners and Admins see the Invitations tab. */
+/** Owners and Admins of an organization workspace see the Invitations tab. */
 export function canManageInvitations(workspace: Workspace): boolean {
-  return ADMINS.includes(workspace.role);
+  return workspace.type === "organization" && ADMINS.includes(workspace.role);
+}
+
+/**
+ * A pending invitation the current user may revoke: one with a role they could
+ * invite as, so only the Owner revokes an Admin invitation (backend
+ * membership/service/invitations.py).
+ */
+export function canRevokeInvitation(
+  workspace: Workspace,
+  invitation: { role: WorkspaceRole; status: string },
+): boolean {
+  return invitation.status === "pending" && invitableRoles(workspace).includes(invitation.role);
 }
