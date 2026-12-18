@@ -1,0 +1,54 @@
+"""List and add expense categories: the system set plus the workspace's own.
+
+Owners, Admins and Members add workspace categories (never Viewers); the
+database refuses any change in an archived workspace.
+"""
+
+import uuid
+from dataclasses import asdict
+
+from qrza.core.logging import get_logger
+from qrza.modules.groups.domain.errors import (
+    CategoryExistsError,
+    GroupForbiddenError,
+    GroupNotFoundError,
+)
+from qrza.modules.groups.domain.model import CONTRIBUTOR_ROLES, Category, NewCategory, Page
+from qrza.modules.groups.repo import categories as repo
+from qrza.modules.groups.service.access import workspace_writable
+from qrza.modules.groups.service.errors import translated
+from qrza.modules.tenancy.public import WorkspaceScope
+
+log = get_logger(__name__)
+
+
+def _category(row: repo.CategoryRow) -> Category:
+    return Category(**asdict(row))
+
+
+async def list_categories(scope: WorkspaceScope, page: Page) -> tuple[list[Category], int | None]:
+    rows = await repo.list_active(scope.session, page.limit + 1, page.offset)
+    more = len(rows) > page.limit
+    return [_category(r) for r in rows[: page.limit]], page.offset + page.limit if more else None
+
+
+async def create_category(scope: WorkspaceScope, new: NewCategory) -> Category:
+    if scope.role not in CONTRIBUTOR_ROLES:
+        raise GroupForbiddenError
+    await workspace_writable(scope)
+    # A workspace category may not shadow a system one either.
+    if await repo.name_taken(scope.session, new.name):
+        raise CategoryExistsError
+    category_id = uuid.uuid4()
+    with translated():
+        await repo.insert(scope.session, category_id, new.name, new.icon, new.color)
+    created = await repo.get(scope.session, category_id)
+    if created is None:  # pragma: no cover - the row was written above in this transaction
+        raise GroupNotFoundError
+    log.info(
+        "category_created",
+        workspace_id=str(scope.workspace_id),
+        category_id=str(category_id),
+        by=str(scope.user_id),
+    )
+    return _category(created)

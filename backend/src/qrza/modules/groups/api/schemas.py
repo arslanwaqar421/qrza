@@ -1,0 +1,151 @@
+"""Request and response bodies for groups, participants, balances and categories."""
+
+import re
+import unicodedata
+import uuid
+from datetime import datetime
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+GROUP_NAME_MAX = 80
+GROUP_DESCRIPTION_MAX = 500
+CATEGORY_NAME_MAX = 50
+DEFAULT_CATEGORY_ICON = "tag"
+DEFAULT_CATEGORY_COLOR = "#64748B"
+
+_ICON = re.compile(r"^[a-z0-9_-]{1,40}$")
+_COLOR = re.compile(r"^#[0-9A-F]{6}$")
+
+
+def clean_text(value: object) -> object:
+    """Strip surrounding space; refuse control characters."""
+    if not isinstance(value, str):
+        return value
+    value = value.strip()
+    if any(unicodedata.category(ch).startswith("C") for ch in value):
+        raise ValueError("must not contain control characters")
+    return value
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+# ---------------------------------------------------------------- groups
+
+
+class CreateGroupRequest(_Body):
+    name: str = Field(min_length=1, max_length=GROUP_NAME_MAX)
+    description: str | None = Field(default=None, max_length=GROUP_DESCRIPTION_MAX)
+
+    _clean = field_validator("name", "description", mode="before")(clean_text)
+
+
+class UpdateGroupRequest(_Body):
+    """Only the fields sent change; ``description: null`` clears it."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=GROUP_NAME_MAX)
+    description: str | None = Field(default=None, max_length=GROUP_DESCRIPTION_MAX)
+
+    _clean = field_validator("name", "description", mode="before")(clean_text)
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("send at least one field to change")
+        if "name" in self.model_fields_set and self.name is None:
+            raise ValueError("name cannot be null")
+        return self
+
+
+class GroupResponse(BaseModel):
+    id: uuid.UUID
+    name: str
+    description: str | None
+    status: Literal["active", "archived"]
+    created_by: uuid.UUID
+    archived_at: datetime | None
+    version: int
+    created_at: datetime
+    updated_at: datetime
+    is_manager: bool
+
+
+class GroupListResponse(BaseModel):
+    items: list[GroupResponse]
+    next_offset: int | None
+
+
+# ---------------------------------------------------------------- participants
+
+
+class AddParticipantRequest(_Body):
+    user_id: uuid.UUID
+
+
+class ParticipantResponse(BaseModel):
+    user_id: uuid.UUID
+    display_name: str
+    role: Literal["manager", "member", "viewer", "external"]
+    status: Literal["active", "left", "removed"]
+    joined_at: datetime
+
+
+class ParticipantListResponse(BaseModel):
+    items: list[ParticipantResponse]
+    next_offset: int | None
+
+
+class BalanceResponse(BaseModel):
+    """``net`` is a signed decimal: positive when the person is owed, negative when
+    they owe."""
+
+    user_id: uuid.UUID
+    display_name: str | None
+    net: str
+
+
+class GroupBalancesResponse(BaseModel):
+    currency: str
+    items: list[BalanceResponse]
+
+
+# ---------------------------------------------------------------- categories
+
+
+class CreateCategoryRequest(_Body):
+    name: str = Field(min_length=1, max_length=CATEGORY_NAME_MAX)
+    icon: str = DEFAULT_CATEGORY_ICON
+    color: str = DEFAULT_CATEGORY_COLOR
+
+    _clean = field_validator("name", mode="before")(clean_text)
+
+    @field_validator("icon", mode="before")
+    @classmethod
+    def _valid_icon(cls, value: object) -> object:
+        if isinstance(value, str) and not _ICON.match(value):
+            raise ValueError("must be 1 to 40 lowercase letters, digits, '-' or '_'")
+        return value
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def _valid_color(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.upper()
+            if not _COLOR.match(value):
+                raise ValueError("must be a hex colour like #64748B")
+        return value
+
+
+class CategoryResponse(BaseModel):
+    id: uuid.UUID
+    name: str
+    icon: str
+    color: str
+    system: bool
+
+
+class CategoryListResponse(BaseModel):
+    items: list[CategoryResponse]
+    next_offset: int | None
