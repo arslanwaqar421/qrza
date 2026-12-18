@@ -11,7 +11,7 @@ from sqlalchemy import Row, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from qrza.core.db import TenantContext, tenant_session
+from qrza.core.db import TenantContext, apply_tenant_context, tenant_session
 
 from .helpers import Sessions, add_member, make_user, make_workspace, run
 
@@ -572,38 +572,289 @@ async def test_the_owner_can_only_cancel_a_pending_transfer(
             other=carol,
         )
 
-    for change in ("status = 'accepted'", "status = 'cancelled', to_user_id = :other"):
-        with pytest.raises(DBAPIError, match="only cancelling a pending transfer"):
+    for change, refusal in (
+        ("status = 'accepted'", "not allowed to change this transfer"),
+        ("status = 'declined'", "not allowed to change this transfer"),
+        ("status = 'expired'", "not allowed to change this transfer"),
+        ("status = 'cancelled', to_user_id = :other", "only the status of a pending transfer"),
+    ):
+        with pytest.raises(DBAPIError, match=refusal):
             await as_owner(change)
-    assert await as_owner("status = 'cancelled', responded_at = now()") == [("cancelled",)]
-    with pytest.raises(DBAPIError, match="only cancelling a pending transfer"):
+    assert await as_owner("status = 'cancelled', responded_at = NULL") == [("cancelled",)]
+    with pytest.raises(DBAPIError, match="only the status of a pending transfer"):
         await as_owner("status = 'pending', responded_at = NULL")
 
 
-async def test_the_recipient_cannot_update_a_transfer(
+async def respond_to_transfer(
+    sessions: Sessions, who: uuid.UUID, workspace: uuid.UUID, transfer: uuid.UUID, status: str
+) -> list[Row[Any]]:
+    return await run(
+        sessions,
+        "UPDATE ownership_transfers SET status = :status WHERE id = :id RETURNING status",
+        user=who,
+        workspace=workspace,
+        id=transfer,
+        status=status,
+    )
+
+
+HAND_OVER = (
+    "UPDATE ownership_transfers SET status = 'accepted' WHERE id = :transfer",
+    "UPDATE workspace_members SET role = 'owner' WHERE workspace_id = :ws AND user_id = :to",
+    "UPDATE workspace_members SET role = 'admin' WHERE workspace_id = :ws AND user_id = :from",
+    "UPDATE workspaces SET owner_user_id = :to WHERE id = :ws",
+)
+
+
+async def hand_over(
+    sessions: Sessions, workspace: uuid.UUID, transfer: uuid.UUID, old: uuid.UUID, new: uuid.UUID
+) -> None:
+    """Accept as ``new`` and swap the roles, in one transaction, as the API does."""
+    params = {"transfer": transfer, "ws": workspace, "to": new, "from": old}
+    async with tenant_session(sessions, TenantContext(user_id=new, workspace_id=workspace)) as s:
+        for statement in HAND_OVER:
+            await s.execute(text(statement), params)
+
+
+async def test_the_target_accepts_and_takes_over_in_one_transaction(
+    app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    alice, bilal = await make_user(app_sessions), await make_user(app_sessions)
+    workspace = await make_workspace(app_sessions, alice)
+    await add_member(seed, workspace, alice, bilal, "viewer")
+    transfer = await propose_transfer(app_sessions, alice, workspace, bilal)
+    await hand_over(app_sessions, workspace, transfer, alice, bilal)
+    assert await member_status(app_sessions, bilal, workspace, bilal) == ("owner", "active")
+    assert await member_status(app_sessions, bilal, workspace, alice) == ("admin", "active")
+    rows = await run(
+        app_sessions,
+        "SELECT w.owner_user_id, t.status, t.responded_at IS NOT NULL AS stamped"
+        " FROM workspaces w JOIN ownership_transfers t ON t.workspace_id = w.id"
+        " WHERE w.id = :ws",
+        user=bilal,
+        workspace=workspace,
+        ws=workspace,
+    )
+    assert [tuple(r) for r in rows] == [(bilal, "accepted", True)]
+    # Final: the new Owner cannot move it again, and the former Owner no longer sees it.
+    for status in ("declined", "cancelled", "pending"):
+        with pytest.raises(DBAPIError, match="only the status of a pending transfer"):
+            await respond_to_transfer(app_sessions, bilal, workspace, transfer, status)
+    assert await respond_to_transfer(app_sessions, alice, workspace, transfer, "cancelled") == []
+
+
+async def test_an_acceptance_without_the_hand_over_does_not_commit(
     app_sessions: Sessions, seed: AsyncEngine
 ) -> None:
     alice, bilal = await make_user(app_sessions), await make_user(app_sessions)
     workspace = await make_workspace(app_sessions, alice)
     await add_member(seed, workspace, alice, bilal, "member")
     transfer = await propose_transfer(app_sessions, alice, workspace, bilal)
-    accepted = await run(
-        app_sessions,
-        "UPDATE ownership_transfers SET status = 'accepted', responded_at = now()"
-        " WHERE id = :id RETURNING id",
-        user=bilal,
-        workspace=workspace,
-        id=transfer,
+    with pytest.raises(DBAPIError, match="hands the workspace over"):
+        await respond_to_transfer(app_sessions, bilal, workspace, transfer, "accepted")
+    # The target cannot cancel, but can decline, once.
+    with pytest.raises(DBAPIError, match="not allowed to change this transfer"):
+        await respond_to_transfer(app_sessions, bilal, workspace, transfer, "cancelled")
+    assert await respond_to_transfer(app_sessions, bilal, workspace, transfer, "declined") == [
+        ("declined",)
+    ]
+    with pytest.raises(DBAPIError, match="only the status of a pending transfer"):
+        await hand_over(app_sessions, workspace, transfer, alice, bilal)
+    assert await member_status(app_sessions, alice, workspace, alice) == ("owner", "active")
+
+
+async def test_ownership_moves_only_with_an_acceptance_in_the_same_transaction(
+    app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    alice, bilal, carol = [await make_user(app_sessions) for _ in range(3)]
+    workspace = await make_workspace(app_sessions, alice)
+    await add_member(seed, workspace, alice, bilal, "admin")
+    await add_member(seed, workspace, alice, carol, "member")
+    # No transfer at all: nobody makes themselves or anyone else Owner.
+    with pytest.raises(DBAPIError, match="change this member's role"):
+        await update_member(app_sessions, bilal, workspace, bilal, "role = 'owner'")
+    with pytest.raises(DBAPIError, match="change this member's role"):
+        await update_member(app_sessions, alice, workspace, alice, "role = 'admin'")
+    with pytest.raises(DBAPIError, match="only by accepting an ownership transfer"):
+        await run(
+            app_sessions,
+            "UPDATE workspaces SET owner_user_id = :to WHERE id = :ws",
+            user=alice,
+            workspace=workspace,
+            ws=workspace,
+            to=bilal,
+        )
+    transfer = await propose_transfer(app_sessions, alice, workspace, bilal)
+    # Pending is not enough: the acceptance must be this transaction's.
+    with pytest.raises(DBAPIError, match="change this member's role"):
+        await update_member(app_sessions, bilal, workspace, bilal, "role = 'owner'")
+
+    context = TenantContext(user_id=bilal, workspace_id=workspace)
+    params = {"transfer": transfer, "ws": workspace, "to": bilal, "from": alice}
+    wrong_steps = (
+        # The previous Owner becomes Admin, nothing else.
+        (HAND_OVER[2].replace("'admin'", "'viewer'"), "change this member's role"),
+        # Only the target of the accepted transfer becomes Owner.
+        (HAND_OVER[1].replace(":to", ":other"), "change this member's role"),
+        # Only to the target of the accepted transfer.
+        (HAND_OVER[3].replace(":to", ":other"), "only by accepting an ownership transfer"),
     )
-    assert accepted == []
+    for statement, refusal in wrong_steps:
+        with pytest.raises(DBAPIError, match=refusal):
+            async with tenant_session(app_sessions, context) as s:
+                await s.execute(text(HAND_OVER[0]), params)
+                await s.execute(text(HAND_OVER[1]), params)
+                await s.execute(text(statement), {**params, "other": carol})
+
+    # Someone else, switching identity inside the transaction that accepted it,
+    # cannot use that acceptance.
+    with pytest.raises(DBAPIError, match="change this member's role"):
+        async with tenant_session(app_sessions, context) as s:
+            await s.execute(text(HAND_OVER[0]), params)
+            await apply_tenant_context(s, TenantContext(user_id=carol, workspace_id=workspace))
+            await s.execute(
+                text(
+                    "UPDATE workspace_members SET role = 'owner'"
+                    " WHERE workspace_id = :ws AND user_id = :me"
+                ),
+                {"ws": workspace, "me": carol},
+            )
+    assert await member_status(app_sessions, alice, workspace, alice) == ("owner", "active")
+    assert await member_status(app_sessions, alice, workspace, bilal) == ("admin", "active")
+
+
+async def test_nobody_but_the_target_accepts_or_declines(
+    app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    alice, bilal, carol = [await make_user(app_sessions) for _ in range(3)]
+    workspace = await make_workspace(app_sessions, alice)
+    await add_member(seed, workspace, alice, bilal, "member")
+    await add_member(seed, workspace, alice, carol, "admin")
+    transfer = await propose_transfer(app_sessions, alice, workspace, bilal)
+    # Carol does not even see it.
+    for status in ("accepted", "declined", "cancelled"):
+        assert await respond_to_transfer(app_sessions, carol, workspace, transfer, status) == []
+    with pytest.raises(DBAPIError, match="change this member's role"):
+        await hand_over(app_sessions, workspace, transfer, alice, carol)
+    # A target who left can no longer accept: leaving ended the offer.
+    await update_member(app_sessions, bilal, workspace, bilal, LEAVE)
+    with pytest.raises(DBAPIError, match="only the status of a pending transfer"):
+        await hand_over(app_sessions, workspace, transfer, alice, bilal)
     rows = await run(
         app_sessions,
         "SELECT status FROM ownership_transfers WHERE id = :id",
+        user=alice,
+        workspace=workspace,
+        id=transfer,
+    )
+    assert rows == [("cancelled",)]
+
+
+async def transfer_state(
+    sessions: Sessions, owner: uuid.UUID, workspace: uuid.UUID, transfer: uuid.UUID
+) -> tuple[str, bool]:
+    rows = await run(
+        sessions,
+        "SELECT status, responded_at IS NOT NULL AS stamped FROM ownership_transfers"
+        " WHERE id = :id",
+        user=owner,
+        workspace=workspace,
+        id=transfer,
+    )
+    return rows[0].status, rows[0].stamped
+
+
+@pytest.mark.parametrize(("by", "change"), [("bilal", LEAVE), ("alice", REMOVE), ("carol", REMOVE)])
+async def test_an_ended_membership_cancels_the_pending_transfer_to_it(
+    app_sessions: Sessions, seed: AsyncEngine, by: str, change: str
+) -> None:
+    alice, bilal, carol, dana = [await make_user(app_sessions) for _ in range(4)]
+    people = {"alice": alice, "bilal": bilal, "carol": carol}
+    workspace = await make_workspace(app_sessions, alice)
+    await add_member(seed, workspace, alice, bilal, "member")
+    await add_member(seed, workspace, alice, carol, "admin")
+    await add_member(seed, workspace, alice, dana, "member")
+    transfer = await propose_transfer(app_sessions, alice, workspace, bilal)
+    # Carol, an Admin, cannot see the transfer, yet removing Bilal still ends it.
+    await update_member(app_sessions, people[by], workspace, bilal, change)
+    assert await transfer_state(app_sessions, alice, workspace, transfer) == ("cancelled", True)
+    # The pending slot is free again.
+    await propose_transfer(app_sessions, alice, workspace, dana)
+
+
+async def test_only_the_database_cancels_a_transfer_to_a_former_member(
+    app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    alice, bilal, carol = [await make_user(app_sessions) for _ in range(3)]
+    workspace = await make_workspace(app_sessions, alice)
+    await add_member(seed, workspace, alice, bilal, "member")
+    await add_member(seed, workspace, alice, carol, "admin")
+    transfer = await propose_transfer(app_sessions, alice, workspace, bilal)
+    # End Bilal's membership with triggers off, so the offer stays pending.
+    async with seed.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(
+            text(
+                "UPDATE qrza.workspace_members SET status = 'left', left_at = now()"
+                " WHERE workspace_id = :ws AND user_id = :id"
+            ),
+            {"ws": workspace, "id": bilal},
+        )
+    # Neither the former target nor an Admin may cancel it as the database would.
+    with pytest.raises(DBAPIError, match="not allowed to change this transfer"):
+        await respond_to_transfer(app_sessions, bilal, workspace, transfer, "cancelled")
+    assert await respond_to_transfer(app_sessions, carol, workspace, transfer, "cancelled") == []
+    assert await transfer_state(app_sessions, alice, workspace, transfer) == ("pending", False)
+
+
+async def test_responded_at_is_stamped_by_the_database(
+    app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    alice, bilal = await make_user(app_sessions), await make_user(app_sessions)
+    workspace = await make_workspace(app_sessions, alice)
+    await add_member(seed, workspace, alice, bilal, "member")
+    transfer = await propose_transfer(app_sessions, alice, workspace, bilal)
+    rows = await run(
+        app_sessions,
+        "UPDATE ownership_transfers SET status = 'declined',"
+        " responded_at = '2000-01-01T00:00:00Z' WHERE id = :id"
+        " RETURNING status, responded_at = now() AS stamped_now",
         user=bilal,
         workspace=workspace,
         id=transfer,
     )
-    assert rows == [("pending",)]
+    assert [tuple(r) for r in rows] == [("declined", True)]
+
+
+async def test_offers_are_refused_in_archived_workspaces_and_expire_within_7_days(
+    app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    alice, bilal = await make_user(app_sessions), await make_user(app_sessions)
+    workspace = await make_workspace(app_sessions, alice)
+    await add_member(seed, workspace, alice, bilal, "member")
+    with pytest.raises(DBAPIError, match="expire within 7 days"):
+        await run(
+            app_sessions,
+            "INSERT INTO ownership_transfers (id, workspace_id, from_user_id, to_user_id,"
+            " expires_at) VALUES (gen_random_uuid(), :ws, :me, :to,"
+            " now() + interval '7 days 1 second')",
+            user=alice,
+            workspace=workspace,
+            ws=workspace,
+            me=alice,
+            to=bilal,
+        )
+    await run(
+        app_sessions,
+        "UPDATE workspaces SET status = 'archived', archived_at = now(), archived_by = :me"
+        " WHERE id = :ws",
+        user=alice,
+        workspace=workspace,
+        ws=workspace,
+        me=alice,
+    )
+    with pytest.raises(DBAPIError, match="workspace is archived"):
+        await propose_transfer(app_sessions, alice, workspace, bilal)
 
 
 async def _session_with_used_tokens(

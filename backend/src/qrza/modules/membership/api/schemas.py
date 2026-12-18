@@ -118,3 +118,30 @@ class InvitationListResponse(BaseModel):
 
 class AcceptInvitationRequest(_Body):
     token: str = Field(min_length=1, max_length=4 * TOKEN_LENGTH)
+
+
+class OfferTransferRequest(_Body):
+    to_user_id: uuid.UUID
+
+
+class TransferPersonResponse(BaseModel):
+    id: uuid.UUID
+    # None once the person is no longer an active member.
+    display_name: str | None
+
+
+class TransferResponse(BaseModel):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    from_user: TransferPersonResponse
+    to_user: TransferPersonResponse
+    status: Literal["pending", "accepted", "declined", "cancelled", "expired"]
+    expires_at: datetime
+    created_at: datetime
+    responded_at: datetime | None
+
+
+class PendingTransferResponse(BaseModel):
+    """The pending offer, for the Owner and its target; null for everyone else."""
+
+    transfer: TransferResponse | None
