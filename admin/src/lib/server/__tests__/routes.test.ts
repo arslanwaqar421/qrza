@@ -263,8 +263,15 @@ describe("/api/bff proxy", () => {
     expect(forwarded).toEqual(['"3"', null, null]);
   });
 
-  it("has no PUT handler", () => {
-    expect("PUT" in proxy).toBe(false);
+  it("forwards an expense edit as PUT", async () => {
+    const api = mockApi(() => json(200, {}));
+    const response = await proxy.PUT(
+      request("/api/bff/x", { method: "PUT", cookies: { qrza_at: "a" }, headers: { ...WRITE, "if-match": '"2"' }, body: "{}" }),
+      params(["x"]),
+    );
+    expect(response.status).toBe(200);
+    expect(api.requests[0].method).toBe("PUT");
+    expect(new Headers(api.requests[0].init.headers).get("if-match")).toBe('"2"');
   });
 
   it("refuses an auth path, a traversal and a cross-site write", async () => {

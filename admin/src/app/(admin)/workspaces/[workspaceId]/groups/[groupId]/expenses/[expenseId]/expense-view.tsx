@@ -57,7 +57,7 @@ export function ExpenseView() {
       </p>
       <ExpenseDetails expense={load.data} />
       <History path={`${path}/history${readQuery}`} revision={load.data.revision_no} />
-      <Reverse expense={load.data} path={path} onReversed={reload} />
+      <Changes expense={load.data} path={path} onReversed={reload} />
     </section>
   );
 }
@@ -177,7 +177,7 @@ function History({ path, revision }: { path: string; revision: number }) {
   );
 }
 
-function Reverse({ expense, path, onReversed }: { expense: Expense; path: string; onReversed: () => void }) {
+function Changes({ expense, path, onReversed }: { expense: Expense; path: string; onReversed: () => void }) {
   const { workspace } = useWorkspace();
   const { group, oversight } = useGroup();
   const account = useAccount();
@@ -207,17 +207,22 @@ function Reverse({ expense, path, onReversed }: { expense: Expense; path: string
   }
 
   return (
-    <form onSubmit={reverse} className="stack card danger-zone" aria-label="Reverse expense">
-      <label>
-        Why reverse it?
-        <textarea name="reason" required maxLength={500} rows={2} />
-      </label>
-      {error !== null && <ErrorText error={error} />}
-      <div className="row">
-        <button type="submit" className="secondary" disabled={busy}>
-          Reverse expense
-        </button>
-      </div>
-    </form>
+    <>
+      <p>
+        <Link href={`/workspaces/${workspace.id}/groups/${group.id}/expenses/${expense.id}/edit`}>Edit expense</Link>
+      </p>
+      <form onSubmit={reverse} className="stack card danger-zone" aria-label="Reverse expense">
+        <label>
+          Why reverse it?
+          <textarea name="reason" required maxLength={500} rows={2} />
+        </label>
+        {error !== null && <ErrorText error={error} />}
+        <div className="row">
+          <button type="submit" className="secondary" disabled={busy}>
+            Reverse expense
+          </button>
+        </div>
+      </form>
+    </>
   );
 }

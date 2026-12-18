@@ -3,7 +3,7 @@
 import Link from "next/link";
 
 import { ErrorText } from "@/components/error-text";
-import { useGroup } from "@/lib/client/group";
+import { useCanRecordExpense, useGroup } from "@/lib/client/group";
 import { formatAmount } from "@/lib/client/money";
 import type { ExpenseSummary, Page } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
@@ -19,10 +19,16 @@ export function Expenses() {
   const { load } = useLoad<Page<ExpenseSummary>>(`/workspaces/${workspace.id}/groups/${group.id}/expenses${query}`);
   const base = `/workspaces/${workspace.id}/groups/${group.id}/expenses`;
   const view = oversight ? "?view=oversight" : "";
+  const canAdd = useCanRecordExpense();
 
   return (
     <section className="stack">
       <h3>Expenses</h3>
+      {canAdd && (
+        <p>
+          <Link href={`${base}/new`}>Add an expense</Link>
+        </p>
+      )}
       {load.state === "loading" && <p className="muted">Loading…</p>}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" && load.data.items.length === 0 && <p className="muted">No expenses yet.</p>}
