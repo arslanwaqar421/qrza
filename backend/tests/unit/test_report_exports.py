@@ -10,12 +10,13 @@ from datetime import date
 from typing import Any
 
 import pytest
-from celery.exceptions import Retry
+from celery.exceptions import Retry, SoftTimeLimitExceeded
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from qrza import worker
 from qrza.core.storage import StorageError
 from qrza.modules.reporting.domain.exports import (
+    Table,
     download_name,
     report_tables,
     safe_cell,
@@ -139,8 +140,11 @@ def test_a_csv_export_holds_each_table_and_neutralises_formulas() -> None:
         (" \t@A1", "' \t@A1"),
         ("\n+1", "'\n+1"),
         ("  Rent", "  Rent"),
-        ("-12.50", "-12.50"),
-        ("-7", "-7"),
+        # Text is neutralised even when it looks like a number: only numeric
+        # columns keep numbers (see below).
+        ("-12.50", "'-12.50"),
+        ("-7", "'-7"),
+        ("-١٢", "'-١٢"),  # Arabic-Indic digits
         ("Rent", "Rent"),
         ("", ""),
     ],
@@ -311,3 +315,61 @@ def test_other_database_errors_are_not_retried(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(task, "retry", lambda **options: asked.append(options))
     assert task.apply(kwargs=KWARGS).state == "FAILURE"
     assert (asked, failed) == ([], ["build_failed"])
+
+
+def test_numbers_are_exempt_by_column_not_by_content() -> None:
+    tables = [
+        Table(
+            "People",
+            ("person", "net"),
+            [("-5.00", "-5.00"), ("-١٢", "-١٢"), ("=1+2", "=1+2"), ("Ali", "7")],
+            frozenset({1}),
+        )
+    ]
+    rows = list(csv.reader(io.StringIO(to_csv(tables).decode("utf-8-sig"), newline="")))
+    assert rows[2:] == [
+        ["'-5.00", "-5.00"],
+        # A numeric column still neutralises whatever is not an ASCII number.
+        ["'-١٢", "'-١٢"],
+        ["'=1+2", "'=1+2"],
+        ["Ali", "7"],
+    ]
+
+
+def test_every_numeric_column_holds_only_server_written_numbers() -> None:
+    number = re.compile(r"-?[0-9]+(\.[0-9]+)?", re.ASCII)
+    for table in report_tables("group", REPORT):
+        for row in table.rows:
+            for i in table.numeric:
+                assert number.fullmatch(row[i]), (table.title, row)
+        if table.title == "People":
+            assert table.numeric == frozenset({1, 2, 3})
+
+
+def test_the_export_task_has_a_time_limit() -> None:
+    task = celery_app.tasks["qrza.build_export"]
+    assert (task.soft_time_limit, task.time_limit) == (
+        worker.EXPORT_SOFT_TIME_LIMIT,
+        worker.EXPORT_TIME_LIMIT,
+    )
+    assert worker.EXPORT_SOFT_TIME_LIMIT < worker.EXPORT_TIME_LIMIT
+
+
+def test_a_build_past_its_soft_time_limit_fails_the_export(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def slow(job: ExportJob) -> None:
+        raise SoftTimeLimitExceeded
+
+    failed: list[tuple[ExportJob, str]] = []
+
+    async def fail(job: ExportJob, code: str) -> None:
+        failed.append((job, code))
+
+    monkeypatch.setattr(worker, "_export", slow)
+    monkeypatch.setattr(worker, "_export_failed", fail)
+    task = celery_app.tasks["qrza.build_export"]
+    asked: list[dict[str, Any]] = []
+    monkeypatch.setattr(task, "retry", lambda **options: asked.append(options))
+    assert task.apply(kwargs=KWARGS).state == "SUCCESS"
+    assert (asked, failed) == ([], [(JOB, "build_timed_out")])

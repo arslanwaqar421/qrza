@@ -20,7 +20,13 @@
 3. ``export_status`` shows the requester (only them: anyone else finds nothing)
    where it is, with a 5-minute download link once ready, until it expires. One
    queued or running for over ``OPEN_EXPORT_MINUTES`` (its worker died or gave
-   up without marking it) shows as failed with ``build_timed_out``.
+   up without marking it) shows as failed with ``build_timed_out``. Before it
+   signs a link it checks again, as at request time, that the caller may still
+   read that report: one who lost access since (demoted, left the group, lost
+   oversight) sees the export failed with ``access_lost``, and gets no link.
+
+A report statement that runs out of time (``ReportTimeoutError``) fails the
+build with ``report_timeout``.
 
 Download links, object keys and report contents are never logged.
 """
@@ -42,6 +48,7 @@ from qrza.modules.reporting.domain.errors import (
     ExportNotFoundError,
     ReportError,
     ReportForbiddenError,
+    ReportTimeoutError,
     TooManyExportsError,
 )
 from qrza.modules.reporting.domain.exports import (
@@ -52,6 +59,7 @@ from qrza.modules.reporting.domain.exports import (
     MAX_EXPORT_BYTES,
     MAX_OPEN_EXPORTS,
     OPEN_EXPORT_MINUTES,
+    REPORT_TIMEOUT,
     TOO_LARGE,
     Report,
     download_name,
@@ -146,6 +154,23 @@ async def _check_access(scope: WorkspaceScope, ask: ExportAsk) -> None:
             await visible_group(scope, ask.group_id)
 
 
+async def _still_allowed(scope: WorkspaceScope, row: repo.ExportRow) -> bool:
+    """Whether the caller may still read the report the export holds, checked
+    exactly as when they asked for it."""
+    ask = ExportAsk(
+        scope=row.scope,
+        file_format=row.format,
+        group_id=row.group_id,
+        period=Period(row.date_from, row.date_to),
+        oversight=row.oversight,
+    )
+    try:
+        await _check_access(scope, ask)
+    except (ReportError, GroupsError):
+        return False
+    return True
+
+
 async def request_export(scope: WorkspaceScope, ask: ExportAsk) -> ExportJob:
     await _check_access(scope, ask)
     session = scope.session
@@ -187,6 +212,8 @@ async def export_status(
     seconds = min(DOWNLOAD_URL_SECONDS, int((row.expires_at - now).total_seconds()))
     if seconds < 1:
         return replace(found, status="expired")
+    if not await _still_allowed(scope, row):
+        return replace(found, status="failed", error_code=ACCESS_LOST)
     name = download_name(row.scope, Period(row.date_from, row.date_to), row.format)
     url = storage.presign_get(row.object_key, CONTENT_TYPES[row.format], name, seconds)
     return replace(found, download_url=url, download_expires_at=now + timedelta(seconds=seconds))
@@ -232,8 +259,9 @@ async def build_export(sessions: Sessions, storage: ObjectStorage, job: ExportJo
                 raise ReportForbiddenError
             scope = WorkspaceScope(session, job.user_id, job.workspace_id, role)
             report = await _report(scope, row)
-    except (ReportError, GroupsError):
-        await fail_export(sessions, job, ACCESS_LOST)
+    except (ReportError, GroupsError) as error:
+        lost = not isinstance(error, ReportTimeoutError)
+        await fail_export(sessions, job, ACCESS_LOST if lost else REPORT_TIMEOUT)
         return "failed"
     data = render(row.format, report_tables(row.scope, report))
     if len(data) > MAX_EXPORT_BYTES:

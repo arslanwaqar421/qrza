@@ -15,7 +15,8 @@ insert, and refuses any change to the request afterwards.
 
 Transitions, each only in a transaction that set ``app.export_build`` to ``on``
 (transaction local), which only the worker's build does, as the files check
-does with ``app.file_check`` (migration 0019). qrza_app never runs SQL a client
+does with ``app.file_check`` (migration 0019), and the API when it could not queue
+a build (to fail it at once). qrza_app never runs SQL a client
 wrote, so the setting marks the one code path allowed to make the move; it is
 not a secret. Even a forged move only touches the caller's own export.
 
@@ -29,6 +30,12 @@ Reading and changing: only the requester, in the workspace in context.
 Inserting also needs them to be an active member there. Updating does not, so
 the worker can still mark the export of someone who has left as failed.
 Reports have no user, so qrza_readonly gets nothing.
+
+Indexes for the reports themselves (migration 0005 indexes expenses by group
+only, and settlements by debt and group): expenses by workspace and date, for
+the workspace and personal reports, which read every group's; and completed
+settlements by payer and by recipient, for the payments in the personal report.
+Each report statement also has a time limit (``repo.reports``).
 
 Known follow-up: qrza_app deletes nothing, so old rows stay; their objects
 under ``exports/`` expire with the bucket's lifecycle rule.
@@ -78,6 +85,15 @@ CREATE TABLE qrza.report_exports (
 );
 CREATE INDEX ix_report_exports_requester ON qrza.report_exports
     (requested_by, workspace_id, created_at) WHERE status IN ('queued', 'running');
+"""
+
+REPORT_INDEXES_SQL = """
+CREATE INDEX ix_expenses_workspace_date ON qrza.expenses (workspace_id, expense_date)
+    WHERE status = 'active';
+CREATE INDEX ix_settlements_payer_completed ON qrza.settlements
+    (workspace_id, payer_user_id, completed_at) WHERE status = 'completed';
+CREATE INDEX ix_settlements_recipient_completed ON qrza.settlements
+    (workspace_id, recipient_user_id, completed_at) WHERE status = 'completed';
 """
 
 # Runs as the caller.
@@ -155,6 +171,7 @@ def _run(script: str) -> None:
 
 
 def upgrade() -> None:
+    _run(REPORT_INDEXES_SQL)
     _run(TABLE_SQL)
     op.execute("ALTER TABLE qrza.report_exports ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE qrza.report_exports FORCE ROW LEVEL SECURITY")
@@ -171,3 +188,6 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.execute("DROP TABLE qrza.report_exports")
     op.execute("DROP FUNCTION app.guard_report_export()")
+    op.execute("DROP INDEX qrza.ix_settlements_recipient_completed")
+    op.execute("DROP INDEX qrza.ix_settlements_payer_completed")
+    op.execute("DROP INDEX qrza.ix_expenses_workspace_date")

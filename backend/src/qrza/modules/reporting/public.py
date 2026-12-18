@@ -11,7 +11,11 @@ it gives up on one.
 
 from qrza.modules.reporting.api.exports import router as exports_router
 from qrza.modules.reporting.api.routes import router
-from qrza.modules.reporting.domain.exports import BUILD_FAILED, STORAGE_UNAVAILABLE
+from qrza.modules.reporting.domain.exports import (
+    BUILD_FAILED,
+    BUILD_TIMED_OUT,
+    STORAGE_UNAVAILABLE,
+)
 from qrza.modules.reporting.service.exports import (
     BUILD_TASK,
     EXPORT_QUEUE,
@@ -25,6 +29,7 @@ from qrza.modules.reporting.service.exports import (
 __all__ = [
     "BUILD_FAILED",
     "BUILD_TASK",
+    "BUILD_TIMED_OUT",
     "EXPORT_QUEUE",
     "STORAGE_UNAVAILABLE",
     "CeleryExportQueue",
