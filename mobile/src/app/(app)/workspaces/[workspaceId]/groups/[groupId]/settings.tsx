@@ -6,13 +6,12 @@ import { messageFor } from "../../../../../../api/errors";
 import {
   archiveGroup,
   canManageGroup,
-  getGroup,
   GROUP_DESCRIPTION_MAX,
   GROUP_NAME_MAX,
   groupChangesFrom,
+  loadGroupWithWorkspace,
   updateGroup,
 } from "../../../../../../api/groups";
-import { getWorkspace } from "../../../../../../api/workspaces";
 import { descriptionError, nameError } from "../../../../../../data/textRules";
 import { useQuery } from "../../../../../../data/useQuery";
 import { Button } from "../../../../../../ui/Button";
@@ -29,13 +28,7 @@ export default function GroupSettings() {
     groupId: string;
   }>();
   const load = useCallback(
-    async (signal: AbortSignal) => {
-      const [workspace, group] = await Promise.all([
-        getWorkspace(workspaceId, signal),
-        getGroup(workspaceId, groupId, signal),
-      ]);
-      return { workspace, group };
-    },
+    (signal: AbortSignal) => loadGroupWithWorkspace(workspaceId, groupId, signal),
     [workspaceId, groupId],
   );
   const query = useQuery(load);
@@ -132,9 +125,11 @@ export default function GroupSettings() {
       >
         {group && !manageable ? (
           <Text style={styles.muted}>
-            {group.status === "archived"
-              ? "This group is archived, so it can't be changed."
-              : "Only the group's managers can change it."}
+            {workspace?.status === "archived"
+              ? "This workspace is archived, so it can't be changed."
+              : group.status === "archived"
+                ? "This group is archived, so it can't be changed."
+                : "Only the group's managers can change it."}
           </Text>
         ) : null}
         {group && manageable ? (
@@ -145,7 +140,8 @@ export default function GroupSettings() {
               value={name}
               onChangeText={setName}
               error={errors.name}
-              maxLength={GROUP_NAME_MAX}
+              // maxLength counts UTF-16 units (an emoji is two); the validators count characters.
+              maxLength={GROUP_NAME_MAX * 2}
               editable={busy === null}
             />
             <TextField
@@ -153,7 +149,7 @@ export default function GroupSettings() {
               value={description}
               onChangeText={setDescription}
               error={errors.description}
-              maxLength={GROUP_DESCRIPTION_MAX}
+              maxLength={GROUP_DESCRIPTION_MAX * 2}
               editable={busy === null}
             />
             <Button

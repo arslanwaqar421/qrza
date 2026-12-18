@@ -78,7 +78,8 @@ export default function NewWorkspace() {
         value={name}
         onChangeText={setName}
         error={errors.name}
-        maxLength={WORKSPACE_NAME_MAX}
+        // maxLength counts UTF-16 units (an emoji is two); the validators count characters.
+        maxLength={WORKSPACE_NAME_MAX * 2}
         editable={!busy}
       />
       <TextField
@@ -86,7 +87,7 @@ export default function NewWorkspace() {
         value={description}
         onChangeText={setDescription}
         error={errors.description}
-        maxLength={WORKSPACE_DESCRIPTION_MAX}
+        maxLength={WORKSPACE_DESCRIPTION_MAX * 2}
         editable={!busy}
       />
       <Choice

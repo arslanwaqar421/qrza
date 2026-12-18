@@ -90,6 +90,16 @@ function serve(workspace: Workspace, groups: Group[], extra?: Handler) {
   };
 }
 
+type Fiber = { memoizedProps?: { onPress?: () => void }; return: Fiber | null };
+
+/** The nearest onPress above a host element, as RNTL's own fireEvent finds it. */
+function pressHandler(element: unknown): () => void {
+  let fiber = (element as { unstable_fiber: Fiber | null }).unstable_fiber;
+  while (fiber && !fiber.memoizedProps?.onPress) fiber = fiber.return;
+  if (!fiber?.memoizedProps?.onPress) throw new Error("no onPress handler");
+  return fiber.memoizedProps.onPress;
+}
+
 const posted = (method: string) =>
   mockSession.authorized.mock.calls.find(([, o]) => o?.method === method);
 
@@ -112,6 +122,16 @@ describe("groups API and rules", () => {
     expect(found.map((g) => g.id)).toEqual(["g1", "g2"]);
     expect(calls).toBe(2);
     expect(mockSession.authorized.mock.calls[0][0]).toBe("/workspaces/w%2F1/groups");
+  });
+
+  it("stops after 10 pages when the next page never ends", async () => {
+    mockApi.handler = (_path, options) => ({
+      items: [{ ...trip, id: `g${String(options.query?.offset)}` }],
+      next_offset: Number(options.query?.offset ?? 0) + 200,
+    });
+    const found = await listGroups("w1");
+    expect(found).toHaveLength(10);
+    expect(mockSession.authorized).toHaveBeenCalledTimes(10);
   });
 
   it("offers group actions by role", () => {
@@ -152,6 +172,29 @@ describe("groups on the workspace screen", () => {
     expect(await screen.findByText("Jeep and hotel")).toBeTruthy();
   });
 
+  it("keeps the workspace usable when groups fail to load", async () => {
+    let fail = true;
+    serve(workspaceAs("member"), [trip], (path, options) => {
+      if (path === "/workspaces/w1/groups" && !options.method && fail) {
+        throw new ApiError(503, "service_unavailable", null);
+      }
+      return undefined;
+    });
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1" });
+    expect(await screen.findByText("QRZA is busy right now. Try again shortly.")).toBeTruthy();
+    expect(screen.getByText("Flat 4B")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Members" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Hunza trip/ })).toBeNull();
+    fail = false;
+    await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: /Hunza trip/ })).toBeTruthy();
+    expect(screen.queryByText("QRZA is busy right now. Try again shortly.")).toBeNull();
+    const workspaceLoads = mockSession.authorized.mock.calls.filter(
+      ([path]) => path === "/workspaces/w1",
+    );
+    expect(workspaceLoads).toHaveLength(1);
+  });
+
   it("doesn't offer a new group to Viewers", async () => {
     serve(workspaceAs("viewer"), []);
     await renderRouter("src/app", { initialUrl: "/workspaces/w1" });
@@ -174,6 +217,31 @@ describe("new group", () => {
     await fireEvent.press(screen.getByRole("button", { name: "Create group" }));
     await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g9"));
     expect(posted("POST")?.[1]?.body).toEqual({ name: "Rent", description: null });
+  });
+
+  it("sends one request when Create group is pressed twice", async () => {
+    const created = { ...trip, id: "g9", name: "Rent", description: null };
+    let answer: (group: Group) => void = () => {};
+    const pending = new Promise<Group>((resolve) => {
+      answer = resolve;
+    });
+    serve(workspaceAs("member"), [trip, created], (path, options) =>
+      path === "/workspaces/w1/groups" && options.method === "POST" ? pending : undefined,
+    );
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/new" });
+    await fireEvent.changeText(screen.getByLabelText("Name"), "Rent");
+    // Two RNTL presses in flight overlap their act() scopes, so call the button's handler
+    // twice inside one act, before React re-renders it as busy.
+    const onPress = pressHandler(screen.getByRole("button", { name: "Create group" }));
+    await act(async () => {
+      onPress();
+      onPress();
+    });
+    expect(mockSession.authorized.mock.calls.filter(([, o]) => o?.method === "POST")).toHaveLength(
+      1,
+    );
+    await act(async () => answer(created));
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g9"));
   });
 
   it("shows the app's words when creating is refused", async () => {
@@ -211,6 +279,29 @@ describe("group settings", () => {
     expect(posted("PATCH")?.[0]).toBe("/workspaces/w1/groups/g1");
   });
 
+  it("goes back without a request when nothing changed", async () => {
+    serve(workspaceAs("member"), [trip]);
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await fireEvent.press(await screen.findByRole("button", { name: "Group settings" }));
+    const name = await screen.findByLabelText("Name");
+    await waitFor(() => expect(name.props.value).toBe("Hunza trip"));
+    await fireEvent.press(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1"));
+    expect(posted("PATCH")).toBeUndefined();
+  });
+
+  it("clears the description with null", async () => {
+    serve(workspaceAs("member"), [trip], (path, options) =>
+      options.method === "PATCH" ? { ...trip, description: null } : undefined,
+    );
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/settings" });
+    const description = await screen.findByLabelText("Description (optional)");
+    await waitFor(() => expect(description.props.value).toBe("Jeep and hotel"));
+    await fireEvent.changeText(description, "");
+    await fireEvent.press(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(posted("PATCH")?.[1]?.body).toEqual({ description: null }));
+  });
+
   it("archives after confirming and returns to the workspace", async () => {
     serve(workspaceAs("member"), [trip], (path, options) =>
       path === "/workspaces/w1/groups/g1/archive" && options.method === "POST"
@@ -240,7 +331,9 @@ describe("group settings", () => {
     await act(async () => {
       await buttons.find((b) => b.style === "destructive")?.onPress?.();
     });
-    expect(await screen.findByText("There are open balances to settle first.")).toBeTruthy();
+    expect(
+      await screen.findByText("Open balances have to be settled or written off first."),
+    ).toBeTruthy();
     expect(screen).toHavePathname("/workspaces/w1/groups/g1/settings");
   });
 
@@ -248,5 +341,14 @@ describe("group settings", () => {
     serve(workspaceAs("member"), [{ ...trip, status: "archived" }]);
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/settings" });
     expect(await screen.findByText("This group is archived, so it can't be changed.")).toBeTruthy();
+  });
+
+  it("says an archived workspace can't be changed", async () => {
+    serve(workspaceAs("member", { status: "archived" }), [trip]);
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/settings" });
+    expect(
+      await screen.findByText("This workspace is archived, so it can't be changed."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
   });
 });

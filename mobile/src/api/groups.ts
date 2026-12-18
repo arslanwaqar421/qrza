@@ -2,7 +2,7 @@
 
 import { session } from "../auth/session";
 import { segment } from "./http";
-import type { Page, Workspace } from "./workspaces";
+import { getWorkspace, type Page, type Workspace } from "./workspaces";
 
 export type Group = {
   id: string;
@@ -48,6 +48,19 @@ export async function listGroups(workspaceId: string, signal?: AbortSignal): Pro
 
 export function getGroup(workspaceId: string, groupId: string, signal?: AbortSignal) {
   return session.authorized<Group>(groupPath(workspaceId, groupId), { signal });
+}
+
+/** A group with the workspace it belongs to, which decides what can be done with it. */
+export async function loadGroupWithWorkspace(
+  workspaceId: string,
+  groupId: string,
+  signal?: AbortSignal,
+): Promise<{ workspace: Workspace; group: Group }> {
+  const [workspace, group] = await Promise.all([
+    getWorkspace(workspaceId, signal),
+    getGroup(workspaceId, groupId, signal),
+  ]);
+  return { workspace, group };
 }
 
 export function createGroup(workspaceId: string, body: NewGroup): Promise<Group> {

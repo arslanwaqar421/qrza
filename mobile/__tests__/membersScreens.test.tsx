@@ -148,7 +148,7 @@ describe("members list", () => {
     await fireEvent.press(await screen.findByRole("button", { name: "Leave workspace" }));
     await pressDestructive(alert);
     expect(
-      await screen.findByText("There are open balances to settle first."),
+      await screen.findByText("Open balances have to be settled or written off first."),
     ).toBeTruthy();
     expect(screen).toHavePathname("/workspaces/w1/members");
   });

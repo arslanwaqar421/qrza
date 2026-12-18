@@ -15,19 +15,19 @@ import { colors, space } from "../../../../ui/theme";
 export default function WorkspaceHome() {
   const router = useRouter();
   const { workspaceId = "" } = useLocalSearchParams<{ workspaceId: string }>();
-  const load = useCallback(
-    async (signal: AbortSignal) => {
-      const [workspace, groups] = await Promise.all([
-        getWorkspace(workspaceId, signal),
-        listGroups(workspaceId, signal),
-      ]);
-      return { workspace, groups };
-    },
+  const loadWorkspace = useCallback(
+    (signal: AbortSignal) => getWorkspace(workspaceId, signal),
     [workspaceId],
   );
-  const query = useQuery(load);
-  const workspace = query.data?.workspace;
-  const groups = query.data?.groups ?? [];
+  // Groups load on their own, so a failure there leaves the rest of the screen usable.
+  const loadGroups = useCallback(
+    (signal: AbortSignal) => listGroups(workspaceId, signal),
+    [workspaceId],
+  );
+  const query = useQuery(loadWorkspace);
+  const groupsQuery = useQuery(loadGroups);
+  const workspace = query.data;
+  const groups = groupsQuery.data ?? [];
   const policy = POLICY_OPTIONS.find((option) => option.value === workspace?.settlement_policy);
 
   return (
@@ -50,31 +50,38 @@ export default function WorkspaceHome() {
                 <Text style={styles.archived}>Archived: read only</Text>
               ) : null}
             </View>
-            <Text style={styles.heading}>Groups</Text>
-            {groups.length === 0 ? (
-              <Text style={styles.muted}>
-                {canCreateGroup(workspace)
-                  ? "No groups yet. Start one for a trip, a flat or a shared bill."
-                  : "You're not in any groups here yet."}
-              </Text>
-            ) : (
-              <View style={styles.list}>
-                {groups.map((group) => (
-                  <Row
-                    key={group.id}
-                    title={group.name}
-                    subtitle={group.description ?? undefined}
-                    detail={group.status === "archived" ? "Archived" : undefined}
-                    onPress={() =>
-                      router.push({
-                        pathname: "/workspaces/[workspaceId]/groups/[groupId]",
-                        params: { workspaceId: workspace.id, groupId: group.id },
-                      })
-                    }
-                  />
-                ))}
-              </View>
-            )}
+            <Text style={styles.heading} accessibilityRole="header">Groups</Text>
+            <Loadable
+              loading={groupsQuery.loading}
+              error={groupsQuery.error}
+              hasData={groupsQuery.data !== undefined}
+              onRetry={groupsQuery.reload}
+            >
+              {groups.length === 0 ? (
+                <Text style={styles.muted}>
+                  {canCreateGroup(workspace)
+                    ? "No groups yet. Start one for a trip, a flat or a shared bill."
+                    : "You're not in any groups here yet."}
+                </Text>
+              ) : (
+                <View style={styles.list}>
+                  {groups.map((group) => (
+                    <Row
+                      key={group.id}
+                      title={group.name}
+                      subtitle={group.description ?? undefined}
+                      detail={group.status === "archived" ? "Archived" : undefined}
+                      onPress={() =>
+                        router.push({
+                          pathname: "/workspaces/[workspaceId]/groups/[groupId]",
+                          params: { workspaceId: workspace.id, groupId: group.id },
+                        })
+                      }
+                    />
+                  ))}
+                </View>
+              )}
+            </Loadable>
             {canCreateGroup(workspace) ? (
               <Button
                 title="New group"
@@ -86,7 +93,7 @@ export default function WorkspaceHome() {
                 }
               />
             ) : null}
-            <Text style={styles.heading}>Workspace</Text>
+            <Text style={styles.heading} accessibilityRole="header">Workspace</Text>
             <View style={styles.list}>
               <Row title="Your role" detail={ROLE_LABELS[workspace.role]} />
               <Row title="Currency" detail={workspace.base_currency} />

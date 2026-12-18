@@ -2,8 +2,7 @@ import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
-import { canManageGroup, getGroup } from "../../../../../../api/groups";
-import { getWorkspace } from "../../../../../../api/workspaces";
+import { canManageGroup, loadGroupWithWorkspace } from "../../../../../../api/groups";
 import { useQuery } from "../../../../../../data/useQuery";
 import { Button } from "../../../../../../ui/Button";
 import { Loadable } from "../../../../../../ui/Loadable";
@@ -18,13 +17,7 @@ export default function GroupHome() {
     groupId: string;
   }>();
   const load = useCallback(
-    async (signal: AbortSignal) => {
-      const [workspace, group] = await Promise.all([
-        getWorkspace(workspaceId, signal),
-        getGroup(workspaceId, groupId, signal),
-      ]);
-      return { workspace, group };
-    },
+    (signal: AbortSignal) => loadGroupWithWorkspace(workspaceId, groupId, signal),
     [workspaceId, groupId],
   );
   const query = useQuery(load);

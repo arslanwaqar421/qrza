@@ -66,7 +66,8 @@ export default function NewGroup() {
         value={name}
         onChangeText={setName}
         error={errors.name}
-        maxLength={GROUP_NAME_MAX}
+        // maxLength counts UTF-16 units (an emoji is two); the validators count characters.
+        maxLength={GROUP_NAME_MAX * 2}
         editable={!busy}
       />
       <TextField
@@ -74,7 +75,7 @@ export default function NewGroup() {
         value={description}
         onChangeText={setDescription}
         error={errors.description}
-        maxLength={GROUP_DESCRIPTION_MAX}
+        maxLength={GROUP_DESCRIPTION_MAX * 2}
         editable={!busy}
       />
       <Button title="Create group" onPress={submit} busy={busy} disabled={busy} />

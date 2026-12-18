@@ -66,7 +66,7 @@ const MESSAGES = new Map<string, string>(
     currency_locked: "The currency can't change once the workspace has expenses.",
     personal_workspace: "Your personal workspace can't be archived or shared.",
     owner_cannot_leave: "The Owner can't leave or be removed from the workspace.",
-    open_balances: "There are open balances to settle first.",
+    open_balances: "Open balances have to be settled or written off first.",
     group_archived: "This group is archived, so it can't be changed.",
     already_participant: "This person is already in the group.",
     not_workspace_member: "Only members of this workspace can be added to a group.",
