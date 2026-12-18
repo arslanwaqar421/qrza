@@ -16,9 +16,13 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-# Only while the user is an active member of the notification's workspace: someone
-# removed (or who left) sees none of its notifications, until they rejoin.
-_IN_MY_WORKSPACE = "(n.workspace_id IS NULL OR app.is_active_member(n.workspace_id, n.user_id))"
+# Only while the user is an active member of the notification's workspace, or an
+# external participant in one of its groups: someone removed (or who left) sees
+# none of its notifications, until they rejoin.
+_IN_MY_WORKSPACE = (
+    "(n.workspace_id IS NULL OR app.is_active_member(n.workspace_id, n.user_id)"
+    " OR app.takes_part_in_workspace(n.workspace_id))"
+)
 # A category the user turned off for in_app stays out of the inbox and the count.
 _SHOWN = (
     f"n.user_id = app.current_user_id() AND {_IN_MY_WORKSPACE}"  # noqa: S608 - constants only
@@ -161,12 +165,13 @@ async def caused(session: AsyncSession) -> list[tuple[uuid.UUID, uuid.UUID]]:
 
 async def own(session: AsyncSession, notification_id: uuid.UUID) -> NotificationRow | None:
     """One of the caller's notifications, whatever their in_app preference; None
-    once they are no longer an active member of its workspace."""
+    once they are neither an active member of its workspace nor an active
+    participant in one of its groups."""
     result = await session.execute(
         text(
             f"SELECT {_COLUMNS} FROM notifications n"  # noqa: S608
             " WHERE n.id = :id AND n.user_id = app.current_user_id()"
-            " AND (n.workspace_id IS NULL OR app.is_active_member(n.workspace_id, n.user_id))"
+            f" AND {_IN_MY_WORKSPACE}"
         ),
         {"id": notification_id},
     )
