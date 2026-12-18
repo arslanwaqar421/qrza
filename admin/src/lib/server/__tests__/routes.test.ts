@@ -247,6 +247,22 @@ describe("/api/bff proxy", () => {
     expect(removed.status).toBe(204);
   });
 
+  it("forwards an expense ETag as If-Match and drops anything else", async () => {
+    const api = mockApi(() => json(200, {}, { etag: '"4"' }));
+    const cookies = { qrza_at: "a" };
+    const send = (ifMatch: string) =>
+      proxy.POST(
+        request("/api/bff/x/reverse", { method: "POST", cookies, headers: { ...WRITE, "if-match": ifMatch }, body: "{}" }),
+        params(["x", "reverse"]),
+      );
+    const sent = await send('"3"');
+    expect(sent.headers.get("etag")).toBe('"4"');
+    await send("*");
+    await send('"3", "4"');
+    const forwarded = api.requests.map((call) => new Headers(call.init.headers).get("if-match"));
+    expect(forwarded).toEqual(['"3"', null, null]);
+  });
+
   it("has no PUT handler", () => {
     expect("PUT" in proxy).toBe(false);
   });

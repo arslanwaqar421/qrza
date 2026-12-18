@@ -207,7 +207,7 @@ function Reverse({ expense, path, onReversed }: { expense: Expense; path: string
   }
 
   return (
-    <form onSubmit={reverse} className="stack danger-zone" aria-label="Reverse expense">
+    <form onSubmit={reverse} className="stack card danger-zone" aria-label="Reverse expense">
       <label>
         Why reverse it?
         <textarea name="reason" required maxLength={500} rows={2} />
