@@ -21,6 +21,7 @@ from qrza.core.signing_keys import SigningKeys, generate_signing_keys, load_conf
 from qrza.health.api import router as health_router
 from qrza.modules.auth.public import PasswordWork
 from qrza.modules.auth.public import router as auth_router
+from qrza.modules.expenses.public import router as expenses_router
 from qrza.modules.groups.public import router as groups_router
 from qrza.modules.membership.public import router as membership_router
 from qrza.modules.tenancy.public import router as tenancy_router
@@ -117,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api_v1.include_router(tenancy_router)
     api_v1.include_router(membership_router)
     api_v1.include_router(groups_router)
+    api_v1.include_router(expenses_router)
     app.include_router(api_v1)
 
     return app

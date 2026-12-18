@@ -55,8 +55,8 @@ class _Rows:
     debts: list[repo.DebtRow]
 
 
-_CURRENCY_MESSAGE = "the expense must be in the workspace currency"
-_PARTICIPANT_MESSAGE = "everyone on an expense must be an active participant of its group"
+CURRENCY_MESSAGE = "the expense must be in the workspace currency"
+PARTICIPANT_MESSAGE = "everyone on an expense must be an active participant of its group"
 
 
 async def post_expense(
@@ -77,7 +77,7 @@ async def post_expense(
         if session_workspace != workspace_id:
             raise ExpenseNotFoundError
         if currency is not None and currency != draft.amount.currency:
-            raise InvalidExpenseError(_CURRENCY_MESSAGE)
+            raise InvalidExpenseError(CURRENCY_MESSAGE)
         await repo.insert_expense(session, revision, group_id)
         await repo.insert_revision(session, revision, rows.payers, rows.splits)
         await repo.insert_debts(session, revision, group_id, rows.debts)
@@ -112,7 +112,7 @@ async def edit_expense(
     async with translated():
         current = await _current(session, expense_id, expected_revision)
         if draft.amount.currency != current.currency:
-            raise InvalidExpenseError(_CURRENCY_MESSAGE)
+            raise InvalidExpenseError(CURRENCY_MESSAGE)
         revision = _revision(
             draft,
             current.workspace_id,
@@ -264,13 +264,11 @@ _CHECK_MESSAGES: dict[str, Callable[[], ExpenseError]] = {
     "a reversed expense cannot change": ExpenseReversedError,
     "revisions advance one at a time": RevisionConflictError,
     "expense currency must be the workspace currency": lambda: InvalidExpenseError(
-        _CURRENCY_MESSAGE
+        CURRENCY_MESSAGE
     ),
-    "a revision keeps the expense currency": lambda: InvalidExpenseError(_CURRENCY_MESSAGE),
-    "a debt keeps the expense currency": lambda: InvalidExpenseError(_CURRENCY_MESSAGE),
-    "everyone on an expense must be in its group": lambda: InvalidExpenseError(
-        _PARTICIPANT_MESSAGE
-    ),
+    "a revision keeps the expense currency": lambda: InvalidExpenseError(CURRENCY_MESSAGE),
+    "a debt keeps the expense currency": lambda: InvalidExpenseError(CURRENCY_MESSAGE),
+    "everyone on an expense must be in its group": lambda: InvalidExpenseError(PARTICIPANT_MESSAGE),
 }
 _CHECK_PREFIXES: tuple[tuple[str, Callable[[], ExpenseError]], ...] = (
     ("L1: ", lambda: InvalidExpenseError(_BALANCE_MESSAGE)),
