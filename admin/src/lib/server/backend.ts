@@ -3,7 +3,7 @@ import type { NextRequest } from "next/server";
 import { apiBaseUrl, forwardClientIp } from "./config";
 
 /** How long the admin server waits for the API before giving up. */
-const TIMEOUT_MS = 15_000;
+export const TIMEOUT_MS = 15_000;
 
 export interface BackendCall {
   method: string;

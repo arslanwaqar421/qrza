@@ -148,6 +148,19 @@ describe("GET /api/session", () => {
     expect(response.headers.getSetCookie()).toHaveLength(0);
   });
 
+  it("stores the new pair when the call after a refresh fails", async () => {
+    mockApi((method, path) => {
+      if (path === "/api/v1/auth/refresh") return json(200, PAIR);
+      throw new TypeError("fetch failed");
+    });
+    const response = await session(request("/api/session", { cookies: { qrza_rt: "refresh-1" } }));
+    expect(response.status).toBe(502);
+    expect((await response.json()).code).toBe("api_unreachable");
+    const cookies = response.headers.getSetCookie().join("\n");
+    expect(cookies).toContain("qrza_at=access-2");
+    expect(cookies).toContain("qrza_rt=refresh-2");
+  });
+
   it("passes the API's Retry-After on with a 503", async () => {
     mockApi(() => json(429, { code: "rate_limited" }, { "retry-after": "7" }));
     const response = await session(request("/api/session", { cookies: { qrza_rt: "refresh-1" } }));
@@ -218,6 +231,40 @@ describe("/api/bff proxy", () => {
     );
     expect(response.status).toBe(503);
     expect(response.headers.getSetCookie()).toHaveLength(0);
+  });
+
+  it("stores the new pair when the retry after a refresh fails", async () => {
+    mockApi((method, path, init) => {
+      if (path === "/api/v1/auth/refresh") return json(200, PAIR);
+      if (authHeader(init) === "Bearer access-2") throw new DOMException("timed out", "TimeoutError");
+      return json(401, {});
+    });
+    const response = await proxyGet(
+      request("/api/bff/me", { cookies: { qrza_at: "access-1", qrza_rt: "refresh-1" } }),
+      params(["me"]),
+    );
+    expect(response.status).toBe(502);
+    const cookies = response.headers.getSetCookie().join("\n");
+    expect(cookies).toContain("qrza_at=access-2");
+    expect(cookies).toContain("qrza_rt=refresh-2");
+  });
+
+  it("stores the new pair when the answer after a refresh breaks off", async () => {
+    mockApi((method, path) => {
+      if (path === "/api/v1/auth/refresh") return json(200, PAIR);
+      const body = new ReadableStream({
+        start(controller) {
+          controller.error(new TypeError("terminated"));
+        },
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+    });
+    const response = await proxyGet(
+      request("/api/bff/me", { cookies: { qrza_rt: "refresh-1" } }),
+      params(["me"]),
+    );
+    expect(response.status).toBe(502);
+    expect(response.headers.getSetCookie().join("\n")).toContain("qrza_rt=refresh-2");
   });
 
   it("answers 502 for a body that is not JSON", async () => {
