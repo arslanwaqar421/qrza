@@ -8,6 +8,7 @@ import {
   EXPENSE_PAGE_MAX,
   type ExpenseSummary,
   listGroupExpenses,
+  type PersonRef,
   whyCantAddExpense,
 } from "../../../../../../api/expenses";
 import { canManageGroup, loadGroupWithWorkspace } from "../../../../../../api/groups";
@@ -21,8 +22,13 @@ import {
   removeParticipant,
 } from "../../../../../../api/participants";
 import type { Page } from "../../../../../../api/paging";
+import {
+  listSettlementsPage,
+  METHOD_LABELS,
+  STATUS_LABELS,
+} from "../../../../../../api/settlements";
 import { useSession } from "../../../../../../auth/useSession";
-import { formatDay } from "../../../../../../data/dates";
+import { formatDay, formatMoment } from "../../../../../../data/dates";
 import { myNetText } from "../../../../../../data/expenseText";
 import { direction, formatAmount, magnitude } from "../../../../../../data/money";
 import { useQuery } from "../../../../../../data/useQuery";
@@ -176,6 +182,16 @@ export default function GroupHome() {
               ) : null}
             </View>
             <Notice message={notice} />
+            <Button
+              title="Settle up"
+              variant="secondary"
+              onPress={() =>
+                router.push({
+                  pathname: "/workspaces/[workspaceId]/settle",
+                  params: { workspaceId: workspace.id, groupId: group.id },
+                })
+              }
+            />
             <GroupExpenses
               workspaceId={workspaceId}
               groupId={groupId}
@@ -253,6 +269,7 @@ export default function GroupHome() {
                 </>
               ) : null}
             </Loadable>
+            <GroupPayments workspaceId={workspaceId} groupId={groupId} myId={myId} />
             {manageable ? (
               <Button
                 title="Add people"
@@ -428,6 +445,68 @@ function GroupExpenses({
             onPress={loadMore}
             busy={loadingMore}
           />
+        ) : null}
+      </Loadable>
+    </>
+  );
+}
+
+/**
+ * The group's latest payments: who paid whom, how and where each stands. They
+ * load on their own, so a failure here keeps the rest of the group shown.
+ */
+function GroupPayments({
+  workspaceId,
+  groupId,
+  myId,
+}: {
+  workspaceId: string;
+  groupId: string;
+  myId: string | null;
+}) {
+  const load = useCallback(
+    (signal: AbortSignal) => listSettlementsPage(workspaceId, { group_id: groupId }, signal),
+    [workspaceId, groupId],
+  );
+  const query = useQuery(load);
+  const payments = (query.data?.items ?? []).filter((payment) => payment.group_id === groupId);
+  const nameOf = (person: PersonRef) =>
+    person.id === myId ? "You" : (person.display_name ?? "Former participant");
+
+  return (
+    <>
+      <Text style={styles.heading} accessibilityRole="header">
+        Payments
+      </Text>
+      <Loadable
+        loading={query.loading}
+        error={query.error}
+        hasData={query.data !== undefined}
+        onRetry={query.reload}
+      >
+        {query.data && payments.length === 0 ? (
+          <Text style={styles.muted}>No payments recorded in this group yet.</Text>
+        ) : null}
+        {payments.length > 0 ? (
+          <View style={styles.list}>
+            {payments.map((payment) => {
+              const status = STATUS_LABELS[payment.status] ?? "Unknown";
+              const amount = formatAmount(payment.amount.amount, payment.amount.currency);
+              return (
+                <Row
+                  key={payment.id}
+                  title={`${nameOf(payment.payer)} → ${nameOf(payment.recipient)}`}
+                  subtitle={`${METHOD_LABELS[payment.method] ?? "Other"} · ${status} · ${formatMoment(payment.created_at)}`}
+                  detail={amount}
+                  // The arrow reads badly aloud.
+                  accessibilityLabel={`${nameOf(payment.payer)} paid ${payment.recipient.id === myId ? "you" : nameOf(payment.recipient)}, ${amount}, ${status}`}
+                />
+              );
+            })}
+          </View>
+        ) : null}
+        {query.data?.next_offset != null ? (
+          <Text style={styles.muted}>Showing the latest payments.</Text>
         ) : null}
       </Loadable>
     </>

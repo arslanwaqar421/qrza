@@ -50,6 +50,16 @@ export default function WorkspaceHome() {
                 <Text style={styles.archived}>Archived: read only</Text>
               ) : null}
             </View>
+            <Button
+              title="Settle up"
+              variant="secondary"
+              onPress={() =>
+                router.push({
+                  pathname: "/workspaces/[workspaceId]/settle",
+                  params: { workspaceId: workspace.id },
+                })
+              }
+            />
             <Text style={styles.heading} accessibilityRole="header">Groups</Text>
             <Loadable
               loading={groupsQuery.loading}

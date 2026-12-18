@@ -51,6 +51,19 @@ export class SignedOutError extends Error {
   }
 }
 
+/**
+ * A list was longer than the app reads in one go. It is refused rather than
+ * shown cut short, because a partial list (of debts, say) would mislead.
+ */
+export class TooManyItemsError extends Error {
+  readonly code = "too_many_items";
+
+  constructor() {
+    super("too_many_items");
+    this.name = "TooManyItemsError";
+  }
+}
+
 // A Map, so a code such as "constructor" can never match an inherited property.
 const MESSAGES = new Map<string, string>(
   Object.entries({
@@ -86,6 +99,20 @@ const MESSAGES = new Map<string, string>(
     expense_reversed: "This expense has been reversed, so it can't be changed.",
     invalid_expense: "Some details of this expense aren't right. Check them and try again.",
     invalid_money: "An amount isn't right. Check the amounts and try again.",
+    debt_not_found:
+      "We couldn't find that debt. It may have been removed, or you no longer have access.",
+    debt_not_open: "This debt is already settled or closed.",
+    settlement_not_found:
+      "We couldn't find that payment. It may have been removed, or you no longer have access.",
+    settlement_not_pending: "This payment has already been answered or cancelled.",
+    settlement_exceeds_outstanding:
+      "That's more than is still owed on this debt, counting payments waiting to be confirmed.",
+    not_settlement_recipient:
+      "Only the person receiving the money can confirm or reject this payment.",
+    not_settlement_payer: "Only the person who recorded this payment can cancel it.",
+    invalid_settlement: "Some details of this payment aren't right. Check them and try again.",
+    idempotency_key_reused:
+      "A payment from this screen was already saved. Check Settle up before recording another.",
     // Not an API code: the add-expense screen's name for idempotency_key_reused.
     expense_already_saved:
       "An expense from this screen was already saved. Check the group's expenses before adding another.",
@@ -105,6 +132,9 @@ export function messageFor(error: unknown): string {
   }
   if (error instanceof SignedOutError) {
     return "Your session ended. Sign in again.";
+  }
+  if (error instanceof TooManyItemsError) {
+    return "This list is too long for the app to show in full, so it isn't shown.";
   }
   if (error instanceof ApiError) {
     return MESSAGES.get(error.code) ?? "Something went wrong. Try again.";

@@ -1,0 +1,153 @@
+/** Recording payments against debts and answering them, as the signed-in user. */
+
+import { session } from "../auth/session";
+import type { Money, PersonRef } from "./expenses";
+import { segment } from "./http";
+import { allPages, type Page } from "./paging";
+
+export type SettlementMethod =
+  | "bank_transfer"
+  | "jazzcash"
+  | "easypaisa"
+  | "sadapay"
+  | "nayapay"
+  | "cash"
+  | "other";
+
+export type SettlementStatus = "pending" | "completed" | "rejected" | "cancelled";
+
+export type Settlement = {
+  id: string;
+  group_id: string;
+  debt_id: string;
+  expense_id: string;
+  payer: PersonRef;
+  recipient: PersonRef;
+  /** Who recorded it: the payer or the recipient. */
+  recorded_by: string;
+  amount: Money;
+  method: SettlementMethod;
+  note: string | null;
+  status: SettlementStatus;
+  policy_applied: "automatic" | "recipient_confirmation";
+  created_at: string;
+  completed_at: string | null;
+  responded_at: string | null;
+  response_note: string | null;
+};
+
+export type NewSettlement = {
+  debt_id: string;
+  amount: Money;
+  method: SettlementMethod;
+  note: string | null;
+};
+
+export type SettlementFilters = {
+  role?: "payer" | "recipient";
+  status?: SettlementStatus;
+  group_id?: string;
+  debt_id?: string;
+};
+
+/** The API's limit on a payment's note, and on a rejection's, in characters. */
+export const NOTE_MAX = 500;
+/** One page of a group's payments. */
+export const SETTLEMENT_PAGE_LIMIT = 50;
+
+/** The methods in the order they are offered. */
+export const METHODS: readonly SettlementMethod[] = [
+  "bank_transfer",
+  "jazzcash",
+  "easypaisa",
+  "sadapay",
+  "nayapay",
+  "cash",
+  "other",
+];
+
+export const METHOD_LABELS: Record<SettlementMethod, string> = {
+  bank_transfer: "Bank transfer",
+  jazzcash: "JazzCash",
+  easypaisa: "Easypaisa",
+  sadapay: "SadaPay",
+  nayapay: "NayaPay",
+  cash: "Cash",
+  other: "Other",
+};
+
+export const STATUS_LABELS: Record<SettlementStatus, string> = {
+  pending: "Waiting for confirmation",
+  completed: "Completed",
+  rejected: "Rejected",
+  cancelled: "Cancelled",
+};
+
+const settlementsOf = (workspaceId: string) => `/workspaces/${segment(workspaceId)}/settlements`;
+const settlementPath = (workspaceId: string, settlementId: string) =>
+  `${settlementsOf(workspaceId)}/${segment(settlementId)}`;
+
+/**
+ * Record a payment against one debt. The key makes a retry of the same
+ * payment apply once: send the same key only with the same body.
+ */
+export function recordSettlement(
+  workspaceId: string,
+  body: NewSettlement,
+  idempotencyKey: string,
+): Promise<Settlement> {
+  return session.authorized<Settlement>(settlementsOf(workspaceId), {
+    method: "POST",
+    body,
+    idempotencyKey,
+  });
+}
+
+/** Every payment the signed-in person can see that matches the filters, newest first. */
+export function listSettlements(
+  workspaceId: string,
+  signal?: AbortSignal,
+  filters: SettlementFilters = {},
+): Promise<Settlement[]> {
+  return allPages<Settlement>(settlementsOf(workspaceId), signal, filters);
+}
+
+/** The newest page of payments matching the filters. */
+export function listSettlementsPage(
+  workspaceId: string,
+  filters: SettlementFilters,
+  signal?: AbortSignal,
+  limit = SETTLEMENT_PAGE_LIMIT,
+): Promise<Page<Settlement>> {
+  const query: Record<string, string | number> = { limit };
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined) query[key] = value;
+  }
+  return session.authorized<Page<Settlement>>(settlementsOf(workspaceId), { query, signal });
+}
+
+/** The recipient says the money arrived. */
+export function confirmSettlement(workspaceId: string, settlementId: string): Promise<Settlement> {
+  return session.authorized<Settlement>(`${settlementPath(workspaceId, settlementId)}/confirm`, {
+    method: "POST",
+  });
+}
+
+/** The recipient says the money didn't arrive, with an optional note. */
+export function rejectSettlement(
+  workspaceId: string,
+  settlementId: string,
+  note: string | null,
+): Promise<Settlement> {
+  return session.authorized<Settlement>(`${settlementPath(workspaceId, settlementId)}/reject`, {
+    method: "POST",
+    body: note ? { note } : {},
+  });
+}
+
+/** Whoever recorded a pending payment withdraws it. */
+export function cancelSettlement(workspaceId: string, settlementId: string): Promise<Settlement> {
+  return session.authorized<Settlement>(`${settlementPath(workspaceId, settlementId)}/cancel`, {
+    method: "POST",
+  });
+}

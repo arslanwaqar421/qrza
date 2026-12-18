@@ -185,6 +185,7 @@ function serve({ role = "member", expense = detail(), pages, extra }: Setup = {}
       }
       if (path === "/workspaces/w1/expenses/e1") return current;
       if (path === "/workspaces/w1/expenses/e1/history") return { items: history };
+      if (path === "/workspaces/w1/settlements") return { items: [], next_offset: null };
     }
     throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
   };

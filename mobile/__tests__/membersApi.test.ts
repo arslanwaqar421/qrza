@@ -1,3 +1,4 @@
+import { TooManyItemsError } from "../src/api/errors";
 import {
   acceptInvitation,
   canInvite,
@@ -51,7 +52,7 @@ describe("members API", () => {
     expect(mockAuthorized.mock.calls[0][1].query).toEqual({ limit: 200 });
   });
 
-  it("follows next_offset pages, up to ten", async () => {
+  it("follows next_offset pages, and refuses more than ten", async () => {
     const active = (id: string) => ({ id, display_name: id, role: "member", status: "active" });
     mockAuthorized
       .mockResolvedValueOnce({ items: [active("u1")], next_offset: 200 })
@@ -62,7 +63,7 @@ describe("members API", () => {
 
     mockAuthorized.mockReset();
     mockAuthorized.mockResolvedValue({ items: [active("u")], next_offset: 1 });
-    expect(await listMembers("w1")).toHaveLength(10);
+    await expect(listMembers("w1")).rejects.toBeInstanceOf(TooManyItemsError);
     expect(mockAuthorized).toHaveBeenCalledTimes(10);
   });
 

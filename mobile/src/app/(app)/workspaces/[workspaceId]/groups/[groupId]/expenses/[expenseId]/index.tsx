@@ -104,6 +104,15 @@ export default function ExpenseScreen() {
       data.group.status === "active",
     );
 
+  // Either person on a debt may record a payment against it, but not a Viewer,
+  // and not once the workspace or group is archived. The server still decides.
+  const payable =
+    !!data &&
+    data.workspace.status === "active" &&
+    data.group.status === "active" &&
+    data.workspace.role !== "viewer" &&
+    expense?.status === "active";
+
   const names = new Map<string, string>();
   for (const participant of data?.participants ?? []) {
     names.set(participant.user_id, participant.display_name);
@@ -256,11 +265,24 @@ export default function ExpenseScreen() {
             ) : (
               <View style={styles.list}>
                 {expense.debts.filter(isOpenDebt).map((debt) => (
-                  <Row
-                    key={debt.id}
-                    title={debtPeople(debt)}
-                    detail={formatAmount(debt.outstanding, expense.amount.currency)}
-                  />
+                  <View key={debt.id} style={styles.list}>
+                    <Row
+                      title={debtPeople(debt)}
+                      detail={formatAmount(debt.outstanding, expense.amount.currency)}
+                    />
+                    {payable && (debt.debtor_id === myId || debt.creditor_id === myId) ? (
+                      <Button
+                        title="Record payment"
+                        variant="secondary"
+                        onPress={() =>
+                          router.push({
+                            pathname: "/workspaces/[workspaceId]/settle/pay/[debtId]",
+                            params: { workspaceId, debtId: debt.id },
+                          })
+                        }
+                      />
+                    ) : null}
+                  </View>
                 ))}
               </View>
             )}
