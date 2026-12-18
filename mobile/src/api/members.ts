@@ -2,7 +2,8 @@
 
 import { session } from "../auth/session";
 import { segment } from "./http";
-import type { Page, Role, Workspace } from "./workspaces";
+import { allPages } from "./paging";
+import type { Role, Workspace } from "./workspaces";
 
 export type GrantableRole = Exclude<Role, "owner">;
 
@@ -42,24 +43,10 @@ export type NewInvitation =
   | { kind: "link"; role: GrantableRole; expires_in_days: number; max_uses?: number }
   | { kind: "email"; email: string; role: GrantableRole; expires_in_days: number };
 
-/** The API's largest page. */
-const LIST_LIMIT = 200;
-/** A guard against a server that never stops paging. */
-const MAX_PAGES = 10;
-
 const base = (workspaceId: string) => `/workspaces/${segment(workspaceId)}`;
 
 export async function listMembers(workspaceId: string, signal?: AbortSignal): Promise<Member[]> {
-  const members: Member[] = [];
-  let offset: number | null = 0;
-  for (let pages = 0; offset !== null && pages < MAX_PAGES; pages += 1) {
-    const page: Page<Member> = await session.authorized<Page<Member>>(
-      `${base(workspaceId)}/members`,
-      { query: offset ? { limit: LIST_LIMIT, offset } : { limit: LIST_LIMIT }, signal },
-    );
-    members.push(...page.items);
-    offset = page.next_offset;
-  }
+  const members = await allPages<Member>(`${base(workspaceId)}/members`, signal);
   // The API lists only active members; this is a cheap guard.
   return members.filter((member) => member.status === "active");
 }

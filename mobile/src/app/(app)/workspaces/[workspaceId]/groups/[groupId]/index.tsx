@@ -1,17 +1,39 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { useCallback, useRef, useState } from "react";
+import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
 
+import { messageFor } from "../../../../../../api/errors";
 import { canManageGroup, loadGroupWithWorkspace } from "../../../../../../api/groups";
+import {
+  type Balance,
+  GROUP_ROLE_LABELS,
+  groupBalances,
+  leaveGroup,
+  listParticipants,
+  type Participant,
+  removeParticipant,
+} from "../../../../../../api/participants";
+import { useSession } from "../../../../../../auth/useSession";
+import { direction, formatAmount, magnitude } from "../../../../../../data/money";
 import { useQuery } from "../../../../../../data/useQuery";
 import { Button } from "../../../../../../ui/Button";
 import { Loadable } from "../../../../../../ui/Loadable";
+import { Notice } from "../../../../../../ui/Notice";
 import { Row } from "../../../../../../ui/Row";
 import { Screen } from "../../../../../../ui/Screen";
 import { colors, space } from "../../../../../../ui/theme";
 
+function balanceText(balance: Balance, currency: string): string {
+  const way = direction(balance.net);
+  if (way === "settled") return "Settled up";
+  const amount = formatAmount(magnitude(balance.net), currency);
+  return way === "owed" ? `Gets back ${amount}` : `Owes ${amount}`;
+}
+
 export default function GroupHome() {
   const router = useRouter();
+  const state = useSession();
+  const myId = state.status === "signedIn" ? state.user.id : null;
   const { workspaceId = "", groupId = "" } = useLocalSearchParams<{
     workspaceId: string;
     groupId: string;
@@ -23,6 +45,88 @@ export default function GroupHome() {
   const query = useQuery(load);
   const workspace = query.data?.workspace;
   const group = query.data?.group;
+
+  // People and balances load on their own, so a failure there keeps the group shown.
+  const loadPeople = useCallback(
+    async (signal: AbortSignal) => {
+      const [participants, balances] = await Promise.all([
+        listParticipants(workspaceId, groupId, signal),
+        groupBalances(workspaceId, groupId, signal),
+      ]);
+      return { participants, balances };
+    },
+    [workspaceId, groupId],
+  );
+  const people = useQuery(loadPeople);
+
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const inFlight = useRef(false);
+
+  const manageable = !!workspace && !!group && canManageGroup(workspace, group);
+  const writable = workspace?.status === "active" && group?.status === "active";
+
+  async function run(kind: string, action: () => Promise<void>, after: () => void) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(kind);
+    setNotice(null);
+    try {
+      await action();
+      after();
+    } catch (error) {
+      const message = messageFor(error);
+      setNotice(message);
+      AccessibilityInfo.announceForAccessibility(message);
+    } finally {
+      inFlight.current = false;
+      setBusy(null);
+    }
+  }
+
+  function confirmRemove(participant: Participant) {
+    Alert.alert(
+      `Remove ${participant.display_name}?`,
+      "They stop seeing this group. Open balances have to be settled or written off first.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Remove",
+          style: "destructive",
+          onPress: () =>
+            run(
+              participant.user_id,
+              () => removeParticipant(workspaceId, groupId, participant.user_id),
+              people.reload,
+            ),
+        },
+      ],
+    );
+  }
+
+  function confirmLeave() {
+    if (!group) return;
+    Alert.alert(
+      `Leave ${group.name}?`,
+      "You stop seeing this group. Someone who manages it can add you again.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Leave",
+          style: "destructive",
+          onPress: () =>
+            run(
+              "leave",
+              () => leaveGroup(workspaceId, groupId),
+              () =>
+                router.dismissTo({ pathname: "/workspaces/[workspaceId]", params: { workspaceId } }),
+            ),
+        },
+      ],
+    );
+  }
+
+  const currency = people.data?.balances.currency ?? workspace?.base_currency ?? "";
 
   return (
     <Screen>
@@ -42,12 +146,79 @@ export default function GroupHome() {
                 <Text style={styles.archived}>Archived: read only</Text>
               ) : null}
             </View>
-            <View style={styles.list}>
-              <Row title="Workspace" detail={workspace.name} />
-              <Row title="Currency" detail={workspace.base_currency} />
-              {group.is_manager ? <Row title="You manage this group" /> : null}
-            </View>
-            {canManageGroup(workspace, group) ? (
+            <Notice message={notice} />
+            <Loadable
+              loading={people.loading}
+              error={people.error}
+              hasData={people.data !== undefined}
+              onRetry={people.reload}
+            >
+              {people.data ? (
+                <>
+                  <Text style={styles.heading} accessibilityRole="header">
+                    Balances
+                  </Text>
+                  {people.data.balances.items.length === 0 ? (
+                    <Text style={styles.muted}>No expenses yet, so everyone is settled up.</Text>
+                  ) : (
+                    <View style={styles.list}>
+                      {people.data.balances.items.map((balance) => (
+                        <Row
+                          key={balance.user_id}
+                          title={
+                            balance.user_id === myId
+                              ? "You"
+                              : (balance.display_name ?? "Former participant")
+                          }
+                          detail={balanceText(balance, currency)}
+                        />
+                      ))}
+                    </View>
+                  )}
+                  <Text style={styles.heading} accessibilityRole="header">
+                    People
+                  </Text>
+                  <View style={styles.list}>
+                    {people.data.participants.map((participant) => {
+                      const isMe = participant.user_id === myId;
+                      return (
+                        <Row
+                          key={participant.user_id}
+                          title={
+                            isMe ? `${participant.display_name} (you)` : participant.display_name
+                          }
+                          detail={
+                            busy === participant.user_id
+                              ? "Removing…"
+                              : GROUP_ROLE_LABELS[participant.role]
+                          }
+                          onPress={
+                            manageable && !isMe && busy === null
+                              ? () => confirmRemove(participant)
+                              : undefined
+                          }
+                        />
+                      );
+                    })}
+                  </View>
+                  {manageable ? (
+                    <Text style={styles.muted}>Tap someone to remove them from the group.</Text>
+                  ) : null}
+                </>
+              ) : null}
+            </Loadable>
+            {manageable ? (
+              <Button
+                title="Add people"
+                onPress={() =>
+                  router.push({
+                    pathname: "/workspaces/[workspaceId]/groups/[groupId]/add-people",
+                    params: { workspaceId: workspace.id, groupId: group.id },
+                  })
+                }
+              />
+            ) : null}
+            {manageable ? (
               <Button
                 title="Group settings"
                 variant="secondary"
@@ -59,6 +230,17 @@ export default function GroupHome() {
                 }
               />
             ) : null}
+            {writable ? (
+              <View style={styles.danger}>
+                <Button
+                  title="Leave group"
+                  variant="danger"
+                  onPress={confirmLeave}
+                  busy={busy === "leave"}
+                  disabled={busy !== null}
+                />
+              </View>
+            ) : null}
           </>
         ) : null}
       </Loadable>
@@ -69,7 +251,9 @@ export default function GroupHome() {
 const styles = StyleSheet.create({
   header: { gap: space.xs },
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
+  heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
   muted: { fontSize: 15, color: colors.muted },
   archived: { fontSize: 14, color: colors.danger },
   list: { gap: space.xs },
+  danger: { marginTop: space.lg },
 });

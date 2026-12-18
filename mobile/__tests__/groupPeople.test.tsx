@@ -1,0 +1,225 @@
+import { act, fireEvent, renderRouter, screen, waitFor } from "expo-router/testing-library";
+import { Alert, type AlertButton } from "react-native";
+
+import { ApiError } from "../src/api/errors";
+import type { Group } from "../src/api/groups";
+import type { RequestOptions } from "../src/api/http";
+import type { Participant } from "../src/api/participants";
+import type { Role, Workspace } from "../src/api/workspaces";
+
+type Handler = (path: string, options: RequestOptions) => unknown;
+
+const mockApi = { handler: (() => undefined) as Handler };
+const mockState = {
+  status: "signedIn" as const,
+  user: {
+    id: "u1",
+    email: "ayesha@example.com",
+    display_name: "Ayesha",
+    email_verified_at: null,
+    last_active_workspace_id: null,
+  },
+};
+const mockSession = {
+  getState: () => mockState,
+  subscribe: () => () => {},
+  restore: jest.fn(async () => {}),
+  authorized: jest.fn(async (path: string, options: RequestOptions = {}) =>
+    mockApi.handler(path, options),
+  ),
+};
+jest.mock("../src/auth/session", () => ({
+  get session() {
+    return mockSession;
+  },
+}));
+
+function workspaceAs(role: Role): Workspace {
+  return {
+    id: "w1",
+    type: "organization",
+    name: "Flat 4B",
+    description: null,
+    base_currency: "PKR",
+    settlement_policy: "automatic",
+    status: "active",
+    archived_at: null,
+    version: 1,
+    created_at: "2026-12-18T00:00:00Z",
+    updated_at: "2026-12-18T00:00:00Z",
+    role,
+  };
+}
+
+const trip: Group = {
+  id: "g1",
+  name: "Hunza trip",
+  description: null,
+  status: "active",
+  created_by: "u1",
+  archived_at: null,
+  version: 1,
+  created_at: "2026-12-18T00:00:00Z",
+  updated_at: "2026-12-18T00:00:00Z",
+  is_manager: true,
+};
+
+const person = (user_id: string, display_name: string, role: Participant["role"]) => ({
+  user_id,
+  display_name,
+  role,
+  status: "active" as const,
+  joined_at: "2026-12-18T00:00:00Z",
+});
+
+const participants = [person("u1", "Ayesha", "manager"), person("u3", "Sana", "member")];
+const balances = {
+  currency: "PKR",
+  items: [
+    { user_id: "u1", display_name: "Ayesha", net: "1500.00" },
+    { user_id: "u3", display_name: "Sana", net: "-1500.00" },
+    { user_id: "u9", display_name: null, net: "0.00" },
+  ],
+};
+
+function serve(group: Group, extra?: Handler, role: Role = "member") {
+  mockApi.handler = (path, options) => {
+    const answer = extra?.(path, options);
+    if (answer !== undefined) return answer;
+    if (!options.method) {
+      if (path === "/workspaces/w1") return workspaceAs(role);
+      if (path === "/workspaces/w1/groups/g1") return group;
+      if (path === "/workspaces/w1/groups/g1/participants") {
+        return { items: participants, next_offset: null };
+      }
+      if (path === "/workspaces/w1/groups/g1/balances") return balances;
+      if (path === "/workspaces/w1/members") {
+        return {
+          items: [
+            { id: "u1", display_name: "Ayesha", role: "owner", status: "active" },
+            { id: "u3", display_name: "Sana", role: "member", status: "active" },
+            { id: "u4", display_name: "Omar", role: "viewer", status: "active" },
+          ],
+          next_offset: null,
+        };
+      }
+      if (path === "/workspaces/w1/groups") return { items: [group], next_offset: null };
+    }
+    throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
+  };
+}
+
+async function pressDestructive(alert: jest.SpyInstance) {
+  const buttons = alert.mock.calls[0][2] as AlertButton[];
+  await act(async () => {
+    await buttons.find((b) => b.style === "destructive")?.onPress?.();
+  });
+}
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  mockSession.authorized.mockClear();
+});
+
+describe("group people and balances", () => {
+  it("shows who owes and who gets back, in the group's currency", async () => {
+    serve(trip);
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    expect(await screen.findByText("Gets back PKR 1,500.00")).toBeTruthy();
+    expect(screen.getByText("Owes PKR 1,500.00")).toBeTruthy();
+    expect(screen.getByText("Former participant")).toBeTruthy();
+    expect(screen.getByText("Settled up")).toBeTruthy();
+    expect(screen.getByText("Ayesha (you)")).toBeTruthy();
+  });
+
+  it("keeps the group shown when balances fail to load", async () => {
+    let fail = true;
+    serve(trip, (path) => {
+      if (path.endsWith("/balances") && fail) throw new ApiError(503, "service_unavailable", null);
+      return undefined;
+    });
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    expect(await screen.findByText("QRZA is busy right now. Try again shortly.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Group settings" })).toBeTruthy();
+    fail = false;
+    await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Owes PKR 1,500.00")).toBeTruthy();
+  });
+
+  it("lets a manager remove someone after confirming", async () => {
+    serve(trip, (path, options) => (options.method === "DELETE" ? null : undefined));
+    const alert = jest.spyOn(Alert, "alert");
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await fireEvent.press(await screen.findByRole("button", { name: /Sana/ }));
+    await pressDestructive(alert);
+    expect(mockSession.authorized).toHaveBeenCalledWith(
+      "/workspaces/w1/groups/g1/participants/u3",
+      { method: "DELETE" },
+    );
+  });
+
+  it("doesn't let non-managers remove or add people", async () => {
+    serve({ ...trip, is_manager: false });
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    expect(await screen.findByText("Owes PKR 1,500.00")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Sana/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add people" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Leave group" })).toBeTruthy();
+  });
+
+  it("explains why the last manager can't leave", async () => {
+    serve(trip, (path, options) => {
+      if (options.method === "POST") throw new ApiError(409, "last_manager", "detail");
+      return undefined;
+    });
+    const alert = jest.spyOn(Alert, "alert");
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await fireEvent.press(await screen.findByRole("button", { name: "Leave group" }));
+    await pressDestructive(alert);
+    expect(
+      await screen.findByText("The group needs another manager before its last manager leaves."),
+    ).toBeTruthy();
+  });
+
+  it("leaves after confirming and returns to the workspace", async () => {
+    serve(trip, (path, options) =>
+      path === "/workspaces/w1/groups/g1/leave" && options.method === "POST" ? null : undefined,
+    );
+    const alert = jest.spyOn(Alert, "alert");
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await fireEvent.press(await screen.findByRole("button", { name: "Leave group" }));
+    await pressDestructive(alert);
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1"));
+  });
+});
+
+describe("adding people", () => {
+  it("offers only workspace members not yet in the group, and adds one", async () => {
+    serve(trip, (path, options) =>
+      path === "/workspaces/w1/groups/g1/participants" && options.method === "POST"
+        ? person("u4", "Omar", "viewer")
+        : undefined,
+    );
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/add-people" });
+    const omar = await screen.findByRole("button", { name: /Omar/ });
+    expect(screen.queryByText("Sana")).toBeNull();
+    await fireEvent.press(omar);
+    expect(await screen.findByText("Added")).toBeTruthy();
+    expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/groups/g1/participants", {
+      method: "POST",
+      body: { user_id: "u4" },
+    });
+  });
+
+  it("shows the app's words when adding is refused", async () => {
+    serve(trip, (path, options) => {
+      if (options.method === "POST") throw new ApiError(409, "not_workspace_member", "x");
+      return undefined;
+    });
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/add-people" });
+    await fireEvent.press(await screen.findByRole("button", { name: /Omar/ }));
+    expect(
+      await screen.findByText("Only members of this workspace can be added to a group."),
+    ).toBeTruthy();
+  });
+});

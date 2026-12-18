@@ -2,6 +2,7 @@
 
 import { session } from "../auth/session";
 import { segment } from "./http";
+import type { Page } from "./paging";
 
 export type Role = "owner" | "admin" | "member" | "viewer";
 export type SettlementPolicy = "automatic" | "recipient_confirmation";
@@ -21,7 +22,6 @@ export type Workspace = {
   role: Role;
 };
 
-export type Page<T> = { items: T[]; next_offset: number | null };
 
 /** The API's supported currencies, Pakistani rupee first. */
 export const CURRENCIES = [
