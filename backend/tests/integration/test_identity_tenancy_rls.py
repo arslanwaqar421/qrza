@@ -122,12 +122,28 @@ async def test_profiles_are_visible_only_to_people_who_share_a_workspace(
     app_sessions: Sessions, seed: AsyncEngine
 ) -> None:
     alice, bilal = await make_user(app_sessions), await make_user(app_sessions)
-    sql = "SELECT id FROM users WHERE id = :id"
+    sql = "SELECT id, display_name FROM users WHERE id = :id"
     assert await run(app_sessions, sql, user=alice, id=bilal) == []
     workspace = await make_workspace(app_sessions, alice)
     await add_member(seed, workspace, alice, bilal, "member")
-    assert len(await run(app_sessions, sql, user=alice, id=bilal)) == 1
-    assert len(await run(app_sessions, sql, user=bilal, id=alice)) == 1
+    # Only inside the workspace they share, and only id and name.
+    assert await run(app_sessions, sql, user=alice, id=bilal) == []
+    assert len(await run(app_sessions, sql, user=alice, workspace=workspace, id=bilal)) == 1
+    assert len(await run(app_sessions, sql, user=bilal, workspace=workspace, id=alice)) == 1
+    with pytest.raises(DBAPIError, match="permission denied"):
+        await run(app_sessions, "SELECT email FROM users WHERE id = :id", user=alice, id=alice)
+
+
+async def test_your_own_profile_is_read_through_current_user_profile(
+    app_sessions: Sessions,
+) -> None:
+    alice, bilal = await make_user(app_sessions), await make_user(app_sessions)
+    rows = await run(app_sessions, "SELECT * FROM app.current_user_profile()", user=alice)
+    assert [(r.id, r.email, r.token_version) for r in rows] == [(alice, f"{alice}@example.test", 1)]
+    assert "password_hash" not in rows[0]._fields
+    mine = "SELECT id FROM app.current_user_profile()"
+    assert await run(app_sessions, mine, user=bilal) == [(bilal,)]
+    assert await run(app_sessions, mine) == []
 
 
 async def test_a_user_cannot_update_someone_elses_profile(
@@ -223,7 +239,13 @@ async def test_a_user_cannot_add_another_user_to_their_own_workspace(
         )
     # Had that worked, sharing a workspace would have exposed Alice's profile.
     assert (
-        await run(app_sessions, "SELECT email FROM users WHERE id = :id", user=mallory, id=alice)
+        await run(
+            app_sessions,
+            "SELECT id FROM users WHERE id = :id",
+            user=mallory,
+            workspace=workspace,
+            id=alice,
+        )
         == []
     )
 
@@ -466,8 +488,12 @@ async def test_a_new_workspace_cannot_be_inserted_with_forged_state(
 
 async def test_token_version_can_only_increase(app_sessions: Sessions) -> None:
     alice = await make_user(app_sessions)
-    sql = "UPDATE users SET token_version = {} WHERE id = :id RETURNING token_version"
-    assert await run(app_sessions, sql.format("token_version + 1"), user=alice, id=alice) == [(2,)]
+    # token_version is not readable as a column, so the app reads it from its own
+    # profile and writes the next value; the guard refuses anything lower.
+    sql = "UPDATE users SET token_version = {} WHERE id = :id"
+    profile = "SELECT token_version FROM app.current_user_profile()"
+    await run(app_sessions, sql.format("2"), user=alice, id=alice)
+    assert await run(app_sessions, profile, user=alice) == [(2,)]
     with pytest.raises(DBAPIError, match="token_version can only increase"):
         await run(app_sessions, sql.format("1"), user=alice, id=alice)
     # The UPDATE arm of an upsert fires the same BEFORE UPDATE guards.

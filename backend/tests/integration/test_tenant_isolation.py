@@ -1,0 +1,899 @@
+"""Cross-tenant isolation, proven for every table in schema qrza (SAD 4.2, DB design 9).
+
+The catalog tests pin the settings RLS depends on. The two-tenant tests build the
+same world in workspaces A and B, then look at every table the catalog lists, so a
+table added later is covered without touching this file, unless it has no
+workspace_id: then every test here fails until it is added to OWNERSHIP. The
+insert tests fail until a new table has an insert case.
+"""
+
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from decimal import Decimal
+from secrets import randbelow, token_bytes
+from typing import Any
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+from qrza.core.db import TenantContext, apply_tenant_context, tenant_session
+
+from .helpers import (
+    FOOD,
+    Draft,
+    Sessions,
+    add_member,
+    add_participant,
+    exec_sql,
+    make_group,
+    make_user,
+    make_workspace,
+    post_expense,
+    revise,
+    run,
+    settle,
+)
+
+pytestmark = pytest.mark.integration
+
+APP_ROLES = ("qrza_app", "qrza_readonly")
+
+# Tables in qrza that hold no tenant data and so have no RLS and no policy. The
+# app roles must hold no privilege at all on them (checked below).
+NO_RLS = {
+    "alembic_version": "Alembic's bookkeeping; only the migrator reads or writes it.",
+}
+
+# Privileges qrza_app never needs: deleting or truncating would rewrite history,
+# REFERENCES and TRIGGER reach past RLS.
+FORBIDDEN_APP_PRIVILEGES = ("DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
+
+# The only users columns the app roles may read, on any row (their own included:
+# a user reads their own full profile through app.current_user_profile()).
+PUBLIC_USER_COLUMNS = {"id", "display_name"}
+
+# Every SECURITY DEFINER function the app roles may execute, and why. They run with
+# RLS bypassed, so each answers only about the caller's own identity inside the
+# current workspace, unless the reason says otherwise.
+DEFINER_EXECUTE = {
+    "app.member_role": "Policies: the caller's own role in a workspace.",
+    "app.workspace_is_unclaimed": "Policies: a workspace the caller made that nobody joined yet.",
+    "app.shares_current_workspace": "users_select: both are members of the current workspace.",
+    "app.is_active_member": "Insert checks: answers only inside a workspace the caller is in.",
+    "app.is_group_participant": "Policies: the caller takes part in a group of this workspace.",
+    "app.is_group_manager": "Policies: the caller may manage a group of this workspace.",
+    "app.group_is_unclaimed": "Policies: a group the caller made that nobody joined yet.",
+    "app.participates_in_workspace": "Policies: external participants read the categories.",
+    "app.group_is_writable": "Policies and guards: a group of this workspace is not archived.",
+    "app.workspace_is_writable": "Policies and guards: this workspace is not archived.",
+    "app.group_profiles": "Co-participants' id and display_name, for groups the caller can see.",
+    "app.current_user_profile": "The caller's own profile, which column privileges hide.",
+    # The two below take no context because they run before any user is known.
+    "app.auth_user_for_login": (
+        "Sign-in: returns the password hash for the email given, with no user context,"
+        " because login needs it first. Never widen it to other columns or lookups."
+    ),
+    "app.auth_session_for_refresh": (
+        "Token refresh: finds a session only by the hash of a refresh token the caller holds."
+    ),
+}
+# Reports have no user and never sign anyone in.
+NOT_FOR_REPORTS = {
+    "app.is_active_member",
+    "app.current_user_profile",
+    "app.auth_user_for_login",
+    "app.auth_session_for_refresh",
+}
+
+
+@dataclass(frozen=True)
+class Ownership:
+    """Which rows of a table belong to a tenant, as SQL over :ws, :users and :me."""
+
+    rows: str
+    # Rows of their own tenant that a user sees by design with no or another
+    # workspace in context (their own profile, sign-ins, workspace list).
+    own: str | None = None
+
+
+WORKSPACE_ROWS = Ownership("workspace_id = :ws")
+
+# Tables whose rows are not found by workspace_id alone. Every other table must
+# have a workspace_id column, or it fails these tests until it is added here.
+OWNERSHIP = {
+    "users": Ownership("id = ANY(:users)", own="id = :me"),
+    "auth_identities": Ownership("user_id = ANY(:users)", own="user_id = :me"),
+    "auth_sessions": Ownership("user_id = ANY(:users)", own="user_id = :me"),
+    "auth_tokens": Ownership("user_id = ANY(:users)", own="user_id = :me"),
+    "workspaces": Ownership("id = :ws", own="true"),  # "my workspaces" needs no context
+    "workspace_members": Ownership("workspace_id = :ws", own="user_id = :me"),
+}
+
+
+async def catalog(seed: AsyncEngine, sql: str, **params: Any) -> list[Any]:
+    async with seed.connect() as conn:
+        return list((await conn.execute(text(sql), params)).all())
+
+
+async def tenant_tables(seed: AsyncEngine, role: str = "qrza_app") -> dict[str, Ownership]:
+    """Every RLS table in qrza that role may read at all, classified; an unknown
+    shape fails loudly."""
+    rows = await catalog(
+        seed,
+        "SELECT c.relname, array_agg(a.attname::text) AS columns,"
+        " has_any_column_privilege(:role, c.oid, 'SELECT') AS readable FROM pg_class c"
+        " JOIN pg_namespace n ON n.oid = c.relnamespace"
+        " JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped"
+        " WHERE n.nspname = 'qrza' AND c.relkind IN ('r', 'p') GROUP BY c.oid, c.relname",
+        role=role,
+    )
+    tables = {}
+    for row in rows:
+        if row.relname in NO_RLS or not row.readable:
+            continue
+        if row.relname in OWNERSHIP:
+            tables[row.relname] = OWNERSHIP[row.relname]
+        elif "workspace_id" in row.columns:
+            tables[row.relname] = WORKSPACE_ROWS
+        else:
+            pytest.fail(
+                f"qrza.{row.relname} has no workspace_id: add it to OWNERSHIP in"
+                f" {__name__} so its isolation is tested"
+            )
+    return tables
+
+
+def sqlstate(error: DBAPIError) -> str | None:
+    return getattr(error.orig, "sqlstate", None)
+
+
+# ---------------------------------------------------------------- catalog
+
+
+async def test_every_table_forces_rls_and_has_a_policy(seed: AsyncEngine) -> None:
+    rows = await catalog(
+        seed,
+        "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,"
+        " (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid) AS policies,"
+        " (SELECT array_agg(r) FROM unnest(CAST(:roles AS text[])) r"
+        "  WHERE has_table_privilege(r, c.oid,"
+        "   'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')"
+        "  OR has_any_column_privilege(r, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))"
+        " AS app_access"
+        " FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+        " WHERE n.nspname = 'qrza' AND c.relkind IN ('r', 'p')",
+        roles=list(APP_ROLES),
+    )
+    assert set(NO_RLS) <= {r.relname for r in rows}, "NO_RLS names a table that is gone"
+    for r in rows:
+        if r.relname in NO_RLS:
+            assert r.app_access is None, f"{r.app_access} can reach qrza.{r.relname}"
+        else:
+            assert (r.relrowsecurity, r.relforcerowsecurity) == (True, True), r.relname
+            assert r.policies > 0, f"qrza.{r.relname} has RLS but no policy"
+
+
+async def test_app_role_cannot_delete_or_reach_past_rls(seed: AsyncEngine) -> None:
+    rows = await catalog(
+        seed,
+        "SELECT c.relname, p.privilege FROM pg_class c"
+        " JOIN pg_namespace n ON n.oid = c.relnamespace"
+        " CROSS JOIN unnest(CAST(:privileges AS text[])) p(privilege)"
+        " WHERE n.nspname = 'qrza' AND c.relkind IN ('r', 'p')"
+        " AND (has_table_privilege('qrza_app', c.oid, p.privilege)"
+        "  OR (p.privilege = 'REFERENCES'"
+        "      AND has_any_column_privilege('qrza_app', c.oid, 'REFERENCES')))",
+        privileges=list(FORBIDDEN_APP_PRIVILEGES),
+    )
+    assert rows == []
+
+
+async def test_readonly_and_policy_roles_cannot_write(seed: AsyncEngine) -> None:
+    rows = await catalog(
+        seed,
+        "SELECT r.role, c.relname FROM pg_class c"
+        " JOIN pg_namespace n ON n.oid = c.relnamespace"
+        " CROSS JOIN unnest(ARRAY['qrza_readonly', 'qrza_policy']) r(role)"
+        " WHERE n.nspname = 'qrza' AND c.relkind IN ('r', 'p')"
+        " AND (has_table_privilege(r.role, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')"
+        "  OR has_any_column_privilege(r.role, c.oid, 'INSERT, UPDATE, REFERENCES'))",
+    )
+    assert rows == []
+
+
+@pytest.mark.parametrize("role", APP_ROLES)
+async def test_app_roles_read_only_public_user_columns(seed: AsyncEngine, role: str) -> None:
+    rows = await catalog(
+        seed,
+        "SELECT a.attname::text AS name FROM pg_attribute a"
+        " WHERE a.attrelid = 'qrza.users'::regclass AND a.attnum > 0 AND NOT a.attisdropped"
+        " AND has_column_privilege(:role, a.attrelid, a.attnum, 'SELECT')",
+        role=role,
+    )
+    assert {r.name for r in rows} == PUBLIC_USER_COLUMNS
+
+
+@pytest.mark.parametrize("role", APP_ROLES)
+async def test_app_roles_cannot_bypass_rls(seed: AsyncEngine, role: str) -> None:
+    rows = await catalog(
+        seed,
+        "SELECT r.rolname FROM pg_roles r WHERE pg_has_role(:role, r.oid, 'MEMBER')"
+        " AND (r.rolsuper OR r.rolbypassrls"
+        "      OR r.rolname IN ('qrza_owner', 'qrza_policy', 'qrza_migrator'))",
+        role=role,
+    )
+    assert rows == []
+
+
+async def test_definer_functions_belong_to_the_policy_role(seed: AsyncEngine) -> None:
+    rows = await catalog(
+        seed,
+        "SELECT p.oid::regprocedure::text AS fn, n.nspname,"
+        " pg_get_userbyid(p.proowner) AS owner,"
+        " (SELECT c FROM unnest(p.proconfig) c WHERE c LIKE 'search\\_path=%') AS path"
+        " FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
+        " WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')"
+        " AND n.nspname NOT LIKE 'pg\\_toast%'"
+        " AND p.prosecdef",
+    )
+    assert rows, "expected SECURITY DEFINER helpers in schema app"
+    for r in rows:
+        assert r.nspname == "app", f"{r.fn} is a SECURITY DEFINER function outside app"
+        assert r.owner == "qrza_policy", f"{r.fn} is owned by {r.owner}"
+        assert r.path is not None, f"{r.fn} does not pin its search_path"
+        assert "public" not in r.path and "$user" not in r.path, f"{r.fn}: {r.path}"
+
+
+@pytest.mark.parametrize("role", APP_ROLES)
+async def test_app_roles_execute_only_allowlisted_definer_functions(
+    seed: AsyncEngine, role: str
+) -> None:
+    rows = await catalog(
+        seed,
+        "SELECT n.nspname || '.' || p.proname AS fn FROM pg_proc p"
+        " JOIN pg_namespace n ON n.oid = p.pronamespace"
+        " WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')"
+        " AND n.nspname NOT LIKE 'pg\\_toast%'"
+        " AND p.prosecdef AND has_function_privilege(:role, p.oid, 'EXECUTE')",
+        role=role,
+    )
+    allowed = set(DEFINER_EXECUTE)
+    if role == "qrza_readonly":
+        allowed -= NOT_FOR_REPORTS
+    assert sorted(r.fn for r in rows) == sorted(allowed)
+
+
+async def test_public_cannot_execute_our_functions(seed: AsyncEngine) -> None:
+    """Functions of extensions (citext, pg_trgm in public) are left out: a superuser
+    installs them, they run as the caller and citext needs them; the test above
+    still catches any of them that is SECURITY DEFINER."""
+    rows = await catalog(
+        seed,
+        "SELECT p.oid::regprocedure::text AS fn FROM pg_proc p"
+        " JOIN pg_namespace n ON n.oid = p.pronamespace"
+        " WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')"
+        " AND n.nspname NOT LIKE 'pg\\_toast%'"
+        " AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass"
+        "  AND d.objid = p.oid AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e')"
+        " AND EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner)))"
+        "             a WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE')",
+    )
+    assert rows == []
+
+
+async def test_no_view_reads_past_rls(seed: AsyncEngine) -> None:
+    """A view runs as its owner, so only security_invoker views may exist."""
+    rows = await catalog(
+        seed,
+        "SELECT n.nspname, c.relname FROM pg_class c"
+        " JOIN pg_namespace n ON n.oid = c.relnamespace"
+        " WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')"
+        " AND n.nspname NOT LIKE 'pg\\_toast%'"
+        " AND (c.relkind = 'm' OR (c.relkind = 'v'"
+        " AND NOT coalesce('security_invoker=true' = ANY (c.reloptions), false)))",
+    )
+    assert rows == []
+
+
+# ---------------------------------------------------------------- two tenants
+
+
+@dataclass(frozen=True)
+class Tenant:
+    ws: uuid.UUID
+    group: uuid.UUID
+    owner: uuid.UUID
+    ali: uuid.UUID
+    sara: uuid.UUID
+    dina: uuid.UUID  # a workspace member who is in no group
+    expense: uuid.UUID  # partly settled
+    debt: uuid.UUID  # Ali owes the owner 100.00 of it and paid 40.00
+    outstanding: Decimal
+    settlement: uuid.UUID
+    edited: uuid.UUID  # an expense at revision 2 with nothing settled
+    edited_revision: uuid.UUID  # its current revision
+
+    @property
+    def users(self) -> list[uuid.UUID]:
+        return [self.owner, self.ali, self.sara, self.dina]
+
+    def params(self, me: uuid.UUID | None = None) -> dict[str, Any]:
+        return {"ws": self.ws, "users": self.users, "me": me}
+
+
+@dataclass
+class Scope:
+    ws: uuid.UUID
+    group: uuid.UUID
+
+
+OWN_ROWS = (
+    "INSERT INTO qrza.auth_identities (id, user_id, provider, provider_subject)"
+    " VALUES (gen_random_uuid(), :me, 'google', gen_random_uuid()::text)",
+    "INSERT INTO qrza.auth_sessions (id, user_id, family_id, refresh_token_hash, expires_at)"
+    " VALUES (gen_random_uuid(), :me, gen_random_uuid(), :hash, now() + interval '1 day')",
+    "INSERT INTO qrza.auth_tokens (id, user_id, purpose, token_hash, expires_at) VALUES"
+    " (gen_random_uuid(), :me, 'email_verification', :hash, now() + interval '1 day')",
+)
+OWNER_ROWS = (
+    "INSERT INTO qrza.categories (id, workspace_id, name, icon, color, created_by)"
+    " VALUES (gen_random_uuid(), :ws, 'Chai', 'cup', '#123456', :me)",
+    "INSERT INTO qrza.workspace_invitations (id, workspace_id, kind, email, token_hash, role,"
+    " max_uses, expires_at, created_by) VALUES (gen_random_uuid(), :ws, 'email',"
+    " 'guest-' || gen_random_uuid() || '@example.test', :hash, 'member', 1,"
+    " now() + interval '7 days', :me)",
+    # Offered, then cancelled, so a new offer is still possible.
+    "INSERT INTO qrza.ownership_transfers (id, workspace_id, from_user_id, to_user_id,"
+    " expires_at) VALUES (gen_random_uuid(), :ws, :me, :ali, now() + interval '7 days')",
+    "UPDATE qrza.ownership_transfers SET status = 'cancelled' WHERE workspace_id = :ws",
+)
+
+
+def even_split(owner: uuid.UUID, ali: uuid.UUID, sara: uuid.UUID, each: str) -> Draft:
+    """The owner pays for three; Ali and Sara owe the owner a share each."""
+    total = f"{3 * float(each):.2f}"
+    return Draft(
+        amount=total,
+        payers={owner: total},
+        shares={owner: each, ali: each, sara: each},
+        debts=[(ali, owner, each), (sara, owner, each)],
+    )
+
+
+async def build_tenant(sessions: Sessions, seed: AsyncEngine) -> Tenant:
+    """A workspace with a row in every table: members, a group, a custom category,
+    invitations, a transfer, sign-ins, a partly settled expense and an edited one."""
+    owner, ali, sara, dina = [await make_user(sessions) for _ in range(4)]
+    ws = await make_workspace(sessions, owner)
+    for who in (ali, sara, dina):
+        await add_member(seed, ws, owner, who, "member")
+    group = await make_group(sessions, ws, owner)
+    for who in (ali, sara):
+        await add_participant(sessions, owner, ws, group, who)
+    team = Scope(ws, group)
+
+    for me in (owner, ali):
+        async with tenant_session(sessions, TenantContext(user_id=me)) as s:
+            for sql in OWN_ROWS:
+                await exec_sql(s, sql, me=me, hash=token_bytes(32))
+    async with tenant_session(sessions, TenantContext(user_id=owner, workspace_id=ws)) as s:
+        for sql in OWNER_ROWS:
+            await exec_sql(s, sql, ws=ws, me=owner, ali=ali, hash=token_bytes(32))
+    async with seed.begin() as conn:  # qrza_app has no INSERT on group_invitations yet
+        await conn.execute(
+            text(
+                "INSERT INTO qrza.group_invitations (id, workspace_id, group_id, invitee_email,"
+                " token_hash, expires_at, created_by) VALUES (gen_random_uuid(), :ws, :g,"
+                " 'friend@example.test', :hash, now() + interval '7 days', :me)"
+            ),
+            {"ws": ws, "g": group, "me": owner, "hash": token_bytes(32)},
+        )
+
+    expense = await post_expense(sessions, team, owner, even_split(owner, ali, sara, "100.00"))
+    [debt] = await run(
+        sessions,
+        "SELECT d.id, d.debtor_user_id, d.creditor_user_id FROM qrza.debts d"
+        " WHERE d.expense_id = :e AND d.debtor_user_id = :ali",
+        user=ali,
+        workspace=ws,
+        e=expense,
+        ali=ali,
+    )
+    settlement = await settle(sessions, team, ali, debt, "40.00")
+    edited = await post_expense(sessions, team, owner, even_split(owner, ali, sara, "30.00"))
+    second = replace(even_split(owner, ali, sara, "20.00"), expense_id=edited)
+    edited_revision = await revise(sessions, team, owner, second)
+    return Tenant(
+        ws=ws,
+        group=group,
+        owner=owner,
+        ali=ali,
+        sara=sara,
+        dina=dina,
+        expense=expense,
+        debt=debt.id,
+        outstanding=Decimal("60.00"),
+        settlement=settlement.id,
+        edited=edited,
+        edited_revision=edited_revision,
+    )
+
+
+@pytest.fixture
+async def world(app_sessions: Sessions, seed: AsyncEngine) -> dict[str, Tenant]:
+    return {
+        "a": await build_tenant(app_sessions, seed),
+        "b": await build_tenant(app_sessions, seed),
+    }
+
+
+@pytest.fixture
+def role_sessions(app_sessions: Sessions, readonly_sessions: Sessions) -> dict[str, Sessions]:
+    return {"qrza_app": app_sessions, "qrza_readonly": readonly_sessions}
+
+
+async def count_rows(
+    sessions: Sessions,
+    tables: dict[str, Ownership],
+    tenant: Tenant,
+    context: TenantContext,
+    *,
+    exempt_own: bool = False,
+) -> dict[str, int]:
+    """How many of tenant's rows the context sees, per table."""
+    counts = {}
+    async with tenant_session(sessions, context) as s:
+        for table, owned in sorted(tables.items()):
+            where = owned.rows
+            if exempt_own and owned.own:
+                where = f"({where}) AND NOT ({owned.own})"
+            result = await s.execute(
+                text(f"SELECT count(*) FROM qrza.{table} WHERE {where}"),  # noqa: S608
+                tenant.params(context.user_id),
+            )
+            counts[table] = result.scalar_one()
+    return counts
+
+
+@pytest.mark.parametrize("role", APP_ROLES)
+async def test_every_table_has_rows_for_each_tenant(
+    role_sessions: dict[str, Sessions], seed: AsyncEngine, world: dict[str, Tenant], role: str
+) -> None:
+    """Guards the tests below against passing on empty tables."""
+    tables = await tenant_tables(seed, role)
+    assert set(await tenant_tables(seed)) - set(tables) <= {
+        "auth_identities",
+        "auth_sessions",
+        "auth_tokens",
+    }
+    for t in world.values():
+        async with seed.connect() as conn:
+            for table, owned in tables.items():
+                found = await conn.scalar(
+                    text(f"SELECT count(*) FROM qrza.{table} WHERE {owned.rows}"),  # noqa: S608
+                    t.params(t.owner),
+                )
+                assert found, f"build_tenant() writes no row to qrza.{table}: extend it"
+        # And the owner, with oversight, sees all of them through RLS.
+        own = await count_rows(
+            role_sessions[role], tables, t, TenantContext(t.owner, t.ws, oversight=True)
+        )
+        assert [table for table, n in own.items() if n == 0] == []
+
+
+# (acting user's tenant, workspace in context); None is no user / no workspace.
+SCENARIOS = [
+    ("b", "b"),  # another tenant, fully signed in
+    ("a", "b"),  # A's owner names B's workspace
+    ("b", "a"),  # B's owner names A's workspace
+    ("a", None),  # signed in, no workspace
+    (None, "a"),  # a workspace but nobody
+    (None, None),  # no context at all
+]
+
+
+@pytest.mark.parametrize("role", APP_ROLES)
+@pytest.mark.parametrize("scenario", SCENARIOS, ids=str)
+async def test_no_tenant_rows_are_visible_across_tenants(
+    role_sessions: dict[str, Sessions],
+    seed: AsyncEngine,
+    world: dict[str, Tenant],
+    scenario: tuple[str | None, str | None],
+    role: str,
+) -> None:
+    actor, workspace = scenario
+    tables = await tenant_tables(seed, role)
+    context = TenantContext(
+        user_id=world[actor].owner if actor else None,
+        workspace_id=world[workspace].ws if workspace else None,
+        oversight=True,
+    )
+    for name, tenant in world.items():
+        if (actor, workspace) == (name, name):
+            continue  # their own workspace: test_every_table_has_rows_for_each_tenant
+        seen = await count_rows(
+            role_sessions[role], tables, tenant, context, exempt_own=actor == name
+        )
+        leaks = {table: n for table, n in seen.items() if n}
+        assert leaks == {}, f"tenant {name}'s rows visible to {actor} in {workspace}"
+
+
+async def private_user_columns(seed: AsyncEngine) -> list[str]:
+    rows = await catalog(
+        seed,
+        "SELECT a.attname::text AS name FROM pg_attribute a WHERE a.attrelid = 'qrza.users'"
+        "::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum",
+    )
+    private = [r.name for r in rows if r.name not in PUBLIC_USER_COLUMNS]
+    assert {"email", "phone_e164", "token_version", "last_active_workspace_id"} <= set(private)
+    return private
+
+
+@pytest.mark.parametrize("role", APP_ROLES)
+async def test_a_member_of_both_workspaces_links_nothing_across_them(
+    role_sessions: dict[str, Sessions], seed: AsyncEngine, world: dict[str, Tenant], role: str
+) -> None:
+    """X, one of A's members, joins B too. Nobody in B learns more about X than
+    X's name, nor anything about A's other members, and X in B sees none of A."""
+    a, b = world["a"], world["b"]
+    sessions, x = role_sessions[role], a.ali
+    await add_member(seed, b.ws, b.owner, x, "member")
+    async with seed.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE qrza.users SET last_active_workspace_id = :ws, phone_e164 = :phone"
+                " WHERE id = :x"
+            ),
+            {"ws": a.ws, "phone": f"+92300{randbelow(10**7):07d}", "x": x},
+        )
+    everyone = [*a.users, *b.users]
+
+    async def visible(user: uuid.UUID, workspace: uuid.UUID | None) -> set[uuid.UUID]:
+        rows = await run(
+            sessions,
+            "SELECT id, display_name FROM qrza.users WHERE id = ANY(:ids)",
+            user=user,
+            workspace=workspace,
+            oversight=True,
+            ids=everyone,
+        )
+        return {r.id for r in rows}
+
+    # B's owner, in B: X's name, and nobody who is only in A.
+    assert await visible(b.owner, b.ws) == {*b.users, x}
+    for column in await private_user_columns(seed):
+        with pytest.raises(DBAPIError) as caught:
+            await run(
+                sessions,
+                f"SELECT {column} FROM qrza.users WHERE id = :x",  # noqa: S608
+                user=b.owner,
+                workspace=b.ws,
+                x=x,
+            )
+        assert sqlstate(caught.value) == "42501", column
+    # X sees each workspace's members only in that workspace, and only X elsewhere.
+    assert await visible(x, b.ws) == {*b.users, x}
+    assert await visible(x, a.ws) == set(a.users)
+    assert await visible(x, None) == {x}
+    # B's owner naming A's workspace sees only themselves.
+    assert await visible(b.owner, a.ws) == {b.owner}
+    # X's private columns are X's alone, through the profile function.
+    if role == "qrza_app":
+        profile = "SELECT id, last_active_workspace_id FROM app.current_user_profile()"
+        assert await run(sessions, profile, user=x, workspace=b.ws) == [(x, a.ws)]
+        assert await run(sessions, profile, user=b.owner, workspace=b.ws) == [(b.owner, None)]
+
+
+@pytest.mark.parametrize("workspace", ["b", "a"])
+async def test_other_tenant_cannot_update(
+    app_sessions: Sessions, seed: AsyncEngine, world: dict[str, Tenant], workspace: str
+) -> None:
+    """B's owner touches each of A's rows with a no-op UPDATE: exactly 0 rows, or
+    exactly 42501 where qrza_app holds no UPDATE privilege on the table at all."""
+    tables = await tenant_tables(seed)
+    shapes = {
+        r.relname: r
+        for r in await catalog(
+            seed,
+            "SELECT c.relname, has_any_column_privilege('qrza_app', c.oid, 'UPDATE') AS updatable,"
+            " (SELECT a.attname FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0"
+            "  AND NOT a.attisdropped"
+            "  AND has_column_privilege('qrza_app', c.oid, a.attnum, 'SELECT')"
+            "  AND has_column_privilege('qrza_app', c.oid, a.attnum, 'UPDATE')"
+            "  ORDER BY a.attnum LIMIT 1) AS column,"
+            " (SELECT a.attname FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum = 1)"
+            " AS first"
+            " FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+            " WHERE n.nspname = 'qrza'",
+        )
+    }
+    a, b = world["a"], world["b"]
+    expected, outcomes = {}, {}
+    for table, owned in tables.items():
+        shape = shapes[table]
+        if shape.updatable:
+            assert shape.column, f"qrza_app may update {table} but no column it can also read"
+            column, expected[table] = shape.column, "0 rows"
+        else:
+            column, expected[table] = shape.first, "42501"
+        try:
+            rows = await run(
+                app_sessions,
+                f"UPDATE qrza.{table} SET {column} = {column} WHERE {owned.rows} RETURNING 1",  # noqa: S608
+                user=b.owner,
+                workspace=world[workspace].ws,
+                oversight=True,
+                **a.params(b.owner),
+            )
+            outcomes[table] = f"{len(rows)} rows"
+        except DBAPIError as error:
+            outcomes[table] = sqlstate(error) or str(error.orig)
+    assert outcomes == expected
+
+
+# ---------------------------------------------------------------- inserts
+
+
+@dataclass(frozen=True)
+class InsertCase:
+    """One insert, written for a tenant T: T's owner acting in T's workspace, with
+    the row in T's workspace and its parents (from parents(T)) in T.
+
+    The control runs that shape for A and for B, and it must succeed (or, where
+    control names one, fail with that SQLSTATE for everyone). Each variant then
+    changes exactly one thing and names the one SQLSTATE that refuses it:
+      actor     A's shape, but B's owner acts (in A's workspace, as :me)
+      workspace B's shape, but the row names A's workspace
+      parent    B's shape, but the parents are A's
+    """
+
+    sql: str
+    refused: dict[str, str]
+    parents: Callable[[Tenant], dict[str, Any]] = field(default=lambda t: {})
+    # Made first in the same transaction, as the owner of the tenant it belongs to:
+    # 'workspace', a new workspace nobody joined yet, for the row (as :ws);
+    # 'revision', revision 3 of the parent's edited expense (as :r).
+    fresh: str | None = None
+    control: str | None = None
+
+
+NEXT_REVISION = (
+    "INSERT INTO qrza.expense_revisions (id, workspace_id, expense_id, revision_no, kind,"
+    " title, amount, currency, category_id, expense_date, split_method, created_by)"
+    " VALUES ({id}, :ws, :e, 3, 'edit', 'Leak', 1, 'PKR', :cat, '2026-12-18', 'exact', :me)"
+)
+P0002, DENIED, CHECK = "P0002", "42501", "23514"
+
+INSERTS = {
+    "auth_identities": InsertCase(
+        "INSERT INTO qrza.auth_identities (id, user_id, provider, provider_subject)"
+        " VALUES (gen_random_uuid(), :uid, 'google', gen_random_uuid()::text)",
+        {"actor": DENIED, "parent": DENIED},
+        lambda t: {"uid": t.owner},
+    ),
+    "auth_sessions": InsertCase(
+        "INSERT INTO qrza.auth_sessions (id, user_id, family_id, refresh_token_hash,"
+        " expires_at) VALUES (gen_random_uuid(), :uid, gen_random_uuid(), :hash,"
+        " now() + interval '1 day')",
+        {"actor": DENIED, "parent": DENIED},
+        lambda t: {"uid": t.owner},
+    ),
+    "auth_tokens": InsertCase(
+        "INSERT INTO qrza.auth_tokens (id, user_id, purpose, token_hash, expires_at) VALUES"
+        " (gen_random_uuid(), :uid, 'password_reset', :hash, now() + interval '1 day')",
+        {"actor": DENIED, "parent": DENIED},
+        lambda t: {"uid": t.owner},
+    ),
+    "workspaces": InsertCase(
+        "INSERT INTO qrza.workspaces (id, type, name, owner_user_id, created_by)"
+        " VALUES (gen_random_uuid(), 'organization', 'Leak', :uid, :uid)",
+        {"actor": DENIED, "parent": DENIED},
+        lambda t: {"uid": t.owner},
+    ),
+    "workspace_members": InsertCase(
+        "INSERT INTO qrza.workspace_members (workspace_id, user_id, role, joined_via)"
+        " VALUES (:ws, :me, 'owner', 'created')",
+        {"actor": DENIED, "workspace": DENIED},
+        fresh="workspace",
+    ),
+    "workspace_invitations": InsertCase(
+        "INSERT INTO qrza.workspace_invitations (id, workspace_id, kind, email, token_hash,"
+        " role, max_uses, expires_at, created_by) VALUES (gen_random_uuid(), :ws, 'email',"
+        " 'leak@example.test', :hash, 'member', 1, now() + interval '7 days', :me)",
+        {"actor": DENIED, "workspace": DENIED},
+    ),
+    "ownership_transfers": InsertCase(
+        "INSERT INTO qrza.ownership_transfers (id, workspace_id, from_user_id, to_user_id,"
+        " expires_at) VALUES (gen_random_uuid(), :ws, :me, :to, now() + interval '7 days')",
+        {"actor": DENIED, "workspace": DENIED, "parent": DENIED},
+        lambda t: {"to": t.ali},
+    ),
+    "groups": InsertCase(
+        "INSERT INTO qrza.groups (id, workspace_id, name, created_by)"
+        " VALUES (gen_random_uuid(), :ws, 'Leak', :me)",
+        # guard_group_write: a workspace other than the current one is never writable.
+        {"actor": DENIED, "workspace": CHECK},
+    ),
+    "categories": InsertCase(
+        "INSERT INTO qrza.categories (id, workspace_id, name, icon, color, created_by)"
+        " VALUES (gen_random_uuid(), :ws, 'Leak', 'leak', '#000000', :me)",
+        {"actor": DENIED, "workspace": DENIED},
+    ),
+    "group_participants": InsertCase(
+        "INSERT INTO qrza.group_participants (workspace_id, group_id, user_id,"
+        " participant_type, added_by, joined_via) VALUES (:ws, :g, :who, 'member', :me, 'direct')",
+        # parent: guard_participant_write finds no writable group of the current workspace.
+        {"actor": DENIED, "workspace": DENIED, "parent": CHECK},
+        lambda t: {"g": t.group, "who": t.dina},
+    ),
+    # qrza_app has no INSERT on group_invitations until the invitation flow exists,
+    # so even A's owner is refused: there is no valid shape to control against.
+    "group_invitations": InsertCase(
+        "INSERT INTO qrza.group_invitations (id, workspace_id, group_id, invitee_email,"
+        " token_hash, expires_at, created_by) VALUES (gen_random_uuid(), :ws, :g,"
+        " 'leak@example.test', :hash, now() + interval '7 days', :me)",
+        {"actor": DENIED, "workspace": DENIED, "parent": DENIED},
+        lambda t: {"g": t.group},
+        control=DENIED,
+    ),
+    "expenses": InsertCase(
+        "INSERT INTO qrza.expenses (id, workspace_id, group_id, title, amount, currency,"
+        " category_id, expense_date, split_method, created_by) VALUES (gen_random_uuid(),"
+        " :ws, :g, 'Leak', 1, 'PKR', :cat, '2026-12-18', 'exact', :me)",
+        # parent: with oversight B's owner may 'access' any group id, but a group
+        # outside the current workspace is never writable.
+        {"actor": P0002, "workspace": P0002, "parent": CHECK},
+        lambda t: {"g": t.group, "cat": FOOD},
+    ),
+    "expense_revisions": InsertCase(
+        NEXT_REVISION.format(id="gen_random_uuid()"),
+        {"actor": P0002, "workspace": P0002, "parent": P0002},
+        lambda t: {"e": t.edited, "cat": FOOD},
+    ),
+    "expense_payers": InsertCase(
+        "INSERT INTO qrza.expense_payers (workspace_id, revision_id, user_id, amount)"
+        " VALUES (:ws, :r, :who, 1)",
+        {"actor": P0002, "workspace": P0002, "parent": P0002},
+        lambda t: {"who": t.owner},
+        fresh="revision",
+    ),
+    "expense_splits": InsertCase(
+        "INSERT INTO qrza.expense_splits (workspace_id, revision_id, user_id, position,"
+        " input_exact, share_amount) VALUES (:ws, :r, :who, 0, 1, 1)",
+        {"actor": P0002, "workspace": P0002, "parent": P0002},
+        lambda t: {"who": t.owner},
+        fresh="revision",
+    ),
+    "expense_adjustments": InsertCase(
+        "INSERT INTO qrza.expense_adjustments (id, workspace_id, expense_id, from_revision_id,"
+        " to_revision_id, kind, created_by) VALUES (gen_random_uuid(), :ws, :e, :from, :r,"
+        " 'edit', :me)",
+        {"actor": P0002, "workspace": P0002, "parent": P0002},
+        lambda t: {"e": t.edited, "from": t.edited_revision},
+        fresh="revision",
+    ),
+    "debts": InsertCase(
+        "INSERT INTO qrza.debts (id, workspace_id, group_id, expense_id, origin_revision_id,"
+        " debtor_user_id, creditor_user_id, currency, original_amount, current_amount,"
+        " outstanding_amount) VALUES (gen_random_uuid(), :ws, :g, :e, :r, :debtor, :creditor,"
+        " 'PKR', 1, 0, 0)",
+        {"actor": P0002, "workspace": P0002, "parent": P0002},
+        lambda t: {"g": t.group, "e": t.edited, "debtor": t.ali, "creditor": t.owner},
+        fresh="revision",
+    ),
+    "settlements": InsertCase(
+        "INSERT INTO qrza.settlements (id, workspace_id, group_id, debt_id, payer_user_id,"
+        " recipient_user_id, recorded_by, amount, currency, method, policy_applied, status,"
+        " idempotency_key) VALUES (gen_random_uuid(), :ws, :g, :d, :debtor, :creditor, :me, 1,"
+        " 'PKR', 'cash', 'automatic', 'completed', gen_random_uuid()::text)",
+        {"actor": P0002, "workspace": P0002, "parent": P0002},
+        lambda t: {"g": t.group, "d": t.debt, "debtor": t.ali, "creditor": t.owner},
+    ),
+    "debt_ledger_entries": InsertCase(
+        "INSERT INTO qrza.debt_ledger_entries (workspace_id, debt_id, entry_type, amount,"
+        " outstanding_after, actor_user_id) VALUES (:ws, :d, 'write_off', :amount, 0, :me)",
+        {"actor": P0002, "workspace": P0002, "parent": P0002},
+        lambda t: {"d": t.debt, "amount": -t.outstanding},
+    ),
+    # Only the settlements trigger writes history (its policy needs
+    # pg_trigger_depth() > 0), so a direct insert is refused even for A's owner;
+    # the settlements case covers the path that writes it.
+    "settlement_status_history": InsertCase(
+        "INSERT INTO qrza.settlement_status_history (workspace_id, settlement_id, to_status,"
+        " actor_user_id) VALUES (:ws, :s, 'completed', :me)",
+        {"actor": DENIED, "workspace": DENIED, "parent": DENIED},
+        lambda t: {"s": t.settlement},
+        control=DENIED,
+    ),
+}
+NOT_INSERTED = {
+    "users": "A row has no tenant; you insert only your own (test_identity_tenancy_rls).",
+}
+
+VARIANTS = {  # (actor, context, row, parent)
+    "control_a": ("a", "a", "a", "a"),
+    "control_b": ("b", "b", "b", "b"),
+    "actor": ("b", "a", "a", "a"),
+    "workspace": ("b", "b", "a", "b"),
+    "parent": ("b", "b", "b", "a"),
+}
+INSERT_CASES = [
+    pytest.param(table, variant, id=f"{table}-{variant}")
+    for table, case in INSERTS.items()
+    for variant in ("control_a", "control_b", *case.refused)
+]
+
+
+async def test_every_table_has_an_insert_case(seed: AsyncEngine) -> None:
+    assert set(INSERTS) | set(NOT_INSERTED) == set(await tenant_tables(seed))
+
+
+async def fresh_workspace(s: AsyncSession, t: Tenant) -> uuid.UUID:
+    ws = uuid.uuid4()
+    await apply_tenant_context(s, TenantContext(user_id=t.owner))
+    await exec_sql(
+        s,
+        "INSERT INTO qrza.workspaces (id, type, name, owner_user_id, created_by)"
+        " VALUES (:id, 'organization', 'Fresh', :me, :me)",
+        id=ws,
+        me=t.owner,
+    )
+    return ws
+
+
+async def fresh_revision(s: AsyncSession, t: Tenant) -> uuid.UUID:
+    revision = uuid.uuid4()
+    await apply_tenant_context(s, TenantContext(user_id=t.owner, workspace_id=t.ws))
+    await exec_sql(
+        s, NEXT_REVISION.format(id=":id"), id=revision, ws=t.ws, e=t.edited, cat=FOOD, me=t.owner
+    )
+    return revision
+
+
+async def attempt(
+    sessions: Sessions,
+    case: InsertCase,
+    *,
+    actor: Tenant,
+    context: Tenant,
+    row: Tenant,
+    parent: Tenant,
+) -> str | None:
+    """Run case in one transaction that is always rolled back; the SQLSTATE that
+    refused the insert, or None if it went in."""
+    params = {"ws": row.ws, "me": actor.owner, "hash": token_bytes(32), **case.parents(parent)}
+    async with sessions() as s:
+        await s.begin()
+        try:
+            if case.fresh == "workspace":
+                params["ws"] = await fresh_workspace(s, row)
+            elif case.fresh == "revision":
+                params["r"] = await fresh_revision(s, parent)
+            await apply_tenant_context(
+                s, TenantContext(user_id=actor.owner, workspace_id=context.ws, oversight=True)
+            )
+            try:
+                await s.execute(text(case.sql), params)
+            except DBAPIError as error:
+                return sqlstate(error) or str(error.orig)
+            return None
+        finally:
+            await s.rollback()
+
+
+@pytest.mark.parametrize(("table", "variant"), INSERT_CASES)
+async def test_inserts_need_the_tenants_own_shape(
+    app_sessions: Sessions, world: dict[str, Tenant], table: str, variant: str
+) -> None:
+    case = INSERTS[table]
+    actor, context, row, parent = (world[name] for name in VARIANTS[variant])
+    outcome = await attempt(
+        app_sessions, case, actor=actor, context=context, row=row, parent=parent
+    )
+    if variant.startswith("control"):
+        assert outcome == case.control, f"the valid shape is refused: {outcome}"
+    else:
+        assert outcome == case.refused[variant]

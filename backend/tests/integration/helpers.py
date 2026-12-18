@@ -1,7 +1,9 @@
 """Shared setup for the row-level security tests. Assertions always run as qrza_app."""
 
 import uuid
-from typing import Any
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Any, Protocol
 
 from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -115,3 +117,229 @@ async def add_participant(
         who=who,
         by=by,
     )
+
+
+# ---------------------------------------------------------------- ledger
+
+
+class GroupScope(Protocol):
+    """Anything that names a workspace and one of its groups."""
+
+    ws: uuid.UUID
+    group: uuid.UUID
+
+
+# Deterministic id of the "Food & Dining" system category (migration 0004).
+FOOD = uuid.uuid5(uuid.UUID("6f1d3c52-6b0e-4a43-9a51-6a2b8f0c4e11"), "Food & Dining")
+
+
+@dataclass
+class Draft:
+    amount: str
+    payers: dict[uuid.UUID, str]
+    shares: dict[uuid.UUID, str]
+    debts: list[tuple[uuid.UUID, uuid.UUID, str]]
+    currency: str = "PKR"
+    expense_id: uuid.UUID = field(default_factory=uuid.uuid4)
+
+
+async def exec_sql(s: AsyncSession, sql: str, **params: Any) -> None:
+    await s.execute(text(sql), params)
+
+
+async def write_revision(
+    s: AsyncSession,
+    team: GroupScope,
+    by: uuid.UUID,
+    draft: Draft,
+    *,
+    revision_no: int,
+    kind: str,
+    reason: str | None = None,
+) -> uuid.UUID:
+    revision_id = uuid.uuid4()
+    await exec_sql(
+        s,
+        "INSERT INTO expense_revisions (id, workspace_id, expense_id, revision_no, kind, title,"
+        " amount, currency, category_id, expense_date, split_method, reason, created_by)"
+        " VALUES (:id, :ws, :e, :no, :kind, 'Dinner', :amount, :cur, :cat, '2026-12-18',"
+        " 'exact', :reason, :me)",
+        id=revision_id,
+        ws=team.ws,
+        e=draft.expense_id,
+        no=revision_no,
+        kind=kind,
+        amount=Decimal(draft.amount),
+        cur=draft.currency,
+        cat=FOOD,
+        reason=reason,
+        me=by,
+    )
+    for user, amount in draft.payers.items():
+        await exec_sql(
+            s,
+            "INSERT INTO expense_payers (workspace_id, revision_id, user_id, amount)"
+            " VALUES (:ws, :r, :u, :a)",
+            ws=team.ws,
+            r=revision_id,
+            u=user,
+            a=Decimal(amount),
+        )
+    for position, (user, amount) in enumerate(draft.shares.items()):
+        await exec_sql(
+            s,
+            "INSERT INTO expense_splits (workspace_id, revision_id, user_id, position,"
+            " input_exact, share_amount) VALUES (:ws, :r, :u, :p, :a, :a)",
+            ws=team.ws,
+            r=revision_id,
+            u=user,
+            p=position,
+            a=Decimal(amount),
+        )
+    for debtor, creditor, amount in draft.debts:
+        await exec_sql(
+            s,
+            "INSERT INTO debts (id, workspace_id, group_id, expense_id, origin_revision_id,"
+            " debtor_user_id, creditor_user_id, currency, original_amount,"
+            " current_amount, outstanding_amount)"
+            " VALUES (:id, :ws, :g, :e, :r, :d, :c, :cur, :a, 0, 0)",
+            id=uuid.uuid4(),
+            ws=team.ws,
+            g=team.group,
+            e=draft.expense_id,
+            r=revision_id,
+            d=debtor,
+            c=creditor,
+            cur=draft.currency,
+            a=Decimal(amount),
+        )
+    return revision_id
+
+
+async def post_expense(
+    sessions: Sessions, team: GroupScope, by: uuid.UUID, draft: Draft
+) -> uuid.UUID:
+    """Write an expense, revision 1, payers, splits and debts in one transaction."""
+    async with tenant_session(sessions, TenantContext(user_id=by, workspace_id=team.ws)) as s:
+        await exec_sql(
+            s,
+            "INSERT INTO expenses (id, workspace_id, group_id, title, amount, currency,"
+            " category_id, expense_date, split_method, created_by)"
+            " VALUES (:id, :ws, :g, 'Dinner', :amount, :cur, :cat, '2026-12-18', 'exact', :me)",
+            id=draft.expense_id,
+            ws=team.ws,
+            g=team.group,
+            amount=Decimal(draft.amount),
+            cur=draft.currency,
+            cat=FOOD,
+            me=by,
+        )
+        await write_revision(s, team, by, draft, revision_no=1, kind="original")
+    return draft.expense_id
+
+
+async def revise(
+    sessions: Sessions,
+    team: GroupScope,
+    by: uuid.UUID,
+    draft: Draft,
+    *,
+    kind: str = "edit",
+    reason: str | None = None,
+    adjust: bool = True,
+    supersede: bool = True,
+) -> uuid.UUID:
+    """Write the next revision: supersede every live debt and post the new ones."""
+    async with tenant_session(sessions, TenantContext(user_id=by, workspace_id=team.ws)) as s:
+        current = (
+            await s.execute(
+                text(
+                    "SELECT r.id, r.revision_no FROM expense_revisions r"
+                    " JOIN expenses e ON e.id = r.expense_id"
+                    " AND r.revision_no = e.current_revision_no WHERE e.id = :e"
+                ),
+                {"e": draft.expense_id},
+            )
+        ).one()
+        new = await write_revision(
+            s, team, by, draft, revision_no=current.revision_no + 1, kind=kind, reason=reason
+        )
+        adjustment = uuid.uuid4()
+        if adjust:
+            await exec_sql(
+                s,
+                "INSERT INTO expense_adjustments (id, workspace_id, expense_id, from_revision_id,"
+                " to_revision_id, kind, reason, created_by)"
+                " VALUES (:id, :ws, :e, :f, :t, :kind, :reason, :me)",
+                id=adjustment,
+                ws=team.ws,
+                e=draft.expense_id,
+                f=current.id,
+                t=new,
+                kind=kind,
+                reason=reason,
+                me=by,
+            )
+        live = (
+            await s.execute(
+                text(
+                    "SELECT id, outstanding_amount FROM debts"
+                    " WHERE origin_revision_id = :r AND status <> 'superseded'"
+                ),
+                {"r": current.id},
+            )
+        ).all()
+        for debt in live if adjust and supersede else []:
+            await exec_sql(
+                s,
+                SUPERSEDE,
+                ws=team.ws,
+                d=debt.id,
+                a=-debt.outstanding_amount,
+                adj=adjustment,
+                me=by,
+            )
+        await exec_sql(
+            s,
+            "UPDATE expenses SET current_revision_no = :no WHERE id = :e",
+            no=current.revision_no + 1,
+            e=draft.expense_id,
+        )
+    return new
+
+
+SUPERSEDE = (
+    "INSERT INTO debt_ledger_entries (workspace_id, debt_id, entry_type, amount,"
+    " outstanding_after, expense_adjustment_id, actor_user_id)"
+    " VALUES (:ws, :d, 'supersede', :a, 0, :adj, :me)"
+)
+
+
+async def settle(
+    sessions: Sessions,
+    team: GroupScope,
+    by: uuid.UUID,
+    debt: Any,
+    amount: str,
+    *,
+    key: str | None = None,
+) -> Any:
+    rows = await run(
+        sessions,
+        "INSERT INTO settlements (id, workspace_id, group_id, debt_id, payer_user_id,"
+        " recipient_user_id, recorded_by, amount, currency, method, policy_applied, status,"
+        " idempotency_key) VALUES (:id, :ws, :g, :d, :payer, :recipient, :me, :a, 'PKR',"
+        " 'jazzcash', 'automatic', 'completed', :key) RETURNING id, status",
+        user=by,
+        workspace=team.ws,
+        id=uuid.uuid4(),
+        ws=team.ws,
+        g=team.group,
+        d=debt.id,
+        payer=debt.debtor_user_id,
+        recipient=debt.creditor_user_id,
+        me=by,
+        a=Decimal(amount),
+        key=key or str(uuid.uuid4()),
+    )
+    return rows[0]
