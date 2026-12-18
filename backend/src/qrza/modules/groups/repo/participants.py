@@ -1,10 +1,11 @@
 """Reads and writes of ``group_participants``, under row-level security, always
 in the current workspace.
 
-Names come from ``app.group_profiles``, which shows only id and display name of
-a group's active participants to someone who can see the group; nothing here
-reads an email. A member participant counts while they are still an active
-member of the workspace, as in ``app.is_group_participant``.
+Names come from ``app.group_profiles`` and ``app.group_roster``, which show only
+id, display name and derived role of a group's active participants to someone
+who can see the group; nothing here reads an email. A member participant counts
+while they are still an active member of the workspace, as in
+``app.is_group_participant``.
 """
 
 import uuid
@@ -19,18 +20,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # and the creator while they may still record expenses (never as a Viewer).
 _MANAGER = "(m.role IN ('owner', 'admin') OR (m.role = 'member' AND g.created_by = p.user_id))"
 
+# app.group_roster names the active participants and derives their role for
+# anyone who can see the group, external participants included (who read no
+# workspace_members row); the rest comes from the caller's own view.
 _SELECT = (
-    "SELECT p.user_id, gp.display_name, p.status, p.joined_at,"  # noqa: S608 - fixed SQL
-    " CASE WHEN p.participant_type = 'external' THEN 'external'"
-    f"      WHEN {_MANAGER} THEN 'manager'"
-    "      ELSE m.role END AS role"
+    "SELECT p.user_id, r.display_name, r.role, p.status, p.joined_at"
     " FROM group_participants p"
-    " JOIN groups g ON g.id = p.group_id"
-    " JOIN app.group_profiles(:g) gp ON gp.user_id = p.user_id"
-    " LEFT JOIN workspace_members m ON m.workspace_id = p.workspace_id"
-    "  AND m.user_id = p.user_id AND m.status = 'active'"
+    " JOIN app.group_roster(:g) r ON r.user_id = p.user_id"
     " WHERE p.group_id = :g AND p.workspace_id = app.current_workspace()"
-    " AND p.status = 'active' AND (p.participant_type = 'external' OR m.user_id IS NOT NULL)"
+    " AND p.status = 'active'"
 )
 
 
@@ -87,6 +85,21 @@ async def status_of(session: AsyncSession, group_id: uuid.UUID, user_id: uuid.UU
     return str(status) if status is not None else None
 
 
+async def kind_of(session: AsyncSession, group_id: uuid.UUID, user_id: uuid.UUID) -> str | None:
+    """The person's participant type in the group ('member', 'external'), or None
+    when the caller sees no participation of theirs."""
+    kind = (
+        await session.execute(
+            text(
+                "SELECT participant_type FROM group_participants"
+                " WHERE group_id = :g AND user_id = :u AND workspace_id = app.current_workspace()"
+            ),
+            {"g": group_id, "u": user_id},
+        )
+    ).scalar_one_or_none()
+    return str(kind) if kind is not None else None
+
+
 async def is_active_member(session: AsyncSession, user_id: uuid.UUID) -> bool:
     """The person is an active member of the current workspace."""
     found = (
@@ -109,6 +122,19 @@ async def add(session: AsyncSession, group_id: uuid.UUID, user_id: uuid.UUID) ->
     )
 
 
+async def add_external(session: AsyncSession, group_id: uuid.UUID, inviter: uuid.UUID) -> None:
+    """Add the caller as an external participant, invited by ``inviter``; the
+    database allows it only in the transaction that accepted that invitation."""
+    await session.execute(
+        text(
+            "INSERT INTO group_participants (workspace_id, group_id, user_id, participant_type,"
+            " added_by, joined_via) VALUES (app.current_workspace(), :g, app.current_user_id(),"
+            " 'external', :by, 'invitation')"
+        ),
+        {"g": group_id, "by": inviter},
+    )
+
+
 async def reactivate(session: AsyncSession, group_id: uuid.UUID, user_id: uuid.UUID) -> bool:
     """Bring back someone who left or was removed (the database clears removed_at).
 
@@ -123,6 +149,23 @@ async def reactivate(session: AsyncSession, group_id: uuid.UUID, user_id: uuid.U
             " AND status <> 'active'"
         ),
         {"g": group_id, "u": user_id},
+    )
+    return bool(getattr(result, "rowcount", 0))
+
+
+async def rejoin_as_external(session: AsyncSession, group_id: uuid.UUID) -> bool:
+    """Bring the caller back as an external participant over their participation that
+    ended with their workspace membership; the database allows it only in the
+    transaction that accepted their invitation to the group, and keeps the rest of
+    the row's history."""
+    result = await session.execute(
+        text(
+            "UPDATE group_participants SET status = 'active', participant_type = 'external'"
+            " WHERE group_id = :g AND user_id = app.current_user_id()"
+            " AND workspace_id = app.current_workspace()"
+            " AND participant_type = 'member' AND status <> 'active'"
+        ),
+        {"g": group_id},
     )
     return bool(getattr(result, "rowcount", 0))
 

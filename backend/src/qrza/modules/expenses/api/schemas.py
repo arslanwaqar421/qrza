@@ -5,7 +5,6 @@ numbers are refused. Percentages and share counts are text too ("33.3333").
 """
 
 import re
-import unicodedata
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
@@ -13,6 +12,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
+from qrza.core.text import clean_multiline, clean_text
 from qrza.modules.expenses.domain.drafts import DESCRIPTION_MAX, REASON_MAX, TITLE_MAX
 
 # API spec 8.2: 1 to 50 people sharing, 1 to 10 payers.
@@ -24,42 +24,6 @@ _WEIGHT = re.compile(r"^[0-9]{1,8}(\.[0-9]{1,4})?$")
 _CURRENCY = r"^[A-Z]{3}$"
 
 SplitMethodName = Literal["equal", "exact", "percentage", "shares"]
-
-
-# Bidirectional embeddings, overrides and isolates: they can make text read
-# differently from what it holds.
-_BIDI_CONTROLS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
-# Control, surrogate, private-use and unassigned characters. Other format
-# characters (Cf) stay allowed: Urdu needs the zero-width non-joiner (U+200C)
-# and emoji sequences the zero-width joiner (U+200D).
-_REFUSED_CATEGORIES = frozenset({"Cc", "Cs", "Co", "Cn"})
-
-
-def _refuse_controls(value: str, allowed: str = "") -> None:
-    for ch in value:
-        if ch in allowed:
-            continue
-        if ch in _BIDI_CONTROLS or unicodedata.category(ch) in _REFUSED_CATEGORIES:
-            raise ValueError("must not contain control characters")
-
-
-def clean_text(value: object) -> object:
-    """Strip surrounding space; refuse control characters (newlines are allowed
-    only where ``multiline`` validators say so)."""
-    if not isinstance(value, str):
-        return value
-    value = value.strip()
-    _refuse_controls(value)
-    return value
-
-
-def clean_multiline(value: object) -> object:
-    """Like ``clean_text`` but keeps line breaks, with "\\r\\n" and "\\r" read as "\\n"."""
-    if not isinstance(value, str):
-        return value
-    value = value.replace("\r\n", "\n").replace("\r", "\n").strip()
-    _refuse_controls(value, allowed="\n")
-    return value
 
 
 def _weight(value: str) -> Decimal:

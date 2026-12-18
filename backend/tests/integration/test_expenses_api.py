@@ -1,5 +1,6 @@
 """Expenses through the API, against the real database."""
 
+import asyncio
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -8,6 +9,8 @@ import httpx2
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
+
+from qrza.modules.expenses.api import routes
 
 from .helpers import FOOD
 from .test_groups_api import Api, Person, Team, add, api, codes, create_group, team
@@ -185,6 +188,43 @@ async def test_reversing_clears_the_debts_and_freezes_the_expense(api: Api, team
     assert codes(again) == [(409, "expense_reversed")]
     active = await api.ok("GET", f"{team.path}/expenses", team.owner, status="active")
     assert active["items"] == []
+
+
+async def test_writes_are_rate_limited_per_user(
+    api: Api, team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(routes, "EXPENSE_CREATE_PER_USER", 1)
+    monkeypatch.setattr(routes, "EXPENSE_CHANGE_PER_USER", 1)
+    group = await trip(api, team)
+    created = await post(api, team, group, team.owner, body(team.owner, team.owner, team.other))
+    assert created.status_code == 201, created.text
+    limited = await post(api, team, group, team.owner, body(team.owner, team.owner, team.other))
+    assert limited.status_code == 429
+    # The limit is the user's: someone else still records one.
+    assert (
+        await post(api, team, group, team.member, body(team.member, team.member))
+    ).status_code == 201
+
+    path = f"/api/v1{team.path}/expenses/{created.json()['id']}"
+    edited = await api.http.put(
+        path,
+        json=body(team.owner, team.owner, team.member, reason="Wrong people"),
+        headers={**team.owner.headers, "If-Match": '"1"'},
+    )
+    assert edited.status_code == 200, edited.text
+    # Edits and reversals share one limit.
+    reversed_ = await api.http.post(
+        f"{path}/reverse",
+        json={"reason": "Duplicate"},
+        headers={**team.owner.headers, "If-Match": '"2"'},
+    )
+    assert reversed_.status_code == 429
+    again = await api.http.put(
+        path,
+        json=body(team.owner, team.owner, reason="Only me"),
+        headers={**team.owner.headers, "If-Match": '"2"'},
+    )
+    assert again.status_code == 429
 
 
 async def test_preview_matches_what_the_expense_would_record(api: Api, team: Team) -> None:
@@ -368,3 +408,144 @@ async def test_expense_reads_are_not_cached(api: Api, team: Team) -> None:
         response = await api.call("GET", url, team.owner)
         assert response.status_code == 200, url
         assert response.headers["cache-control"] == "private, no-store", url
+
+
+# ---------------------------------------------------------------- Idempotency-Key
+
+
+async def keyed(
+    api: Api, team: Team, group: str, who: Person, json: Any, *, key: str
+) -> httpx2.Response:
+    return await api.http.post(
+        f"/api/v1{team.path}/groups/{group}/expenses",
+        json=json,
+        headers={**who.headers, "Idempotency-Key": key},
+    )
+
+
+async def test_the_same_key_replays_and_another_body_or_group_is_refused(
+    api: Api, team: Team
+) -> None:
+    group = await trip(api, team)
+    key = uuid.uuid4().hex
+    json = body(team.member, team.member, team.other)
+    first = await keyed(api, team, group, team.member, json, key=key)
+    assert first.status_code == 201, first.text
+    assert "idempotent-replayed" not in first.headers
+    replay = await keyed(api, team, group, team.member, json, key=key)
+    assert replay.status_code == 201, replay.text
+    assert replay.headers["idempotent-replayed"] == "true"
+    assert replay.json()["id"] == first.json()["id"]
+    assert replay.json()["debts"] == first.json()["debts"]
+    listed = await api.ok("GET", f"{team.path}/groups/{group}/expenses", team.member)
+    assert [e["id"] for e in listed["items"]] == [first.json()["id"]]
+
+    # A replay answers with the expense as it stands now.
+    path = f"{team.path}/expenses/{first.json()['id']}"
+    change = body(team.member, team.member, team.other, amount="500.00")
+    edited = await api.http.put(
+        f"/api/v1{path}", json=change, headers={**team.member.headers, "If-Match": '"1"'}
+    )
+    assert edited.status_code == 200, edited.text
+    again = await keyed(api, team, group, team.member, json, key=key)
+    assert again.status_code == 201, again.text
+    assert (again.json()["revision_no"], again.headers["etag"]) == (2, '"2"')
+    [debt] = again.json()["debts"]
+    assert debt["outstanding"] == "250.00"
+
+    different = await keyed(api, team, group, team.member, {**json, "title": "Rent"}, key=key)
+    assert codes(different) == [(409, "idempotency_key_reused")]
+    second_group = await trip(api, team)
+    elsewhere = await keyed(api, team, second_group, team.member, json, key=key)
+    assert codes(elsewhere) == [(409, "idempotency_key_reused")]
+    assert (await api.ok("GET", f"{team.path}/groups/{second_group}/expenses", team.member))[
+        "items"
+    ] == []
+    # Keys are per user: another person's same key is their own.
+    theirs = await keyed(api, team, group, team.other, body(team.other, team.other), key=key)
+    assert theirs.status_code == 201, theirs.text
+    assert "idempotent-replayed" not in theirs.headers
+
+    for bad in ("short", "x" * 129, "has spaces in it!!"):
+        refused = await keyed(api, team, group, team.member, json, key=bad)
+        assert codes(refused) == [(422, "invalid_idempotency_key")]
+    # The key is optional.
+    plain = await post(api, team, group, team.member, json)
+    assert plain.status_code == 201, plain.text
+    assert "idempotent-replayed" not in plain.headers
+
+
+async def test_an_expense_key_is_per_workspace(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    key = uuid.uuid4().hex
+    first = await keyed(api, team, group, team.member, body(team.member, team.member), key=key)
+    assert first.status_code == 201, first.text
+    ws2 = (await api.ok("POST", "/workspaces", team.member, {"name": "Second"}))["id"]
+    second_team = Team(
+        ws2, team.member, team.admin, team.member, team.other, team.viewer, team.outsider
+    )
+    group2 = await create_group(api, second_team, team.member)
+    again = await keyed(
+        api, second_team, group2, team.member, body(team.member, team.member), key=key
+    )
+    assert again.status_code == 201, again.text
+    assert "idempotent-replayed" not in again.headers
+    assert again.json()["id"] != first.json()["id"]
+
+
+async def test_racing_requests_with_one_key_record_one_expense(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    group = await trip(api, team)
+    json = body(team.member, team.member, team.other)
+    raced_key = uuid.uuid4().hex
+    raced = await asyncio.gather(
+        *(keyed(api, team, group, team.member, json, key=raced_key) for _ in range(3))
+    )
+    assert [r.status_code for r in raced] == [201] * 3, [r.text for r in raced]
+    assert len({r.json()["id"] for r in raced}) == 1
+
+    # All three in flight at once: they queue on the key and the first one wins.
+    key = uuid.uuid4().hex
+    async with seed.connect() as held:
+        transaction = await held.begin()
+        await held.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+            {"k": f"qrza.expense-key:{team.ws}:{team.member.id}:{key}"},
+        )
+        tasks = [
+            asyncio.create_task(keyed(api, team, group, team.member, json, key=key))
+            for _ in range(3)
+        ]
+        async with seed.connect() as watcher:
+            for _ in range(100):
+                waiting = await watcher.scalar(
+                    text(
+                        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                    )
+                )
+                if waiting >= 3:
+                    break
+                await asyncio.sleep(0.05)
+        assert waiting >= 3
+        await transaction.rollback()
+    queued = await asyncio.gather(*tasks)
+    assert [r.status_code for r in queued] == [201] * 3, [r.text for r in queued]
+    assert len({r.json()["id"] for r in queued}) == 1
+    assert sorted(r.headers.get("idempotent-replayed", "") for r in queued) == ["", "true", "true"]
+    listed = await api.ok("GET", f"{team.path}/groups/{group}/expenses", team.member)
+    assert len(listed["items"]) == 2
+
+
+async def test_a_key_used_in_a_group_you_left_is_still_taken(api: Api, team: Team) -> None:
+    """The earlier expense is hidden once you leave its group, so the database's
+    unique key is what refuses the reuse."""
+    group = await trip(api, team)
+    key = uuid.uuid4().hex
+    json = body(team.member, team.member)  # nobody owes anything, so leaving is allowed
+    first = await keyed(api, team, group, team.member, json, key=key)
+    assert first.status_code == 201, first.text
+    await api.ok("POST", f"{team.path}/groups/{group}/leave", team.member)
+    elsewhere = await create_group(api, team, team.member)
+    reused = await keyed(api, team, elsewhere, team.member, json, key=key)
+    assert codes(reused) == [(409, "idempotency_key_reused")]

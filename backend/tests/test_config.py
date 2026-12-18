@@ -7,12 +7,14 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from qrza.core.config import (
+    LOCAL_APP_BASE_URL,
     LOCAL_MIGRATOR_DB_PASSWORD,
     LOCAL_READONLY_DB_PASSWORD,
     LOCAL_S3_ACCESS_KEY,
     LOCAL_S3_SECRET_KEY,
     Environment,
     Settings,
+    SmtpSecurity,
     get_settings,
 )
 from qrza.core.db import create_engine
@@ -26,6 +28,9 @@ DEPLOYED_SERVICES = {
     "redis_url": "redis://:redis-secret-from-env@redis:6379/0",
     "s3_access_key": "qrza-api",
     "s3_secret_key": "s3-secret-from-env",
+    "smtp_host": "smtp.mail.example",
+    "smtp_from": "QRZA <no-reply@qrza.example>",
+    "app_base_url": "https://app.qrza.example",
 }
 
 
@@ -45,6 +50,13 @@ def _no_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "QRZA_S3_SECRET_KEY",
         "QRZA_JWT_PREVIOUS_PUBLIC_KEY",
         "QRZA_JWT_PREVIOUS_PUBLIC_KEY_EXPIRES_AT",
+        "QRZA_SMTP_HOST",
+        "QRZA_SMTP_PORT",
+        "QRZA_SMTP_USERNAME",
+        "QRZA_SMTP_PASSWORD",
+        "QRZA_SMTP_FROM",
+        "QRZA_SMTP_SECURITY",
+        "QRZA_APP_BASE_URL",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -339,3 +351,96 @@ def test_a_previous_key_expiring_within_the_hour_is_accepted_when_deployed() -> 
         jwt_previous_public_key_expires_at=expires,
     )
     assert settings.jwt_previous_public_key_expires_at == expires
+
+
+# ---------------------------------------------------------------- mail
+
+
+def test_mail_is_off_locally_by_default() -> None:
+    settings = _local()
+    assert settings.smtp_host is None
+    assert settings.smtp_security is SmtpSecurity.STARTTLS
+    assert settings.app_base_url == LOCAL_APP_BASE_URL
+
+
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"smtp_host": None}, "smtp_host and smtp_from are required"),
+        ({"smtp_host": ""}, "smtp_host and smtp_from are required"),
+        ({"smtp_from": None}, "smtp_from is required"),
+        ({"app_base_url": LOCAL_APP_BASE_URL}, "app_base_url must be an https URL"),
+        ({"app_base_url": "http://app.qrza.example"}, "app_base_url must be an https URL"),
+        ({"smtp_security": "none"}, "smtp_security cannot be 'none'"),
+    ],
+)
+def test_deployed_environments_need_real_mail_settings(
+    environment: Environment, values: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        _deployed(environment, **values)
+
+
+def test_deployed_mail_settings_are_accepted() -> None:
+    settings = _deployed(
+        Environment.PRODUCTION,
+        smtp_security="ssl",
+        smtp_username="qrza",
+        smtp_password="smtp-secret-from-env",  # noqa: S106 - a test value
+        app_base_url="https://app.qrza.example/",
+    )
+    assert settings.smtp_port_or_default == 465
+    assert settings.app_base_url == "https://app.qrza.example"
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"smtp_username": "qrza"}, "smtp_username and smtp_password go together"),
+        ({"smtp_password": "secret"}, "smtp_username and smtp_password go together"),
+        ({"smtp_from": "a@b.example\r\nBcc: x@y.example"}, "single line"),
+        ({"app_base_url": "ftp://files.example"}, "http\\(s\\) URL"),
+        ({"app_base_url": "https://app.example/?next=evil"}, "query"),
+    ],
+)
+def test_mail_settings_are_checked(values: dict[str, object], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        _local(**{"smtp_host": "localhost", "smtp_from": "dev@qrza.example", **values})
+
+
+def test_plain_smtp_is_allowed_for_a_local_mail_catcher() -> None:
+    settings = _local(smtp_host="localhost", smtp_from="dev@qrza.example", smtp_security="none")
+    assert settings.smtp_port_or_default == 25
+
+
+# ---------------------------------------------------------------- push
+
+
+def test_push_is_off_locally_and_on_when_deployed_by_default() -> None:
+    assert _local().push_on is False
+    assert _local(push_enabled=True).push_on is True
+    deployed = _deployed(Environment.PRODUCTION)
+    assert deployed.push_on is True
+    assert deployed.expo_push_url == "https://exp.host/--/api/v2/push/send"
+    assert deployed.expo_access_token is None
+    assert _deployed(Environment.STAGING, push_enabled=False).push_on is False
+
+
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+def test_deployed_push_goes_over_https(environment: Environment) -> None:
+    with pytest.raises(ValidationError, match="expo_push_url must be https"):
+        _deployed(environment, expo_push_url="http://exp.host/--/api/v2/push/send")
+
+
+@pytest.mark.parametrize(
+    "url", ["ftp://exp.host/x", "https://user:pw@exp.host/x", "https://exp.host/x?y=1", "exp.host"]
+)
+def test_push_urls_are_checked(url: str) -> None:
+    with pytest.raises(ValidationError, match="expo_push_url"):
+        _local(expo_push_url=url)
+
+
+def test_the_expo_access_token_is_not_printed() -> None:
+    settings = _local(expo_access_token="expo-secret-token")  # noqa: S106 - a test value
+    assert "expo-secret-token" not in repr(settings)
