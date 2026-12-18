@@ -13,7 +13,10 @@ the same 404 as for a workspace that does not exist):
 - ownership-transfers: the Owner offers ownership to an active member and may
   cancel the offer; its target accepts (becoming Owner, the previous Owner
   becoming Admin) or declines. ``pending`` shows the open offer to those two
-  only. Every write is rate limited per user; responses are never cached.
+  only. Offering and accepting need an active workspace; declining and
+  cancelling also work in an archived one, to clear a stale offer. An offer ends
+  by itself when its target leaves or is removed. Every write is rate limited
+  per user; responses are never cached.
 
 /api/v1/invitations/accept joins the workspace of a token the caller holds. It
 is rate limited per user and per client IP, and every refusal is the same

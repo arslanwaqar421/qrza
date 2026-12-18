@@ -4,6 +4,10 @@ import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from qrza.modules.membership.api import routes
 
 from .test_groups_api import Api, Person, Team, api, codes, team
 from .test_settlements_api import owing
@@ -164,17 +168,70 @@ async def test_only_the_target_accepts_or_declines(api: Api, team: Team) -> None
     assert (await pending(api, team, team.member))["status"] == "pending"
 
 
-async def test_a_target_who_left_cannot_accept(api: Api, team: Team) -> None:
+async def test_leaving_ends_the_offer_to_the_target(api: Api, team: Team) -> None:
     transfer = await offer(api, team, team.member)
     await api.ok("POST", f"{team.path}/leave", team.member)
     for action in ("accept", "decline"):
         assert codes(await respond(api, team, transfer, action, team.member)) == [
             (404, "not_found")
         ]
-    shown = await pending(api, team, team.owner)
-    assert (shown["status"], shown["to_user"]["display_name"]) == ("pending", None)
-    assert (await respond(api, team, transfer, "cancel", team.owner)).status_code == 200
+    # The offer ended with the membership and no longer holds the pending slot.
+    assert await pending(api, team, team.owner) is None
+    assert codes(await respond(api, team, transfer, "cancel", team.owner)) == [
+        (409, "transfer_not_pending")
+    ]
+    assert (await offer(api, team, team.admin))["status"] == "pending"
     assert (await roles(api, team, team.owner))[str(team.owner.id)] == "owner"
+
+
+@pytest.mark.parametrize("remover", ["owner", "admin"])
+async def test_removal_ends_the_offer_to_the_target(api: Api, team: Team, remover: str) -> None:
+    transfer = await offer(api, team, team.member)
+    by = getattr(team, remover)
+    removed = await api.call("DELETE", f"{team.path}/members/{team.member.id}", by)
+    assert removed.status_code == 204, removed.text
+    assert await pending(api, team, team.owner) is None
+    assert codes(await respond(api, team, transfer, "cancel", team.owner)) == [
+        (409, "transfer_not_pending")
+    ]
+    assert (await offer(api, team, team.other))["status"] == "pending"
+
+
+async def test_a_pending_offer_to_a_former_member_does_not_block_a_new_one(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    transfer = await offer(api, team, team.member)
+    # A membership ended without the database's own clean-up (triggers off for
+    # this one superuser transaction), leaving the offer pending.
+    async with seed.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(
+            text(
+                "UPDATE qrza.workspace_members SET status = 'left', left_at = now()"
+                " WHERE workspace_id = :ws AND user_id = :id"
+            ),
+            {"ws": team.id, "id": team.member.id},
+        )
+    assert (await pending(api, team, team.owner))["id"] == transfer["id"]
+    fresh = await offer(api, team, team.admin)
+    assert (await pending(api, team, team.owner))["id"] == fresh["id"]
+    async with seed.begin() as conn:
+        status = await conn.scalar(
+            text("SELECT status FROM qrza.ownership_transfers WHERE id = :id"),
+            {"id": uuid.UUID(transfer["id"])},
+        )
+    assert status == "cancelled"
+
+
+async def test_transfer_writes_are_rate_limited_per_user(
+    api: Api, team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(routes, "TRANSFER_WRITES_PER_USER", 1)
+    transfer = await offer(api, team, team.member)
+    again = await api.call("POST", transfers(team), team.owner, {"to_user_id": str(team.admin.id)})
+    assert again.status_code == 429
+    assert (await respond(api, team, transfer, "decline", team.member)).status_code == 200
+    assert (await respond(api, team, transfer, "decline", team.member)).status_code == 429
 
 
 async def test_outsiders_and_other_workspaces_get_404(api: Api, team: Team) -> None:
@@ -219,3 +276,15 @@ async def test_personal_and_archived_workspaces_refuse_offers(api: Api, team: Te
         "POST", transfers(team), team.owner, {"to_user_id": str(team.member.id)}
     )
     assert codes(response) == [(409, "workspace_archived")]
+
+
+async def test_an_archived_workspace_still_lets_the_target_decline(api: Api, team: Team) -> None:
+    transfer = await offer(api, team, team.member)
+    await api.ok("POST", f"{team.path}/archive", team.owner)
+    assert codes(await respond(api, team, transfer, "accept", team.member)) == [
+        (409, "workspace_archived")
+    ]
+    declined = await respond(api, team, transfer, "decline", team.member)
+    assert declined.status_code == 200, declined.text
+    assert declined.json()["status"] == "declined"
+    assert (await roles(api, team, team.owner))[str(team.owner.id)] == "owner"

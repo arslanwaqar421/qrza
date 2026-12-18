@@ -8,7 +8,7 @@ between active members.
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
@@ -80,16 +80,18 @@ async def expire(session: AsyncSession, transfer_id: uuid.UUID) -> None:
 
 
 async def insert(
-    session: AsyncSession, transfer_id: uuid.UUID, to_user_id: uuid.UUID, expires_at: datetime
+    session: AsyncSession, transfer_id: uuid.UUID, to_user_id: uuid.UUID, expires_in: timedelta
 ) -> None:
-    """Offer the current workspace to ``to_user_id`` (the database stamps the rest)."""
+    """Offer the current workspace to ``to_user_id``, expiring ``expires_in`` after
+    the database's now(), the clock its guard checks the lifetime against (the
+    database stamps the rest)."""
     await session.execute(
         text(
             "INSERT INTO ownership_transfers (id, workspace_id, from_user_id, to_user_id,"
             " expires_at) VALUES (:id, app.current_workspace(), app.current_user_id(), :to,"
-            " :expires)"
+            " now() + CAST(:expires_in AS interval))"
         ),
-        {"id": transfer_id, "to": to_user_id, "expires": expires_at},
+        {"id": transfer_id, "to": to_user_id, "expires_in": expires_in},
     )
 
 

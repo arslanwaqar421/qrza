@@ -10,6 +10,11 @@ allows those three changes only in the transaction that accepted the transfer
 
 A transfer is visible only to the Owner and its target; anyone else gets
 ``TransferNotFoundError``.
+
+When the target's membership ends (they leave or are removed), the database
+cancels the pending offer to them (migration 0015). Offering and accepting need
+an active workspace; declining and cancelling stay allowed in an archived one,
+since they only clear a stale offer.
 """
 
 import uuid
@@ -80,16 +85,19 @@ async def offer(scope: WorkspaceScope, to_user_id: uuid.UUID) -> OwnershipTransf
         raise InvalidTransferTargetError
     current = await repo.pending(scope.session)
     if current is not None:
-        if _transfer(current).effective_status(datetime.now(UTC)) == "pending":
-            raise TransferAlreadyPendingError
         with translated():
-            await repo.expire(scope.session, current.id)
+            if _transfer(current).effective_status(datetime.now(UTC)) != "pending":
+                await repo.expire(scope.session, current.id)
+            elif await members_repo.get_active(scope.session, current.to_user_id) is not None:
+                raise TransferAlreadyPendingError
+            else:
+                # Its target is no longer a member (the database normally ends it
+                # then): it no longer stands in the way.
+                await repo.respond(scope.session, current.id, "cancelled")
     transfer_id = uuid.uuid4()
     try:
         with translated():
-            await repo.insert(
-                scope.session, transfer_id, to_user_id, datetime.now(UTC) + EXPIRES_IN
-            )
+            await repo.insert(scope.session, transfer_id, to_user_id, EXPIRES_IN)
     except IntegrityError as error:
         # Another offer won the race for the one pending slot.
         if db_constraint(error) == _ONE_PENDING:
@@ -135,6 +143,7 @@ async def accept(scope: WorkspaceScope, transfer_id: uuid.UUID) -> OwnershipTran
 
 
 async def decline(scope: WorkspaceScope, transfer_id: uuid.UUID) -> OwnershipTransfer:
+    """The target turns the offer down; allowed in an archived workspace too."""
     transfer = await _found(scope, transfer_id)
     if transfer.to_user_id != scope.user_id:
         raise ForbiddenError
@@ -142,6 +151,7 @@ async def decline(scope: WorkspaceScope, transfer_id: uuid.UUID) -> OwnershipTra
 
 
 async def cancel(scope: WorkspaceScope, transfer_id: uuid.UUID) -> OwnershipTransfer:
+    """The Owner withdraws the offer; allowed in an archived workspace too."""
     transfer = await _found(scope, transfer_id)
     if not scope.is_owner or transfer.from_user_id != scope.user_id:
         raise ForbiddenError

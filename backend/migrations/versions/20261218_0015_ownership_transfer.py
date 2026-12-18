@@ -36,8 +36,22 @@ Also:
   unless the workspace now names its target as Owner, so an acceptance never
   stands without the hand-over.
 - ``guard_transfer_insert`` refuses offers in a personal or archived workspace and
-  expiries outside 30 days, and makes status, responded_at and created_at
-  server-owned.
+  expiries beyond 7 days (the service's offer lifetime), and makes status,
+  responded_at and created_at server-owned.
+- ``end_transfers_to_former_member`` (AFTER UPDATE on ``workspace_members``)
+  cancels a pending transfer to someone whose membership just ended (left or
+  removed), so it no longer holds the workspace's one pending slot and cannot be
+  accepted after a re-invite. It runs as the caller, not as a definer, so it
+  needs no new privilege. An Admin who removes the target cannot otherwise see
+  the transfer, so ``transfers_end_with_membership`` (SELECT and UPDATE, for
+  qrza_app) reaches a transfer to a former member only from inside a trigger
+  (``pg_trigger_depth() > 0``), and ``guard_transfer_update`` lets the
+  cancellation through only from inside a trigger on another table
+  (``pg_trigger_depth() > 1``) and only once the target is no longer an active
+  member. A statement a client sends runs outside any trigger, so neither
+  opens a path to clients.
+- Decline and cancel stay allowed in an archived workspace: they only clear a
+  stale offer. Accepting needs an active workspace.
 """
 
 from collections.abc import Sequence
@@ -53,6 +67,7 @@ depends_on: str | Sequence[str] | None = None
 
 PROOF_FN = "app.ownership_accepted_now(uuid, uuid, uuid)"
 INSERT_GUARD_FN = "app.guard_transfer_insert()"
+END_FN = "app.end_transfers_to_former_member()"
 CHECK_FN = "app.check_transfer_accepted()"
 
 PROOF_SQL = """
@@ -92,8 +107,8 @@ BEGIN
             RAISE EXCEPTION 'the workspace is archived' USING ERRCODE = 'check_violation';
         END IF;
     END IF;
-    IF NEW.expires_at <= now() OR NEW.expires_at > now() + interval '30 days' THEN
-        RAISE EXCEPTION 'a transfer must expire within 30 days'
+    IF NEW.expires_at <= now() OR NEW.expires_at > now() + interval '7 days' THEN
+        RAISE EXCEPTION 'a transfer must expire within 7 days'
             USING ERRCODE = 'check_violation';
     END IF;
     -- Server-owned.
@@ -104,7 +119,10 @@ BEGIN
 END $$;
 
 -- A pending transfer ends once: cancelled by the Owner who offered it, accepted
--- or declined by its target, or marked expired by either once past its expiry.
+-- or declined by its target, marked expired by either once past its expiry, or
+-- cancelled by end_transfers_to_former_member (the trigger on workspace_members;
+-- no statement a client sends runs at that depth) once its target is no longer
+-- a member.
 CREATE OR REPLACE FUNCTION app.guard_transfer_update() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 DECLARE
@@ -121,6 +139,9 @@ BEGIN
             USING ERRCODE = 'insufficient_privilege';
     END IF;
     IF NEW.status = 'cancelled' AND caller = OLD.from_user_id AND caller_role = 'owner' THEN
+        NULL;
+    ELSIF NEW.status = 'cancelled' AND pg_trigger_depth() > 1
+          AND NOT app.is_active_member(OLD.workspace_id, OLD.to_user_id) THEN
         NULL;
     ELSIF NEW.status IN ('accepted', 'declined') AND caller = OLD.to_user_id
           AND caller_role IN ('admin', 'member', 'viewer') AND OLD.expires_at > now()
@@ -234,6 +255,20 @@ BEGIN
 END $$;
 """
 
+# When a membership ends, so does a pending transfer to that person. Runs as the
+# caller; transfers_end_with_membership lets it reach the row.
+END_SQL = """
+CREATE FUNCTION app.end_transfers_to_former_member() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    UPDATE qrza.ownership_transfers t SET status = 'cancelled'
+    WHERE t.workspace_id = NEW.workspace_id
+      AND t.to_user_id = NEW.user_id
+      AND t.status = 'pending';
+    RETURN NULL;
+END $$;
+"""
+
 # At commit: an accepted transfer left the workspace in its target's hands.
 CHECK_SQL = """
 CREATE FUNCTION app.check_transfer_accepted() RETURNS trigger
@@ -258,6 +293,9 @@ CREATE CONSTRAINT TRIGGER check_transfer_accepted
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW WHEN (NEW.status = 'accepted' AND OLD.status <> 'accepted')
     EXECUTE FUNCTION app.check_transfer_accepted();
+CREATE TRIGGER end_transfers_to_former_member AFTER UPDATE ON qrza.workspace_members
+    FOR EACH ROW WHEN (OLD.status = 'active' AND NEW.status <> 'active')
+    EXECUTE FUNCTION app.end_transfers_to_former_member();
 """
 
 POLICIES_SQL = """
@@ -270,6 +308,26 @@ CREATE POLICY transfers_update ON qrza.ownership_transfers FOR UPDATE
     WITH CHECK (
         workspace_id = app.current_workspace()
         AND (app.has_role(ARRAY['owner']) OR to_user_id = app.current_user_id())
+    );
+
+-- Only end_transfers_to_former_member, inside the trigger on workspace_members,
+-- reaches a transfer to a former member this way; guard_transfer_update allows
+-- nothing there but cancelling it.
+CREATE POLICY transfers_end_with_membership_select ON qrza.ownership_transfers FOR SELECT
+    TO qrza_app
+    USING (
+        workspace_id = app.current_workspace() AND pg_trigger_depth() > 0
+        AND NOT app.is_active_member(workspace_id, to_user_id)
+    );
+CREATE POLICY transfers_end_with_membership ON qrza.ownership_transfers FOR UPDATE
+    TO qrza_app
+    USING (
+        workspace_id = app.current_workspace() AND pg_trigger_depth() > 0
+        AND status = 'pending' AND NOT app.is_active_member(workspace_id, to_user_id)
+    )
+    WITH CHECK (
+        workspace_id = app.current_workspace() AND pg_trigger_depth() > 0
+        AND status = 'cancelled'
     );
 
 DROP POLICY members_update ON qrza.workspace_members;
@@ -297,6 +355,8 @@ CREATE POLICY members_update ON qrza.workspace_members FOR UPDATE
 
 # As in 0003 (transfers_update) and 0009 (members_update), for the downgrade.
 PREVIOUS_POLICIES_SQL = """
+DROP POLICY transfers_end_with_membership ON qrza.ownership_transfers;
+DROP POLICY transfers_end_with_membership_select ON qrza.ownership_transfers;
 DROP POLICY transfers_update ON qrza.ownership_transfers;
 CREATE POLICY transfers_update ON qrza.ownership_transfers FOR UPDATE
     USING (workspace_id = app.current_workspace() AND app.has_role(ARRAY['owner']))
@@ -424,15 +484,19 @@ def upgrade() -> None:
     op.execute(f"REVOKE ALL ON FUNCTION {INSERT_GUARD_FN} FROM PUBLIC")
     _run(CHECK_SQL)
     op.execute(f"REVOKE ALL ON FUNCTION {CHECK_FN} FROM PUBLIC")
+    _run(END_SQL)
+    op.execute(f"REVOKE ALL ON FUNCTION {END_FN} FROM PUBLIC")
     _run(TRIGGERS_SQL)
     _run(POLICIES_SQL)
 
 
 def downgrade() -> None:
     _run(PREVIOUS_POLICIES_SQL)
+    op.execute("DROP TRIGGER end_transfers_to_former_member ON qrza.workspace_members")
     op.execute("DROP TRIGGER check_transfer_accepted ON qrza.ownership_transfers")
     op.execute("DROP TRIGGER guard_transfer_insert ON qrza.ownership_transfers")
     _run(PREVIOUS_GUARDS_SQL)
+    op.execute(f"DROP FUNCTION {END_FN}")
     op.execute(f"DROP FUNCTION {CHECK_FN}")
     op.execute(f"DROP FUNCTION {INSERT_GUARD_FN}")
     op.execute(f"DROP FUNCTION {PROOF_FN}")

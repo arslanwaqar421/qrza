@@ -699,9 +699,9 @@ async def test_nobody_but_the_target_accepts_or_declines(
         assert await respond_to_transfer(app_sessions, carol, workspace, transfer, status) == []
     with pytest.raises(DBAPIError, match="change this member's role"):
         await hand_over(app_sessions, workspace, transfer, alice, carol)
-    # A target who left can no longer accept.
+    # A target who left can no longer accept: leaving ended the offer.
     await update_member(app_sessions, bilal, workspace, bilal, LEAVE)
-    with pytest.raises(DBAPIError, match="not allowed to change this transfer"):
+    with pytest.raises(DBAPIError, match="only the status of a pending transfer"):
         await hand_over(app_sessions, workspace, transfer, alice, bilal)
     rows = await run(
         app_sessions,
@@ -710,20 +710,97 @@ async def test_nobody_but_the_target_accepts_or_declines(
         workspace=workspace,
         id=transfer,
     )
-    assert rows == [("pending",)]
+    assert rows == [("cancelled",)]
 
 
-async def test_offers_are_refused_in_archived_workspaces_and_expire_within_30_days(
+async def transfer_state(
+    sessions: Sessions, owner: uuid.UUID, workspace: uuid.UUID, transfer: uuid.UUID
+) -> tuple[str, bool]:
+    rows = await run(
+        sessions,
+        "SELECT status, responded_at IS NOT NULL AS stamped FROM ownership_transfers"
+        " WHERE id = :id",
+        user=owner,
+        workspace=workspace,
+        id=transfer,
+    )
+    return rows[0].status, rows[0].stamped
+
+
+@pytest.mark.parametrize(("by", "change"), [("bilal", LEAVE), ("alice", REMOVE), ("carol", REMOVE)])
+async def test_an_ended_membership_cancels_the_pending_transfer_to_it(
+    app_sessions: Sessions, seed: AsyncEngine, by: str, change: str
+) -> None:
+    alice, bilal, carol, dana = [await make_user(app_sessions) for _ in range(4)]
+    people = {"alice": alice, "bilal": bilal, "carol": carol}
+    workspace = await make_workspace(app_sessions, alice)
+    await add_member(seed, workspace, alice, bilal, "member")
+    await add_member(seed, workspace, alice, carol, "admin")
+    await add_member(seed, workspace, alice, dana, "member")
+    transfer = await propose_transfer(app_sessions, alice, workspace, bilal)
+    # Carol, an Admin, cannot see the transfer, yet removing Bilal still ends it.
+    await update_member(app_sessions, people[by], workspace, bilal, change)
+    assert await transfer_state(app_sessions, alice, workspace, transfer) == ("cancelled", True)
+    # The pending slot is free again.
+    await propose_transfer(app_sessions, alice, workspace, dana)
+
+
+async def test_only_the_database_cancels_a_transfer_to_a_former_member(
+    app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    alice, bilal, carol = [await make_user(app_sessions) for _ in range(3)]
+    workspace = await make_workspace(app_sessions, alice)
+    await add_member(seed, workspace, alice, bilal, "member")
+    await add_member(seed, workspace, alice, carol, "admin")
+    transfer = await propose_transfer(app_sessions, alice, workspace, bilal)
+    # End Bilal's membership with triggers off, so the offer stays pending.
+    async with seed.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(
+            text(
+                "UPDATE qrza.workspace_members SET status = 'left', left_at = now()"
+                " WHERE workspace_id = :ws AND user_id = :id"
+            ),
+            {"ws": workspace, "id": bilal},
+        )
+    # Neither the former target nor an Admin may cancel it as the database would.
+    with pytest.raises(DBAPIError, match="not allowed to change this transfer"):
+        await respond_to_transfer(app_sessions, bilal, workspace, transfer, "cancelled")
+    assert await respond_to_transfer(app_sessions, carol, workspace, transfer, "cancelled") == []
+    assert await transfer_state(app_sessions, alice, workspace, transfer) == ("pending", False)
+
+
+async def test_responded_at_is_stamped_by_the_database(
     app_sessions: Sessions, seed: AsyncEngine
 ) -> None:
     alice, bilal = await make_user(app_sessions), await make_user(app_sessions)
     workspace = await make_workspace(app_sessions, alice)
     await add_member(seed, workspace, alice, bilal, "member")
-    with pytest.raises(DBAPIError, match="expire within 30 days"):
+    transfer = await propose_transfer(app_sessions, alice, workspace, bilal)
+    rows = await run(
+        app_sessions,
+        "UPDATE ownership_transfers SET status = 'declined',"
+        " responded_at = '2000-01-01T00:00:00Z' WHERE id = :id"
+        " RETURNING status, responded_at = now() AS stamped_now",
+        user=bilal,
+        workspace=workspace,
+        id=transfer,
+    )
+    assert [tuple(r) for r in rows] == [("declined", True)]
+
+
+async def test_offers_are_refused_in_archived_workspaces_and_expire_within_7_days(
+    app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    alice, bilal = await make_user(app_sessions), await make_user(app_sessions)
+    workspace = await make_workspace(app_sessions, alice)
+    await add_member(seed, workspace, alice, bilal, "member")
+    with pytest.raises(DBAPIError, match="expire within 7 days"):
         await run(
             app_sessions,
             "INSERT INTO ownership_transfers (id, workspace_id, from_user_id, to_user_id,"
-            " expires_at) VALUES (gen_random_uuid(), :ws, :me, :to, now() + interval '31 days')",
+            " expires_at) VALUES (gen_random_uuid(), :ws, :me, :to,"
+            " now() + interval '7 days 1 second')",
             user=alice,
             workspace=workspace,
             ws=workspace,
