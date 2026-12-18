@@ -581,4 +581,44 @@ describe("Session", () => {
     expect(session.getState()).toEqual({ status: "signedOut" });
     expect(store.value).toBeNull();
   });
+
+  it("reads the profile again, for example once the email is verified", async () => {
+    const verified = { ...profile, email_verified_at: "2026-12-18T10:00:00Z" };
+    const { session } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      if (path === "/me") return verified;
+      throw new Error(`unexpected ${path}`);
+    });
+    await session.signIn("a@example.com", "pw");
+    await session.refreshUser();
+    expect(session.getState()).toEqual({
+      status: "signedIn",
+      user: { ...user, email_verified_at: "2026-12-18T10:00:00Z" },
+    });
+  });
+
+  it("drops a profile that arrives after the person signed out", async () => {
+    const wait = gate();
+    const { session } = setup(async ({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      if (path === "/me") {
+        await wait.promise;
+        return { ...profile, display_name: "Someone else" };
+      }
+      return undefined;
+    });
+    await session.signIn("a@example.com", "pw");
+    const refreshing = session.refreshUser();
+    await session.signOut();
+    wait.release();
+    await refreshing.catch(() => undefined);
+    expect(session.getState()).toEqual({ status: "signedOut" });
+  });
+
+  it("does nothing when nobody is signed in", async () => {
+    const { session, calls } = setup(() => null);
+    await session.restore();
+    await session.refreshUser();
+    expect(calls).toHaveLength(0);
+  });
 });

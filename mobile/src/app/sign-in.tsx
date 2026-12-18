@@ -81,6 +81,9 @@ export default function SignIn() {
         onSubmitEditing={submit}
       />
       <Button title="Sign in" onPress={submit} busy={busy} />
+      <Link href="/forgot-password" style={styles.link}>
+        Forgot your password?
+      </Link>
       <Link href="/sign-up" replace style={styles.link}>
         New to QRZA? Create an account
       </Link>

@@ -1,7 +1,9 @@
-import { Link, Stack, useRouter } from "expo-router";
+import { Link, Stack, useFocusEffect, useRouter } from "expo-router";
+import { useCallback } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import { listWorkspaces, ROLE_LABELS } from "../../api/workspaces";
+import { session } from "../../auth/session";
 import { useSession } from "../../auth/useSession";
 import { useQuery } from "../../data/useQuery";
 import { Button } from "../../ui/Button";
@@ -9,13 +11,23 @@ import { Loadable } from "../../ui/Loadable";
 import { Row } from "../../ui/Row";
 import { Screen } from "../../ui/Screen";
 import { colors, space } from "../../ui/theme";
+import { VerifyEmailBanner } from "../../ui/VerifyEmailBanner";
 
 export default function Home() {
   const router = useRouter();
   const state = useSession();
   const name = state.status === "signedIn" ? state.user.display_name : "";
+  const user = state.status === "signedIn" ? state.user : null;
+  const unverifiedEmail = user && !user.email_verified_at ? user.email : null;
   const workspaces = useQuery(listWorkspaces);
   const items = workspaces.data ?? [];
+
+  useFocusEffect(
+    useCallback(() => {
+      // An email verified elsewhere (another device, the browser) drops the banner.
+      if (unverifiedEmail) void session.refreshUser().catch(() => undefined);
+    }, [unverifiedEmail]),
+  );
 
   return (
     <Screen>
@@ -30,6 +42,7 @@ export default function Home() {
         }}
       />
       <Text style={styles.title}>Salaam, {name}</Text>
+      {unverifiedEmail ? <VerifyEmailBanner email={unverifiedEmail} /> : null}
       <Text style={styles.heading}>Your workspaces</Text>
       <Loadable
         loading={workspaces.loading}

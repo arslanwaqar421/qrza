@@ -21,6 +21,7 @@ const mockSession = (() => {
       listeners.forEach((listener) => listener());
     },
     restore: jest.fn(async () => {}),
+    refreshUser: jest.fn(async () => {}),
     signIn: jest.fn(async () => {}),
     register: jest.fn(async () => {}),
     signOut: jest.fn(async () => {}),
