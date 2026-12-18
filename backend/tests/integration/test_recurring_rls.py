@@ -3,6 +3,7 @@
 
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -318,6 +319,155 @@ async def test_one_person_holds_at_most_10_running_ones_in_a_group(
     assert len(await many(world.dina, 1)) == 1
     await change(app_sessions, world, world.ali, "status = 'ended'")
     assert len(await run(app_sessions, INSERT, user=world.ali, workspace=world.ws, **params)) == 1
+
+
+async def seed_templates(
+    seed: AsyncEngine, ws: uuid.UUID, group: uuid.UUID, by: uuid.UUID, n: int, *, due: bool = False
+) -> None:
+    """``n`` running templates, triggers off (past the caps the guard keeps);
+    due today, or not for a month."""
+    async with seed.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(
+            text(
+                "INSERT INTO qrza.recurring_expenses (workspace_id, group_id, created_by,"
+                " template, rule, interval_count, start_date, next_occurrence)"
+                " SELECT :ws, :g, :by, '{}', 'monthly', 1, d, d"
+                " FROM generate_series(1, CAST(:n AS integer)),"
+                " (SELECT (now() AT TIME ZONE 'UTC')::date + CAST(:ahead AS integer) AS d) day"
+            ),
+            {"ws": ws, "g": group, "by": by, "n": n, "ahead": 0 if due else 30},
+        )
+
+
+async def test_one_person_holds_at_most_30_running_ones_in_a_workspace(
+    app_sessions: Sessions, seed: AsyncEngine, world: World
+) -> None:
+    # 29 more of Ali's in another group: 30 with the world's template.
+    other = await make_group(app_sessions, world.ws, world.owner, "Other")
+    await seed_templates(seed, world.ws, other, world.ali, 29)
+    params = {"ws": world.ws, "g": world.group, "by": world.ali}
+    with pytest.raises(DBAPIError) as caught:
+        await run(app_sessions, INSERT, user=world.ali, workspace=world.ws, **params)
+    assert sqlstate(caught.value) == CHECK
+    assert db_message(caught.value) == "too many recurring expenses of yours in this workspace"
+    # Others are not held back by Ali's; ending one makes room again.
+    dinas = {"ws": world.ws, "g": world.group, "by": world.dina}
+    assert len(await run(app_sessions, INSERT, user=world.dina, workspace=world.ws, **dinas)) == 1
+    await change(app_sessions, world, world.ali, "status = 'ended'")
+    assert len(await run(app_sessions, INSERT, user=world.ali, workspace=world.ws, **params)) == 1
+
+
+async def test_a_workspace_holds_at_most_200_running_ones_whoever_sees_them(
+    app_sessions: Sessions, seed: AsyncEngine, world: World
+) -> None:
+    # 199 in a group Ali is not in (so Ali cannot see them): 200 with the world's.
+    other = await make_group(app_sessions, world.ws, world.owner, "Other")
+    await seed_templates(seed, world.ws, other, world.owner, 199)
+    params = {"ws": world.ws, "g": world.group, "by": world.dina}
+    for who in (world.dina, world.ali):
+        with pytest.raises(DBAPIError) as caught:
+            await run(app_sessions, INSERT, user=who, workspace=world.ws, **params)
+        assert sqlstate(caught.value) == CHECK
+        assert db_message(caught.value) == "too many recurring expenses in this workspace"
+    # Another workspace is not held back.
+    elsewhere = await make_workspace(app_sessions, world.dina)
+    mine = await make_group(app_sessions, elsewhere, world.dina, "Mine")
+    theirs = {"ws": elsewhere, "g": mine, "by": world.dina}
+    assert len(await run(app_sessions, INSERT, user=world.dina, workspace=elsewhere, **theirs)) == 1
+    await change(app_sessions, world, world.ali, "status = 'ended'")
+    assert len(await run(app_sessions, INSERT, user=world.dina, workspace=world.ws, **params)) == 1
+
+
+async def test_the_guard_keeps_the_start_date_near_and_starts_it_fresh(
+    app_sessions: Sessions, world: World
+) -> None:
+    dated = (
+        "INSERT INTO recurring_expenses (workspace_id, group_id, created_by, template, rule,"
+        " interval_count, start_date, next_occurrence, skipped_dates)"
+        " VALUES (:ws, :g, :by, '{}', 'daily', 1,"
+        " (now() AT TIME ZONE 'UTC')::date + CAST(:start AS integer),"
+        " (now() AT TIME ZONE 'UTC')::date + CAST(:next AS integer), CAST(:skipped AS date[]))"
+        " RETURNING start_date, next_occurrence, skipped_dates"
+    )
+    params = {"ws": world.ws, "g": world.group, "by": world.dina, "skipped": []}
+    for start in (-5, -2, 367):
+        with pytest.raises(DBAPIError) as caught:
+            await run(
+                app_sessions,
+                dated,
+                user=world.dina,
+                workspace=world.ws,
+                **params,
+                start=start,
+                next=start,
+            )
+        assert sqlstate(caught.value) == CHECK, start
+        assert db_message(caught.value) == "the start date is out of range"
+    # It is first due on its start date, with nothing skipped, whatever was sent.
+    later = datetime.now(UTC).date() + timedelta(days=30)
+    [row] = await run(
+        app_sessions,
+        dated,
+        user=world.dina,
+        workspace=world.ws,
+        **{**params, "skipped": [later]},
+        start=10,
+        next=40,
+    )
+    assert row.next_occurrence == row.start_date
+    assert row.skipped_dates == []
+
+
+async def test_the_due_list_takes_workspaces_in_turns(
+    app_sessions: Sessions, seed: AsyncEngine, world: World
+) -> None:
+    # A busy workspace with 25 due today, and the world's single one.
+    owner = await make_user(app_sessions)
+    busy = await make_workspace(app_sessions, owner)
+    group = await make_group(app_sessions, busy, owner)
+    await seed_templates(seed, busy, group, owner, 25, due=True)
+    async with tenant_session(app_sessions, TenantContext()) as s:
+        rows = list(await s.execute(text("SELECT * FROM app.due_recurring_expenses(1000)")))
+    busy_at = [n for n, r in enumerate(rows) if r.workspace_id == busy]
+    # At most 20 a workspace per call, and the world's comes before the busy one's second.
+    assert len(busy_at) == 20
+    [world_at] = [n for n, r in enumerate(rows) if r.id == world.template]
+    assert world_at < busy_at[1]
+    assert len({r.id for r in rows}) == len(rows)
+
+
+async def test_the_workspace_count_is_a_read_only_definer_answering_yes_or_no(
+    app_sessions: Sessions, seed: AsyncEngine, world: World
+) -> None:
+    async with seed.connect() as conn:
+        found = (
+            await conn.execute(
+                text(
+                    "SELECT p.prosecdef, p.provolatile::text, l.lanname,"
+                    " pg_get_userbyid(p.proowner), p.proconfig,"
+                    " has_function_privilege('qrza_readonly', p.oid, 'EXECUTE'),"
+                    " EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0),"
+                    " pg_get_function_result(p.oid), pg_get_function_arguments(p.oid)"
+                    " FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
+                    " JOIN pg_language l ON l.oid = p.prolang"
+                    " WHERE n.nspname = 'app' AND p.proname = 'recurring_workspace_full'"
+                )
+            )
+        ).one()
+    assert tuple(found) == (
+        True,
+        "s",
+        "sql",
+        "qrza_policy",
+        ["search_path=pg_catalog, pg_temp"],
+        False,
+        False,
+        "boolean",
+        "",
+    )
+    full = "SELECT app.recurring_workspace_full()"
+    assert await run(app_sessions, full, user=world.vic, workspace=world.ws) == [(False,)]
 
 
 async def test_only_the_creator_links_their_own_expenses_of_the_group(

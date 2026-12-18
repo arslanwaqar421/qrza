@@ -142,6 +142,10 @@ DEFINER_EXECUTE = {
         " active recurring expense due by today; read-only, no other column. Each one is"
         " then posted as its creator, in its workspace, under RLS."
     ),
+    "app.recurring_workspace_full": (
+        "The recurring expense guard: whether the current workspace holds its most"
+        " recurring expenses that have not ended; yes or no, nothing else."
+    ),
 }
 # Reports have no user and never sign anyone in.
 NOT_FOR_REPORTS = {
@@ -164,6 +168,7 @@ NOT_FOR_REPORTS = {
     "app.auth_session_for_refresh",
     "app.auth_token_owner",
     "app.due_recurring_expenses",
+    "app.recurring_workspace_full",
 }
 
 
@@ -801,7 +806,8 @@ NEXT_REVISION = (
 RECURRING = (
     "INSERT INTO qrza.recurring_expenses (id, workspace_id, group_id, created_by, template,"
     " rule, interval_count, start_date, next_occurrence) VALUES ({id}, :ws, :g, :me,"
-    " '{{\"title\": \"Rent\"}}', 'monthly', 1, '2099-12-01', '2099-12-01')"
+    " '{{\"title\": \"Rent\"}}', 'monthly', 1, (now() AT TIME ZONE 'UTC')::date + 30,"
+    " (now() AT TIME ZONE 'UTC')::date + 30)"
 )
 OCCURRENCE = (
     "INSERT INTO qrza.recurring_occurrences (workspace_id, recurring_expense_id,"
