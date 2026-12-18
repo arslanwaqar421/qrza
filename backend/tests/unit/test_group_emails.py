@@ -1,34 +1,14 @@
-"""The group invitation mail quotes the inviter's name only after cleaning it."""
+"""The group invitation mail holds nothing a user typed."""
 
-from qrza.modules.groups.domain.emails import NAME_MAX, clean_name, group_invitation_email
-
-
-def test_the_inviters_name_is_one_short_clean_line() -> None:
-    assert clean_name("  Ayesha\r\nBcc: x@example.test\u202e ") == "Ayesha Bcc: x@example.test"
-    assert clean_name("\x00\u200b") == "Someone"
-    assert clean_name("\uff37ide") == "Wide"  # NFKC folds look-alikes
-    long = clean_name("a" * 500)
-    assert len(long) == NAME_MAX
-    assert long.endswith("...")
+from qrza.modules.groups.domain.emails import group_invitation_email
 
 
-def test_the_mail_keeps_names_out_of_its_headers() -> None:
-    message = group_invitation_email(
-        "friend@example.test", "https://x/group-invite#token=t", "Ali\nB"
-    )
+def test_the_mail_is_only_the_products_own_words_and_the_link() -> None:
+    link = "https://x/group-invite#token=t"
+    message = group_invitation_email("friend@example.test", link)
     assert message.to == "friend@example.test"
-    assert "Ali" not in message.subject
-    assert '"Ali B" invited you' in message.body
-    assert "https://x/group-invite#token=t" in message.body
-
-
-def test_link_like_words_never_reach_the_mail() -> None:
-    assert clean_name("Ali https://evil.example/pay now") == "Ali now"
-    assert clean_name("Visit WWW.evil.example today") == "Visit today"
-    # Full-width look-alikes fold to ASCII first, then the word is dropped.
-    assert clean_name("Ali \uff48ttps\uff1a//evil.example") == "Ali"
-    assert clean_name("www.evil.example") == "Someone"
-    message = group_invitation_email(
-        "friend@example.test", "https://x/group-invite#token=t", "Ali http://evil.example"
-    )
-    assert "evil" not in message.body
+    assert message.subject == "You are invited to a group on QRZA"
+    words = message.body.split()
+    assert [w for w in words if "://" in w or "www." in w] == [link]
+    # The same text whoever invites: no name, so no address or instruction in one.
+    assert message.body == group_invitation_email("other@example.test", link).body
