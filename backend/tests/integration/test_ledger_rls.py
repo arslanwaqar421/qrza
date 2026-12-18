@@ -214,6 +214,19 @@ async def test_currency_is_fixed_after_the_first_expense(
         await change_currency()
 
 
+async def test_only_supported_currencies_can_be_a_base_currency(
+    app_sessions: Sessions, team: Team
+) -> None:
+    with pytest.raises(DBAPIError, match="workspaces_base_currency_supported"):
+        await run(
+            app_sessions,
+            "UPDATE workspaces SET base_currency = 'KWD' WHERE id = :ws",
+            user=team.owner,
+            workspace=team.ws,
+            ws=team.ws,
+        )
+
+
 @pytest.mark.parametrize("who", ["viewer", "zoya"])
 async def test_viewers_and_non_participants_cannot_add_expenses(
     app_sessions: Sessions, team: Team, who: str
