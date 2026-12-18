@@ -64,8 +64,12 @@ async def post_expense(
     workspace_id: uuid.UUID,
     group_id: uuid.UUID,
     draft: ExpenseDraft,
+    *,
+    idempotency: repo.Idempotency | None = None,
 ) -> uuid.UUID:
-    """Write a new expense as revision 1 with its payers, splits and debts; return its id."""
+    """Write a new expense as revision 1 with its payers, splits and debts; return its id.
+
+    With ``idempotency``, the key and request hash are stored on the expense."""
     _check_text(draft.title, draft.description)
     rows = _ledger_rows(draft)
     expense_id = uuid.uuid4()
@@ -78,7 +82,7 @@ async def post_expense(
             raise ExpenseNotFoundError
         if currency is not None and currency != draft.amount.currency:
             raise InvalidExpenseError(CURRENCY_MESSAGE)
-        await repo.insert_expense(session, revision, group_id)
+        await repo.insert_expense(session, revision, group_id, idempotency)
         await repo.insert_revision(session, revision, rows.payers, rows.splits)
         await repo.insert_debts(session, revision, group_id, rows.debts)
         await repo.check_ledger_now(session)
