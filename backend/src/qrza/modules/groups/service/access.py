@@ -20,7 +20,7 @@ from qrza.modules.groups.domain.errors import (
     OversightForbiddenError,
     WorkspaceArchivedError,
 )
-from qrza.modules.groups.domain.model import OVERSIGHT_ROLES, Group
+from qrza.modules.groups.domain.model import CONTRIBUTOR_ROLES, OVERSIGHT_ROLES, Group
 from qrza.modules.groups.repo import groups as repo
 from qrza.modules.tenancy.public import WorkspaceScope, get_workspace
 
@@ -76,10 +76,17 @@ async def writable(scope: WorkspaceScope, group: Group) -> None:
         raise GroupArchivedError
 
 
+def require_manager(scope: WorkspaceScope, group: Group) -> None:
+    """The caller manages the group: the database says so (``is_manager``), and
+    they may still record expenses. A Viewer never manages a group, a creator
+    demoted to Viewer included, as in ``app.is_group_manager``."""
+    if not group.is_manager or scope.role not in CONTRIBUTOR_ROLES:
+        raise GroupForbiddenError
+
+
 async def managed(scope: WorkspaceScope, group_id: uuid.UUID) -> Group:
     """A group the caller participates in and manages, and that can still change."""
     group = await visible(scope, group_id)
-    if not group.is_manager:
-        raise GroupForbiddenError
+    require_manager(scope, group)
     await writable(scope, group)
     return group

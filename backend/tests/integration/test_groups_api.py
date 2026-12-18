@@ -1,5 +1,6 @@
 """Groups, participants, balances and categories through the API, against the real database."""
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -9,15 +10,19 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from qrza.core.config import Settings
-from qrza.core.db import TenantContext, tenant_session
+from qrza.core.db import TenantContext, db_constraint, sqlstate, tenant_session
 from qrza.core.money import Money
 from qrza.main import create_app
 from qrza.modules.debts.public import group_balances as ledger_balances
 from qrza.modules.expenses.public import ExpenseDraft, Participant, SplitMethod, post_expense
+from qrza.modules.groups.api import routes
 
-from .helpers import FOOD, Sessions
+from .helpers import FOOD, Sessions, run
 from .test_workspaces_api import API, PASSWORD, problem, random_ip
 
 pytestmark = pytest.mark.integration
@@ -425,25 +430,163 @@ async def test_managers_remove_others_and_can_bring_them_back(api: Api, team: Te
     assert (await api.ok("GET", base, team.other))["id"] == group
 
 
-async def test_anyone_leaves_and_the_last_manager_too(api: Api, team: Team) -> None:
+async def test_anyone_leaves_but_the_last_manager(api: Api, team: Team) -> None:
     group = await create_group(api, team, team.member)
     await add(api, team, group, team.member, team.viewer)
     base = f"{team.path}/groups/{group}"
     assert (await api.call("POST", f"{base}/leave", team.viewer)).status_code == 204
     assert (await api.call("GET", base, team.viewer)).status_code == 404
     assert (await api.call("POST", f"{base}/leave", team.viewer)).status_code == 404
-    # The creator is the last participant and manager, and may still leave (for now).
+    # The creator is the last manager and stays until someone else manages it.
+    refused = await api.call("POST", f"{base}/leave", team.member)
+    assert codes(refused) == [(409, "last_manager")]
+    await add(api, team, group, team.member, team.admin)
     assert (await api.call("POST", f"{base}/leave", team.member)).status_code == 204
     assert (await api.call("GET", base, team.member)).status_code == 404
     listed = await api.ok("GET", f"{team.path}/groups", team.owner, oversight="true")
     assert [g["id"] for g in listed["items"]] == [group]
+    # The admin is now the last manager.
+    assert codes(await api.call("POST", f"{base}/leave", team.admin)) == [(409, "last_manager")]
+
+
+async def test_the_database_refuses_ending_the_last_manager(
+    api: Api, team: Team, app_sessions: Sessions
+) -> None:
+    group = await create_group(api, team, team.member)
+    await add(api, team, group, team.member, team.other)
+    with pytest.raises(DBAPIError, match="last_manager"):
+        await run(
+            app_sessions,
+            "UPDATE group_participants SET status = 'left' WHERE group_id = :g AND user_id = :u",
+            user=team.member.id,
+            workspace=team.id,
+            g=uuid.UUID(group),
+            u=team.member.id,
+        )
+
+
+async def test_owners_and_admins_remove_the_creator_but_not_the_other_way(
+    api: Api, team: Team, app_sessions: Sessions
+) -> None:
+    group = await create_group(api, team, team.member)
+    await add(api, team, group, team.member, team.owner, team.admin, team.other)
+    base = f"{team.path}/groups/{group}/participants"
+    refused = [
+        await api.call("DELETE", f"{base}/{team.owner.id}", team.member),
+        await api.call("DELETE", f"{base}/{team.admin.id}", team.member),
+    ]
+    assert codes(*refused) == [(403, "forbidden")] * 2
+    # The database refuses the same.
+    with pytest.raises(DBAPIError, match="not allowed to remove this participant"):
+        await run(
+            app_sessions,
+            "UPDATE group_participants SET status = 'removed' WHERE group_id = :g AND user_id = :u",
+            user=team.member.id,
+            workspace=team.id,
+            g=uuid.UUID(group),
+            u=team.admin.id,
+        )
+    assert (await api.call("DELETE", f"{base}/{team.other.id}", team.member)).status_code == 204
+    assert (await api.call("DELETE", f"{base}/{team.member.id}", team.admin)).status_code == 204
+    assert (await api.call("GET", f"{team.path}/groups/{group}", team.member)).status_code == 404
+    assert (await api.call("DELETE", f"{base}/{team.admin.id}", team.owner)).status_code == 204
+
+
+async def test_a_creator_demoted_to_viewer_no_longer_manages(api: Api, team: Team) -> None:
+    group = await create_group(api, team, team.member)
+    await add(api, team, group, team.member, team.other, team.admin)
+    await api.ok("PATCH", f"{team.path}/members/{team.member.id}", team.owner, {"role": "viewer"})
+    base = f"{team.path}/groups/{group}"
+    assert (await api.ok("GET", base, team.member))["is_manager"] is False
+    refused = [
+        await api.call("PATCH", base, team.member, {"name": "Mine"}),
+        await api.call("POST", f"{base}/archive", team.member),
+        await api.call(
+            "POST", f"{base}/participants", team.member, {"user_id": str(team.viewer.id)}
+        ),
+        await api.call("DELETE", f"{base}/participants/{team.other.id}", team.member),
+    ]
+    assert codes(*refused) == [(403, "forbidden")] * len(refused)
+    people = await api.ok("GET", f"{base}/participants", team.admin)
+    roles = {p["user_id"]: p["role"] for p in people["items"]}
+    assert roles[str(team.member.id)] == "viewer"
+    # Promoted back to Member, they manage it again.
+    await api.ok("PATCH", f"{team.path}/members/{team.member.id}", team.owner, {"role": "member"})
+    assert (await api.ok("GET", base, team.member))["is_manager"] is True
+
+
+async def test_leaving_the_workspace_ends_every_participation(
+    api: Api, team: Team, app_sessions: Sessions
+) -> None:
+    group = await create_group(api, team, team.owner)
+    await add(api, team, group, team.owner, team.member, team.other, team.viewer)
+    archived = await create_group(api, team, team.owner, "Old trip")
+    await add(api, team, archived, team.owner, team.member)
+    await api.ok("POST", f"{team.path}/groups/{archived}/archive", team.owner)
+    # The member owes in a third group: leaving the workspace waits.
+    owing = await create_group(api, team, team.owner, "Dinners")
+    await add(api, team, owing, team.owner, team.viewer)
+    await owe(app_sessions, team, owing, team.viewer)
+    assert codes(await api.call("POST", f"{team.path}/leave", team.viewer)) == [
+        (409, "open_balances")
+    ]
+
+    assert (await api.call("POST", f"{team.path}/leave", team.member)).status_code == 204
+    removed = await api.call("DELETE", f"{team.path}/members/{team.other.id}", team.admin)
+    assert removed.status_code == 204
+    people = await api.ok("GET", f"{team.path}/groups/{group}/participants", team.owner)
+    assert {p["user_id"] for p in people["items"]} == {str(team.owner.id), str(team.viewer.id)}
+    statuses = await run(
+        app_sessions,
+        "SELECT group_id, user_id, status FROM group_participants WHERE user_id IN (:m, :o)",
+        user=team.owner.id,
+        workspace=team.id,
+        oversight=True,
+        m=team.member.id,
+        o=team.other.id,
+    )
+    assert {(str(r.group_id), r.user_id, r.status) for r in statuses} == {
+        (group, team.member.id, "left"),
+        (archived, team.member.id, "left"),
+        (group, team.other.id, "removed"),
+    }
+
+    # Rejoining the workspace brings back no group.
+    await api.join(team.ws, team.owner, team.member, "member")
+    await api.join(team.ws, team.owner, team.other, "member")
+    for who in (team.member, team.other):
+        assert (await api.ok("GET", f"{team.path}/groups", who))["items"] == []
+        assert (await api.call("GET", f"{team.path}/groups/{group}", who)).status_code == 404
+        assert (await api.call("GET", f"{team.path}/groups/{archived}", who)).status_code == 404
+
+
+async def test_balances_name_only_current_workspace_members(
+    api: Api, team: Team, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    group = await create_group(api, team, team.owner)
+    await add(api, team, group, team.owner, team.member, team.other)
+    # A membership that ended without its participation (as before 0010): the
+    # trigger that ends participations is skipped to build it.
+    async with seed.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(
+            text(
+                "UPDATE qrza.workspace_members SET status = 'removed', left_at = now()"
+                " WHERE workspace_id = :ws AND user_id = :u"
+            ),
+            {"ws": team.id, "u": team.other.id},
+        )
+    body = await api.ok("GET", f"{team.path}/groups/{group}/balances", team.member)
+    assert {b["display_name"] for b in body["items"]} == {"Owner", "Member"}
+    assert "Other" not in str(body)
 
 
 async def test_open_balances_block_leaving_and_removal(
     api: Api, team: Team, app_sessions: Sessions
 ) -> None:
     group = await create_group(api, team, team.owner)
-    await add(api, team, group, team.owner, team.member, team.other)
+    # The admin manages too, so the owner is not the last manager.
+    await add(api, team, group, team.owner, team.member, team.other, team.admin)
     await owe(app_sessions, team, group, team.member)
     base = f"{team.path}/groups/{group}"
     refused = [
@@ -455,6 +598,70 @@ async def test_open_balances_block_leaving_and_removal(
     assert "10.00" not in refused[2].text
     # Someone with nothing owed either way still goes.
     assert (await api.call("POST", f"{base}/leave", team.other)).status_code == 204
+
+
+async def test_leaving_waits_for_an_expense_being_posted_in_the_group(
+    api: Api, team: Team, app_sessions: Sessions
+) -> None:
+    """The expense takes the group's lock with its payers and splits; leaving takes
+    it before looking for open debts, so it sees the expense once it commits."""
+    group = await create_group(api, team, team.owner)
+    await add(api, team, group, team.owner, team.member, team.admin)
+    pkr = "PKR"
+    draft = ExpenseDraft(
+        title="Dinner",
+        amount=Money(2000, pkr),
+        category_id=FOOD,
+        expense_date=date(2026, 12, 18),
+        split_method=SplitMethod.EXACT,
+        payers={team.owner.id: Money(2000, pkr)},
+        participants=[
+            Participant(team.owner.id, exact=Money(1000, pkr)),
+            Participant(team.member.id, exact=Money(1000, pkr)),
+        ],
+    )
+    context = TenantContext(user_id=team.owner.id, workspace_id=team.id)
+    async with tenant_session(app_sessions, context) as session:
+        await post_expense(session, team.id, uuid.UUID(group), draft)
+        leaving = asyncio.create_task(
+            api.call("POST", f"{team.path}/groups/{group}/leave", team.member)
+        )
+        await asyncio.sleep(0.5)
+        assert not leaving.done(), "leaving did not wait for the group's lock"
+    response = await asyncio.wait_for(leaving, timeout=10)
+    assert codes(response) == [(409, "open_balances")]
+
+
+async def test_a_group_with_open_debts_cannot_be_archived(
+    api: Api, team: Team, app_sessions: Sessions
+) -> None:
+    group = await create_group(api, team, team.owner)
+    await add(api, team, group, team.owner, team.member)
+    await owe(app_sessions, team, group, team.member)
+    refused = await api.call("POST", f"{team.path}/groups/{group}/archive", team.owner)
+    assert codes(refused) == [(409, "open_balances")]
+    assert (await api.ok("GET", f"{team.path}/groups/{group}", team.owner))["status"] == "active"
+    # A group with nothing owed archives.
+    quiet = await create_group(api, team, team.owner, "Quiet")
+    archived = await api.ok("POST", f"{team.path}/groups/{quiet}/archive", team.owner)
+    assert archived["status"] == "archived"
+
+
+async def test_group_writes_are_rate_limited_per_user(
+    api: Api, team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(routes, "PARTICIPANT_CHANGE_PER_USER", 2)
+    monkeypatch.setattr(routes, "GROUP_UPDATE_PER_USER", 1)
+    group = await create_group(api, team, team.member)
+    base = f"{team.path}/groups/{group}"
+    await add(api, team, group, team.member, team.other)
+    await api.ok("DELETE", f"{base}/participants/{team.other.id}", team.member)
+    limited = await api.call(
+        "POST", f"{base}/participants", team.member, {"user_id": str(team.viewer.id)}
+    )
+    assert limited.status_code == 429
+    assert (await api.call("PATCH", base, team.member, {"name": "One"})).status_code == 200
+    assert (await api.call("PATCH", base, team.member, {"name": "Two"})).status_code == 429
 
 
 async def test_balances_match_the_ledger_and_add_up_to_zero(
@@ -590,3 +797,44 @@ async def test_only_contributors_add_categories_with_unique_names(api: Api, team
         {"name": "Tea", "system": True},
     ):
         assert (await api.call("POST", path, team.member, body)).status_code == 422, body
+
+
+async def test_category_look_alikes_are_refused(
+    api: Api, team: Team, app_sessions: Sessions
+) -> None:
+    path = f"{team.path}/categories"
+    for name in ("\uff26ood & Dining", "Food\u00a0& Dining", " rent ", "TRAVEL", "Food  &  Dining"):
+        refused = await api.call("POST", path, team.member, {"name": name})
+        assert codes(refused) == [(409, "category_exists")], name
+    stored = await api.ok("POST", path, team.member, {"name": " \uff33nacks\u00a0  Bar "})
+    assert stored["name"] == "Snacks Bar"
+    again = await api.call("POST", path, team.owner, {"name": "snacks bar"})
+    assert codes(again) == [(409, "category_exists")]
+    # The database holds the same line for writes that skip the service's check.
+    for name in ("\uff53\uff4e\uff41\uff43\uff4b\uff53\u00a0\uff42\uff41\uff52", "\uff32ent"):
+        with pytest.raises(DBAPIError) as refused_by_db:
+            await run(
+                app_sessions,
+                "INSERT INTO categories (id, workspace_id, name, icon, color, created_by)"
+                " VALUES (:id, :ws, :name, 'tag', '#64748B', :me)",
+                user=team.member.id,
+                workspace=team.id,
+                id=uuid.uuid4(),
+                ws=team.id,
+                name=name,
+                me=team.member.id,
+            )
+        error = refused_by_db.value
+        assert (sqlstate(error), db_constraint(error)) == ("23505", "uq_categories_active_name")
+    written = await run(
+        app_sessions,
+        "INSERT INTO categories (id, workspace_id, name, icon, color, created_by)"
+        " VALUES (:id, :ws, :name, 'tag', '#64748B', :me) RETURNING name",
+        user=team.member.id,
+        workspace=team.id,
+        id=uuid.uuid4(),
+        ws=team.id,
+        name="  \uff22ooks \u00a0 and  Pens ",
+        me=team.member.id,
+    )
+    assert written[0].name == "Books and Pens"

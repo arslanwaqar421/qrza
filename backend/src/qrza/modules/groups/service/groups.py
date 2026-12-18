@@ -21,6 +21,7 @@ from qrza.modules.groups.repo import groups as repo
 from qrza.modules.groups.service.access import (
     managed,
     reading,
+    require_manager,
     to_group,
     visible,
     workspace_writable,
@@ -86,10 +87,10 @@ async def update_group(scope: WorkspaceScope, group_id: uuid.UUID, changes: Grou
 
 async def archive_group(scope: WorkspaceScope, group_id: uuid.UUID) -> Group:
     """A manager archives the group, which becomes read-only; archiving it again
-    changes nothing."""
+    changes nothing. The database refuses while the group has open debts
+    (``open_balances``)."""
     current = await visible(scope, group_id)
-    if not current.is_manager:
-        raise GroupForbiddenError
+    require_manager(scope, current)
     if current.archived:
         return current
     await workspace_writable(scope)

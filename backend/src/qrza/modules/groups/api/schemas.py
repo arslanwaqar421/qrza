@@ -28,6 +28,18 @@ def clean_text(value: object) -> object:
     return value
 
 
+def normalise_name(value: object) -> object:
+    """A category name as stored: NFKC-normalised (full-width and compatibility
+    look-alikes folded, non-breaking spaces made plain), control characters
+    refused, runs of space collapsed to one and the ends trimmed."""
+    if not isinstance(value, str):
+        return value
+    value = unicodedata.normalize("NFKC", value)
+    if any(unicodedata.category(ch).startswith("C") for ch in value):
+        raise ValueError("must not contain control characters")
+    return " ".join(value.split())
+
+
 class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -119,7 +131,7 @@ class CreateCategoryRequest(_Body):
     icon: str = DEFAULT_CATEGORY_ICON
     color: str = DEFAULT_CATEGORY_COLOR
 
-    _clean = field_validator("name", mode="before")(clean_text)
+    _clean = field_validator("name", mode="before")(normalise_name)
 
     @field_validator("icon", mode="before")
     @classmethod

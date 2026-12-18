@@ -1,7 +1,10 @@
 """List and add expense categories: the system set plus the workspace's own.
 
 Owners, Admins and Members add workspace categories (never Viewers); the
-database refuses any change in an archived workspace.
+database refuses any change in an archived workspace. Names arrive normalised
+(NFKC, runs of space collapsed, trimmed) and must differ, ignoring case, from
+every live system and workspace category; the database stores the same form and
+enforces the same rule, so look-alikes cannot race past the check here.
 """
 
 import uuid
@@ -10,8 +13,8 @@ from dataclasses import asdict
 from qrza.core.logging import get_logger
 from qrza.modules.groups.domain.errors import (
     CategoryExistsError,
+    CategoryNotFoundError,
     GroupForbiddenError,
-    GroupNotFoundError,
 )
 from qrza.modules.groups.domain.model import CONTRIBUTOR_ROLES, Category, NewCategory, Page
 from qrza.modules.groups.repo import categories as repo
@@ -44,7 +47,7 @@ async def create_category(scope: WorkspaceScope, new: NewCategory) -> Category:
         await repo.insert(scope.session, category_id, new.name, new.icon, new.color)
     created = await repo.get(scope.session, category_id)
     if created is None:  # pragma: no cover - the row was written above in this transaction
-        raise GroupNotFoundError
+        raise CategoryNotFoundError
     log.info(
         "category_created",
         workspace_id=str(scope.workspace_id),

@@ -6,13 +6,17 @@ else gets the same 404 as for a workspace that does not exist):
 - groups: Owners, Admins and Members create them and become their first
   participant and a manager. Groups are private: a member who does not take
   part gets the same 404 as for a group that does not exist. Managers (the
-  creator, and Owners and Admins who take part) rename and archive them, and
-  add and remove participants. Archived groups are read-only.
+  creator while an Owner, Admin or Member, and Owners and Admins who take part)
+  rename and archive them (not while debts are open), and add and remove
+  participants. Archived groups are read-only.
 - ``?oversight=true`` lets an Owner or Admin read every group of the workspace,
   its participants and balances. It is refused (403) for anyone else and is
   never honoured on a write.
-- participants: names, derived roles and status, never an email. Anyone leaves;
-  leaving or removal waits until the person owes and is owed nothing there.
+- participants: names, derived roles and status, never an email. Anyone leaves
+  but the last manager; leaving or removal waits until the person owes and is
+  owed nothing there. A creator who is a Member cannot remove an Owner or Admin.
+  Leaving or being removed from the workspace ends every participation there.
+- writes are rate limited per user.
 - categories: the system set plus the workspace's own; Owners, Admins and
   Members add them.
 
@@ -61,12 +65,22 @@ router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["groups"])
 
 # Per minute, per user.
 GROUP_CREATE_PER_USER = 30
+GROUP_UPDATE_PER_USER = 60
+GROUP_ARCHIVE_PER_USER = 30
+PARTICIPANT_CHANGE_PER_USER = 60
+GROUP_LEAVE_PER_USER = 30
 CATEGORY_CREATE_PER_USER = 30
 OFFSET_MAX = 10_000
 
 Limit = Annotated[int, Query(ge=1, le=PAGE_MAX)]
 Offset = Annotated[int, Query(ge=0, le=OFFSET_MAX)]
 Oversight = Annotated[bool, Query(description="Owner/Admin read of groups they are not in")]
+
+
+async def _limit(request: Request, scope: WorkspaceSession, action: str, limit: int) -> None:
+    """Count one ``action`` against the caller's per-minute limit (429 past it)."""
+    redis: Redis = request.app.state.redis
+    await enforce(redis, [RateRule(f"{action}:user", str(scope.user_id), limit)])
 
 
 def _api_error(error: GroupsError) -> ApiError:
@@ -114,8 +128,7 @@ async def list_groups(
 async def create_group(
     body: CreateGroupRequest, scope: WorkspaceSession, request: Request
 ) -> GroupResponse:
-    redis: Redis = request.app.state.redis
-    await enforce(redis, [RateRule("group_create:user", str(scope.user_id), GROUP_CREATE_PER_USER)])
+    await _limit(request, scope, "group_create", GROUP_CREATE_PER_USER)
     try:
         created = await groups.create_group(
             scope, NewGroup(name=body.name, description=body.description or None)
@@ -137,8 +150,9 @@ async def get_group(
 
 @router.patch("/groups/{group_id}", response_model=GroupResponse)
 async def update_group(
-    group_id: uuid.UUID, body: UpdateGroupRequest, scope: WorkspaceSession
+    group_id: uuid.UUID, body: UpdateGroupRequest, scope: WorkspaceSession, request: Request
 ) -> GroupResponse:
+    await _limit(request, scope, "group_update", GROUP_UPDATE_PER_USER)
     changes = GroupChanges(
         name=body.name,
         description=body.description or None,
@@ -151,7 +165,10 @@ async def update_group(
 
 
 @router.post("/groups/{group_id}/archive", response_model=GroupResponse)
-async def archive_group(group_id: uuid.UUID, scope: WorkspaceSession) -> GroupResponse:
+async def archive_group(
+    group_id: uuid.UUID, scope: WorkspaceSession, request: Request
+) -> GroupResponse:
+    await _limit(request, scope, "group_archive", GROUP_ARCHIVE_PER_USER)
     try:
         return _group(await groups.archive_group(scope, group_id))
     except GroupsError as error:
@@ -184,8 +201,9 @@ async def list_participants(
     response_model=ParticipantResponse,
 )
 async def add_participant(
-    group_id: uuid.UUID, body: AddParticipantRequest, scope: WorkspaceSession
+    group_id: uuid.UUID, body: AddParticipantRequest, scope: WorkspaceSession, request: Request
 ) -> ParticipantResponse:
+    await _limit(request, scope, "participant_change", PARTICIPANT_CHANGE_PER_USER)
     try:
         return _participant(await participants.add_participant(scope, group_id, body.user_id))
     except GroupsError as error:
@@ -194,8 +212,9 @@ async def add_participant(
 
 @router.delete("/groups/{group_id}/participants/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def remove_participant(
-    group_id: uuid.UUID, user_id: uuid.UUID, scope: WorkspaceSession
+    group_id: uuid.UUID, user_id: uuid.UUID, scope: WorkspaceSession, request: Request
 ) -> Response:
+    await _limit(request, scope, "participant_change", PARTICIPANT_CHANGE_PER_USER)
     try:
         await participants.remove_participant(scope, group_id, user_id)
     except GroupsError as error:
@@ -204,7 +223,8 @@ async def remove_participant(
 
 
 @router.post("/groups/{group_id}/leave", status_code=status.HTTP_204_NO_CONTENT)
-async def leave_group(group_id: uuid.UUID, scope: WorkspaceSession) -> Response:
+async def leave_group(group_id: uuid.UUID, scope: WorkspaceSession, request: Request) -> Response:
+    await _limit(request, scope, "group_leave", GROUP_LEAVE_PER_USER)
     try:
         await participants.leave(scope, group_id)
     except GroupsError as error:
@@ -238,10 +258,7 @@ async def list_categories(
 async def create_category(
     body: CreateCategoryRequest, scope: WorkspaceSession, request: Request
 ) -> CategoryResponse:
-    redis: Redis = request.app.state.redis
-    await enforce(
-        redis, [RateRule("category_create:user", str(scope.user_id), CATEGORY_CREATE_PER_USER)]
-    )
+    await _limit(request, scope, "category_create", CATEGORY_CREATE_PER_USER)
     try:
         created = await categories.create_category(
             scope, NewCategory(name=body.name, icon=body.icon, color=body.color)

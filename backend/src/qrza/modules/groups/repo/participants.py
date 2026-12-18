@@ -15,11 +15,14 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-# The role is derived the way app.is_group_manager decides it.
+# The role is derived the way app.is_group_manager decides it: Owners and Admins,
+# and the creator while they may still record expenses (never as a Viewer).
+_MANAGER = "(m.role IN ('owner', 'admin') OR (m.role = 'member' AND g.created_by = p.user_id))"
+
 _SELECT = (
-    "SELECT p.user_id, gp.display_name, p.status, p.joined_at,"
+    "SELECT p.user_id, gp.display_name, p.status, p.joined_at,"  # noqa: S608 - fixed SQL
     " CASE WHEN p.participant_type = 'external' THEN 'external'"
-    "      WHEN g.created_by = p.user_id OR m.role IN ('owner', 'admin') THEN 'manager'"
+    f"      WHEN {_MANAGER} THEN 'manager'"
     "      ELSE m.role END AS role"
     " FROM group_participants p"
     " JOIN groups g ON g.id = p.group_id"
@@ -107,7 +110,12 @@ async def add(session: AsyncSession, group_id: uuid.UUID, user_id: uuid.UUID) ->
 
 
 async def reactivate(session: AsyncSession, group_id: uuid.UUID, user_id: uuid.UUID) -> bool:
-    """Bring back someone who left or was removed (the database clears removed_at)."""
+    """Bring back someone who left or was removed (the database clears removed_at).
+
+    The row keeps its first joined_at, added_by and joined_via: participant
+    history is immutable. Who brought them back, and when, is for the audit log,
+    which will record every rejoin (deferred until the audit module lands).
+    """
     result = await session.execute(
         text(
             "UPDATE group_participants SET status = 'active'"
@@ -130,6 +138,40 @@ async def end(session: AsyncSession, group_id: uuid.UUID, user_id: uuid.UUID, st
         {"g": group_id, "u": user_id, "status": status},
     )
     return bool(getattr(result, "rowcount", 0))
+
+
+async def member_role(session: AsyncSession, user_id: uuid.UUID) -> str | None:
+    """The person's role in the current workspace while they are an active member."""
+    role = (
+        await session.execute(
+            text(
+                "SELECT role FROM workspace_members WHERE workspace_id = app.current_workspace()"
+                " AND user_id = :u AND status = 'active'"
+            ),
+            {"u": user_id},
+        )
+    ).scalar_one_or_none()
+    return str(role) if role is not None else None
+
+
+async def other_manager_exists(
+    session: AsyncSession, group_id: uuid.UUID, user_id: uuid.UUID
+) -> bool:
+    """Someone besides this person still manages the group."""
+    found = (
+        await session.execute(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM group_participants p"  # noqa: S608 - fixed SQL
+                " JOIN groups g ON g.id = p.group_id"
+                " JOIN workspace_members m ON m.workspace_id = p.workspace_id"
+                "  AND m.user_id = p.user_id AND m.status = 'active'"
+                " WHERE p.group_id = :g AND p.workspace_id = app.current_workspace()"
+                f" AND p.status = 'active' AND p.user_id <> :u AND {_MANAGER})"
+            ),
+            {"g": group_id, "u": user_id},
+        )
+    ).scalar_one()
+    return bool(found)
 
 
 async def profiles(session: AsyncSession, group_id: uuid.UUID) -> dict[uuid.UUID, str]:

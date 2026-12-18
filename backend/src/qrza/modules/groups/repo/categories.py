@@ -47,10 +47,14 @@ async def get(session: AsyncSession, category_id: uuid.UUID) -> CategoryRow | No
 
 
 async def name_taken(session: AsyncSession, name: str) -> bool:
-    """A live system or workspace category already has this name, in any case."""
+    """A live system or workspace category already has this name, in any case,
+    compared NFKC-normalised as the unique index does."""
     found = (
         await session.execute(
-            text(f"SELECT EXISTS ({_SELECT} AND lower(c.name) = lower(:name))"),
+            text(
+                f"SELECT EXISTS ({_SELECT}"
+                " AND lower(normalize(c.name, NFKC)) = lower(normalize(:name, NFKC)))"
+            ),
             {"name": name},
         )
     ).scalar_one()

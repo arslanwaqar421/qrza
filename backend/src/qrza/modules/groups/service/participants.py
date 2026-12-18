@@ -1,9 +1,11 @@
 """List, add and remove a group's participants, leave a group, and read its balances.
 
-Managers (the creator, and workspace Owners and Admins who take part) add active
-workspace members, viewers included, and remove anyone but themselves; anyone
-leaves. The database refuses ending a participation while the person owes or is
-owed in the group, and refuses every change to an archived group or workspace.
+Managers (the creator while they may record expenses, and workspace Owners and
+Admins who take part) add active workspace members, viewers included, and remove
+anyone but themselves, except that a creator who is a workspace Member cannot
+remove an Owner or Admin. Anyone leaves, except the group's last manager. The
+database refuses the same, and ending a participation while the person owes or
+is owed in the group, and every change to an archived group or workspace.
 """
 
 import uuid
@@ -13,11 +15,18 @@ from qrza.core.logging import get_logger
 from qrza.modules.debts.public import group_balances as ledger_balances
 from qrza.modules.groups.domain.errors import (
     AlreadyParticipantError,
+    GroupForbiddenError,
+    LastManagerError,
     NotWorkspaceMemberError,
     ParticipantNotFoundError,
     RemoveSelfError,
 )
-from qrza.modules.groups.domain.model import Page, Participant, ParticipantBalance
+from qrza.modules.groups.domain.model import (
+    OVERSIGHT_ROLES,
+    Page,
+    Participant,
+    ParticipantBalance,
+)
 from qrza.modules.groups.repo import participants as repo
 from qrza.modules.groups.service.access import managed, reading, visible, writable
 from qrza.modules.groups.service.errors import translated
@@ -77,6 +86,12 @@ async def remove_participant(
         raise RemoveSelfError
     if await repo.status_of(scope.session, group_id, user_id) != "active":
         raise ParticipantNotFoundError
+    # A creator who manages as a Member cannot remove an Owner or Admin; Owner
+    # and Admin participants may remove the creator.
+    if scope.role not in OVERSIGHT_ROLES and (
+        await repo.member_role(scope.session, user_id) in OVERSIGHT_ROLES
+    ):
+        raise GroupForbiddenError
     with translated():
         ended = await repo.end(scope.session, group_id, user_id, "removed")
     if not ended:  # pragma: no cover - the row was read above in this transaction
@@ -91,9 +106,13 @@ async def remove_participant(
 
 
 async def leave(scope: WorkspaceScope, group_id: uuid.UUID) -> None:
-    """Any participant leaves, the last manager too (for now)."""
+    """Any participant leaves, except the group's last manager."""
     group = await visible(scope, group_id)
     await writable(scope, group)
+    if group.is_manager and not await repo.other_manager_exists(
+        scope.session, group_id, scope.user_id
+    ):
+        raise LastManagerError
     with translated():
         ended = await repo.end(scope.session, group_id, scope.user_id, "left")
     if not ended:  # pragma: no cover - only participants see the group without oversight

@@ -11,6 +11,7 @@ from qrza.modules.groups.domain.errors import (
     CategoryExistsError,
     GroupArchivedError,
     GroupForbiddenError,
+    LastManagerError,
     OpenBalancesError,
     WorkspaceArchivedError,
 )
@@ -35,6 +36,8 @@ def translated() -> Iterator[None]:
         if code == _CHECK_VIOLATION:
             if message.startswith("open_balances"):
                 raise OpenBalancesError from None
+            if message.startswith("last_manager"):
+                raise LastManagerError from None
             if "workspace is archived" in message:
                 raise WorkspaceArchivedError from None
             if "group is archived" in message:

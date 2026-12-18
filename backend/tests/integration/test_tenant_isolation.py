@@ -71,6 +71,10 @@ DEFINER_EXECUTE = {
     "app.workspace_is_writable": "Policies and guards: this workspace is not archived.",
     "app.group_profiles": "Co-participants' id and display_name, for groups the caller can see.",
     "app.current_user_profile": "The caller's own profile, which column privileges hide.",
+    "app.membership_ended": (
+        "Participant policies, from a trigger only: someone's membership of the current"
+        " workspace has ended and the caller is them or an Owner or Admin there."
+    ),
     "app.invitation_acceptable": (
         "Invitee policies: the invitation whose token the caller presented can still be"
         " accepted by them, in the current workspace."
@@ -96,6 +100,7 @@ DEFINER_EXECUTE = {
 # Reports have no user and never sign anyone in.
 NOT_FOR_REPORTS = {
     "app.is_active_member",
+    "app.membership_ended",
     "app.invitation_acceptable",
     "app.invitation_accepted_now",
     "app.workspace_invitation_for_token",

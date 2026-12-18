@@ -24,6 +24,10 @@ class ParticipantNotFoundError(GroupNotFoundError):
     """The person is not an active participant of the group."""
 
 
+class CategoryNotFoundError(GroupNotFoundError):
+    """No such active category in this workspace or the system set."""
+
+
 class GroupForbiddenError(GroupsError):
     status = 403
     code = "forbidden"
@@ -70,6 +74,12 @@ class OpenBalancesError(GroupsError):
     status = 409
     code = "open_balances"
     message = "Balances in this group must be settled or written off first."
+
+
+class LastManagerError(GroupsError):
+    status = 409
+    code = "last_manager"
+    message = "The group needs another manager before its last manager goes."
 
 
 class CategoryExistsError(GroupsError):
