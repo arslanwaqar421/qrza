@@ -26,6 +26,8 @@ const MEMBERS: Member[] = [
   { id: "u3", display_name: "Bilal", role: "member", status: "active", joined_at: "2026-12-03T00:00:00Z" },
 ];
 const LIST = `GET /api/bff/workspaces/${WORKSPACE_ID}/members?limit=200`;
+const PENDING = `GET /api/bff/workspaces/${WORKSPACE_ID}/ownership-transfers/pending`;
+const noOffer = () => Response.json({ transfer: null });
 
 function renderAs(ws: Workspace) {
   render(
@@ -39,27 +41,30 @@ describe("members page", () => {
   it("lets the Owner change a role and never edit themselves", async () => {
     const calls = stubFetch({
       [LIST]: () => Response.json({ items: MEMBERS, next_offset: null }),
+      [PENDING]: noOffer,
       [`PATCH /api/bff/workspaces/${WORKSPACE_ID}/members/u3`]: () => Response.json({ ...MEMBERS[2], role: "viewer" }),
     });
     renderAs(workspace());
-    await screen.findByText("Bilal");
+    await screen.findByRole("cell", { name: "Bilal" });
     expect(screen.queryByLabelText("Role of Arslan")).toBeNull();
     await userEvent.setup().selectOptions(screen.getByLabelText("Role of Bilal"), "viewer");
     await waitFor(() => expect(calls.some((c) => c.key.startsWith("PATCH"))).toBe(true));
     expect(calls.find((c) => c.key.startsWith("PATCH"))?.body).toEqual({ role: "viewer" });
     expect(screen.queryByRole("button", { name: "Leave workspace" })).toBeNull();
+    // The Owner may hand the workspace over to anyone else.
+    expect(await screen.findByLabelText("New owner")).toBeTruthy();
   });
 
   it("says when only the first 200 are shown", async () => {
-    stubFetch({ [LIST]: () => Response.json({ items: MEMBERS, next_offset: 200 }) });
+    stubFetch({ [LIST]: () => Response.json({ items: MEMBERS, next_offset: 200 }), [PENDING]: noOffer });
     renderAs(workspace());
     expect(await screen.findByText("Showing the first 200.")).toBeTruthy();
   });
 
   it("shows an Admin only what they may change", async () => {
-    stubFetch({ [LIST]: () => Response.json({ items: MEMBERS, next_offset: null }) });
+    stubFetch({ [LIST]: () => Response.json({ items: MEMBERS, next_offset: null }), [PENDING]: noOffer });
     renderAs(workspace({ role: "admin" }));
-    await screen.findByText("Bilal");
+    await screen.findByRole("cell", { name: "Bilal" });
     expect(screen.queryByLabelText("Role of Sana")).toBeNull();
     expect(screen.getByLabelText("Role of Bilal")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(1);
@@ -70,11 +75,12 @@ describe("members page", () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     stubFetch({
       [LIST]: () => Response.json({ items: MEMBERS, next_offset: null }),
+      [PENDING]: noOffer,
       [`DELETE /api/bff/workspaces/${WORKSPACE_ID}/members/u3`]: () =>
         Response.json({ code: "open_balances", detail: "Bilal still owes or is owed money." }, { status: 409 }),
     });
     renderAs(workspace());
-    await screen.findByText("Bilal");
+    await screen.findByRole("cell", { name: "Bilal" });
     await userEvent.setup().click(screen.getAllByRole("button", { name: "Remove" })[1]);
     expect((await screen.findByRole("alert")).textContent).toBe("Bilal still owes or is owed money.");
   });

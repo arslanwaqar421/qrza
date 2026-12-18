@@ -12,6 +12,8 @@ import type { Member, Page, WorkspaceRole } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
+import { OwnershipOffer } from "../ownership";
+
 export default function MembersPage() {
   const { workspace } = useWorkspace();
   const account = useAccount();
@@ -113,6 +115,7 @@ export default function MembersPage() {
         </table>
       )}
       {load.state === "ready" && load.data.next_offset !== null && <p className="muted">Showing the first 200.</p>}
+      <OwnershipOffer candidates={load.state === "ready" ? load.data.items : null} />
       {canLeaveWorkspace(workspace) && <LeaveWorkspace />}
     </section>
   );

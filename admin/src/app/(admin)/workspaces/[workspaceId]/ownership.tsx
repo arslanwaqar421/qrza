@@ -1,0 +1,216 @@
+"use client";
+
+import { useState, type FormEvent } from "react";
+
+import { ErrorText } from "@/components/error-text";
+import { api } from "@/lib/client/api";
+import { canAcceptOwnership, canOfferOwnership, mayBeOfferedOwnership } from "@/lib/client/permissions";
+import { useAccount } from "@/lib/client/session";
+import type { Member, OwnershipTransfer, PendingTransfer, TransferPerson } from "@/lib/client/types";
+import { useLoad } from "@/lib/client/use-load";
+import { useWorkspace } from "@/lib/client/workspace";
+
+function personName(person: TransferPerson): string {
+  return person.display_name ?? "A former member";
+}
+
+function expiry(transfer: OwnershipTransfer): string {
+  return new Date(transfer.expires_at).toLocaleDateString();
+}
+
+function pendingPath(workspaceId: string): string {
+  return `/workspaces/${workspaceId}/ownership-transfers/pending`;
+}
+
+/**
+ * The Owner's side of an ownership transfer (backend membership transfers): offer
+ * ownership to another active member, or cancel the pending offer. Accepting is
+ * the target's step (OwnershipOfferNotice). ``candidates`` are the workspace's
+ * members, or null while they load.
+ */
+export function OwnershipOffer({ candidates }: { candidates: Member[] | null }) {
+  const { workspace } = useWorkspace();
+  const account = useAccount();
+  const shown = workspace.type === "organization" && workspace.role === "owner";
+  const { load, reload } = useLoad<PendingTransfer>(shown ? pendingPath(workspace.id) : null);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+
+  if (!shown) return null;
+  const pending = load.state === "ready" ? load.data.transfer : null;
+  // An archived workspace takes no new offer; its pending one can still be cancelled.
+  if (load.state === "ready" && pending === null && !canOfferOwnership(workspace)) return null;
+
+  async function run(call: () => Promise<unknown>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await call();
+      reload();
+    } catch (caught) {
+      setError(caught);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const offer = (member: Member) => {
+    const question =
+      `Offer ownership of ${workspace.name} to ${member.display_name}? ` +
+      "When they accept, they become the Owner and you become an Admin.";
+    if (!window.confirm(question)) return;
+    void run(() =>
+      api<OwnershipTransfer>(`/workspaces/${workspace.id}/ownership-transfers`, {
+        method: "POST",
+        body: { to_user_id: member.id },
+      }),
+    );
+  };
+
+  const cancel = (transfer: OwnershipTransfer) => {
+    if (!window.confirm(`Cancel the ownership offer to ${personName(transfer.to_user)}?`)) return;
+    void run(() =>
+      api<OwnershipTransfer>(`/workspaces/${workspace.id}/ownership-transfers/${transfer.id}/cancel`, {
+        method: "POST",
+      }),
+    );
+  };
+
+  const others = candidates?.filter((m) => m.status === "active" && m.id !== account.id) ?? null;
+
+  return (
+    <section className="stack card" aria-label="Transfer ownership">
+      <h2>Transfer ownership</h2>
+      {error !== null && <ErrorText error={error} />}
+      {load.state === "loading" && <p className="muted">Loading…</p>}
+      {load.state === "failed" && <ErrorText error={load.error} />}
+      {pending !== null && (
+        <>
+          <p>
+            You offered ownership to {personName(pending.to_user)}. The offer expires on {expiry(pending)}.
+          </p>
+          {pending.from_user.id === account.id && (
+            <div className="row">
+              <button type="button" className="secondary" disabled={busy} onClick={() => cancel(pending)}>
+                Cancel offer
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      {load.state === "ready" && pending === null && others !== null && (
+        <OfferForm candidates={others} busy={busy} onOffer={offer} />
+      )}
+    </section>
+  );
+}
+
+function OfferForm({
+  candidates,
+  busy,
+  onOffer,
+}: {
+  candidates: Member[];
+  busy: boolean;
+  onOffer: (member: Member) => void;
+}) {
+  if (candidates.length === 0) {
+    return <p className="muted">Ownership can only go to another member. Invite someone first.</p>;
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const userId = String(new FormData(event.currentTarget).get("to_user_id") ?? "");
+    const member = candidates.find((m) => m.id === userId);
+    if (member) onOffer(member);
+  }
+
+  return (
+    <form onSubmit={submit} className="stack" aria-label="Offer ownership">
+      <p className="muted">
+        The member you choose becomes the Owner once they accept, and you become an Admin. The offer lasts 7 days.
+      </p>
+      <label>
+        New owner
+        <select name="to_user_id" defaultValue="" required>
+          <option value="" disabled>
+            Choose a member
+          </option>
+          {candidates.map((member) => (
+            <option key={member.id} value={member.id}>
+              {member.display_name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button type="submit" disabled={busy}>
+        Offer ownership
+      </button>
+    </form>
+  );
+}
+
+/**
+ * Shown on every page of the workspace to the person a pending ownership offer
+ * is for: accept it (only while the workspace is active) or decline it.
+ * Nothing shows while the offer loads, or if it can't be read: the offer stays
+ * pending and shows again on the next visit.
+ */
+export function OwnershipOfferNotice() {
+  const { workspace, reload: reloadWorkspace } = useWorkspace();
+  const account = useAccount();
+  const shown = mayBeOfferedOwnership(workspace);
+  const { load, reload } = useLoad<PendingTransfer>(shown ? pendingPath(workspace.id) : null);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+
+  if (!shown || load.state !== "ready") return null;
+  const transfer = load.data.transfer;
+  if (transfer === null || transfer.to_user.id !== account.id) return null;
+  const from = personName(transfer.from_user);
+
+  async function respond(action: "accept" | "decline") {
+    if (transfer === null) return;
+    const question =
+      action === "accept"
+        ? `Become the Owner of ${workspace.name}? ${from} becomes an Admin.`
+        : `Decline ownership of ${workspace.name}?`;
+    if (!window.confirm(question)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api<OwnershipTransfer>(
+        `/workspaces/${workspace.id}/ownership-transfers/${transfer.id}/${action}`,
+        { method: "POST" },
+      );
+    } catch (caught) {
+      setError(caught);
+      setBusy(false);
+      return;
+    }
+    setBusy(false);
+    reload();
+    // Accepting changes the user's role, and with it what every page offers.
+    if (action === "accept") reloadWorkspace();
+  }
+
+  return (
+    <section className="stack card" aria-label="Ownership offer">
+      <p>
+        {from} offered you ownership of {workspace.name}. If you accept, you become the Owner and {from} becomes an
+        Admin. The offer expires on {expiry(transfer)}.
+      </p>
+      {error !== null && <ErrorText error={error} />}
+      <div className="row">
+        {canAcceptOwnership(workspace) && (
+          <button type="button" disabled={busy} onClick={() => respond("accept")}>
+            Accept ownership
+          </button>
+        )}
+        <button type="button" className="secondary" disabled={busy} onClick={() => respond("decline")}>
+          Decline
+        </button>
+      </div>
+    </section>
+  );
+}

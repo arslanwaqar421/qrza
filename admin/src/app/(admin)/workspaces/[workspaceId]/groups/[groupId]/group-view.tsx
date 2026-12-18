@@ -16,6 +16,7 @@ import { useWorkspace } from "@/lib/client/workspace";
 import { DebtList } from "../../debts/debt-list";
 import { Balances } from "./balances";
 import { Expenses } from "./expenses";
+import { GroupInvitations } from "./invitations";
 import { Participants } from "./participants";
 import { Settlements } from "./settlements";
 
@@ -55,13 +56,14 @@ export function GroupShell({ children }: { children: ReactNode }) {
   );
 }
 
-/** The group's own page: details, participants, balances, expenses and payments. */
+/** The group's own page: details, participants, outside invitations, balances, expenses and payments. */
 export function GroupView() {
   const [round, setRound] = useState(0);
   return (
     <>
       <GroupDetails />
       <Participants onChanged={() => setRound((r) => r + 1)} />
+      <GroupInvitations />
       <Balances round={round} />
       <Expenses />
       <Settlements onChanged={() => setRound((r) => r + 1)} />
