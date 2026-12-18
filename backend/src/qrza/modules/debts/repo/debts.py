@@ -1,0 +1,220 @@
+"""Reads of debts and the write-off entry, on the caller's session.
+
+Row-level security decides what is seen: a debt shows to its debtor and
+creditor and to anyone who can read its group. The list and the balances read
+only debts where the caller is a party. The triggers of migration 0005 own the
+write-off rules (Owner only, the whole outstanding amount, no pending payment)
+and the policy of migration 0013 refuses an Owner writing off a debt they owe.
+All values are bound parameters; the only SQL assembled here is from fixed
+fragments.
+"""
+
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+@dataclass(frozen=True, slots=True)
+class DebtRow:
+    id: uuid.UUID
+    group_id: uuid.UUID
+    expense_id: uuid.UUID
+    expense_title: str | None
+    debtor_user_id: uuid.UUID
+    debtor_name: str | None
+    creditor_user_id: uuid.UUID
+    creditor_name: str | None
+    currency: str
+    original_amount: Decimal
+    current_amount: Decimal
+    outstanding_amount: Decimal
+    status: str
+    created_at: datetime
+    settled_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class EntryRow:
+    entry_type: str
+    amount: Decimal
+    outstanding_after: Decimal
+    settlement_id: uuid.UUID | None
+    actor_user_id: uuid.UUID
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class SettlementRow:
+    id: uuid.UUID
+    amount: Decimal
+    currency: str
+    method: str
+    status: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PersonNetRow:
+    user_id: uuid.UUID
+    display_name: str | None
+    currency: str
+    net: Decimal
+
+
+_SELECT = (
+    "SELECT d.id, d.group_id, d.expense_id, e.title AS expense_title,"
+    " d.debtor_user_id, ud.display_name AS debtor_name,"
+    " d.creditor_user_id, uc.display_name AS creditor_name, d.currency,"
+    " d.original_amount, d.current_amount, d.outstanding_amount, d.status,"
+    " d.created_at, d.settled_at"
+    " FROM debts d"
+    " LEFT JOIN expenses e ON e.id = d.expense_id"
+    " LEFT JOIN users ud ON ud.id = d.debtor_user_id"
+    " LEFT JOIN users uc ON uc.id = d.creditor_user_id"
+    " WHERE d.workspace_id = app.current_workspace()"
+)
+_MINE = " AND app.current_user_id() IN (d.debtor_user_id, d.creditor_user_id)"
+_ROLES = {
+    "debtor": " AND d.debtor_user_id = app.current_user_id()",
+    "creditor": " AND d.creditor_user_id = app.current_user_id()",
+}
+# Each filter is a fixed fragment; only its value is bound.
+_FILTERS = {
+    "status": " AND d.status = :status",
+    "group_id": " AND d.group_id = :group_id",
+    "counterparty_id": " AND :counterparty_id IN (d.debtor_user_id, d.creditor_user_id)",
+}
+_NOT_SUPERSEDED = " AND d.status <> 'superseded'"
+_ORDER = " ORDER BY d.created_at DESC, d.id DESC"
+
+
+def _row(r: Any) -> DebtRow:
+    return DebtRow(
+        id=r.id,
+        group_id=r.group_id,
+        expense_id=r.expense_id,
+        expense_title=r.expense_title,
+        debtor_user_id=r.debtor_user_id,
+        debtor_name=r.debtor_name,
+        creditor_user_id=r.creditor_user_id,
+        creditor_name=r.creditor_name,
+        currency=str(r.currency),
+        original_amount=r.original_amount,
+        current_amount=r.current_amount,
+        outstanding_amount=r.outstanding_amount,
+        status=r.status,
+        created_at=r.created_at,
+        settled_at=r.settled_at,
+    )
+
+
+async def list_mine(
+    session: AsyncSession, filters: Mapping[str, Any], limit: int, offset: int
+) -> list[DebtRow]:
+    """Up to ``limit + 1`` of the caller's own debts, newest first. ``filters`` maps
+    ``role`` and names in ``_FILTERS`` to values; None means not filtered, and with
+    no status superseded debts are left out."""
+    sql = _SELECT + _MINE
+    params: dict[str, Any] = {"limit": limit + 1, "offset": offset}
+    for name, value in filters.items():
+        if value is None:
+            continue
+        if name == "role":
+            sql += _ROLES[value]
+        else:
+            sql += _FILTERS[name]
+            params[name] = value
+    if filters.get("status") is None:
+        sql += _NOT_SUPERSEDED
+    sql += _ORDER + " LIMIT :limit OFFSET :offset"
+    rows = await session.execute(text(sql), params)
+    return [_row(r) for r in rows]
+
+
+async def get(session: AsyncSession, debt_id: uuid.UUID) -> DebtRow | None:
+    rows = await session.execute(text(_SELECT + " AND d.id = :id"), {"id": debt_id})
+    row = rows.one_or_none()
+    return _row(row) if row is not None else None
+
+
+async def entries(session: AsyncSession, debt_id: uuid.UUID) -> list[EntryRow]:
+    rows = await session.execute(
+        text(
+            "SELECT l.entry_type, l.amount, l.outstanding_after, l.settlement_id,"
+            " l.actor_user_id, l.created_at FROM debt_ledger_entries l"
+            " WHERE l.debt_id = :id AND l.workspace_id = app.current_workspace()"
+            " ORDER BY l.created_at, l.entry_type <> 'origination', l.id"
+        ),
+        {"id": debt_id},
+    )
+    return [
+        EntryRow(
+            r.entry_type,
+            r.amount,
+            r.outstanding_after,
+            r.settlement_id,
+            r.actor_user_id,
+            r.created_at,
+        )
+        for r in rows
+    ]
+
+
+async def settlements(session: AsyncSession, debt_id: uuid.UUID) -> list[SettlementRow]:
+    rows = await session.execute(
+        text(
+            "SELECT s.id, s.amount, s.currency, s.method, s.status, s.created_at"
+            " FROM settlements s WHERE s.debt_id = :id"
+            " AND s.workspace_id = app.current_workspace()"
+            " ORDER BY s.created_at, s.id"
+        ),
+        {"id": debt_id},
+    )
+    return [
+        SettlementRow(r.id, r.amount, str(r.currency), r.method, r.status, r.created_at)
+        for r in rows
+    ]
+
+
+async def my_totals(session: AsyncSession) -> list[PersonNetRow]:
+    """The caller's net with each person over open debts in the workspace:
+    positive when that person owes the caller."""
+    rows = await session.execute(
+        text(
+            "SELECT x.user_id, u.display_name, x.currency, sum(x.delta) AS net FROM ("
+            "  SELECT d.debtor_user_id AS user_id, d.currency, d.outstanding_amount AS delta"
+            "    FROM debts d WHERE d.workspace_id = app.current_workspace()"
+            "    AND d.creditor_user_id = app.current_user_id()"
+            "    AND d.status IN ('open', 'partially_settled')"
+            "  UNION ALL"
+            "  SELECT d.creditor_user_id, d.currency, -d.outstanding_amount"
+            "    FROM debts d WHERE d.workspace_id = app.current_workspace()"
+            "    AND d.debtor_user_id = app.current_user_id()"
+            "    AND d.status IN ('open', 'partially_settled')) x"
+            " LEFT JOIN users u ON u.id = x.user_id"
+            " GROUP BY x.user_id, u.display_name, x.currency"
+            " ORDER BY x.user_id"
+        )
+    )
+    return [PersonNetRow(r.user_id, r.display_name, str(r.currency), r.net) for r in rows]
+
+
+async def write_off(session: AsyncSession, debt_id: uuid.UUID, outstanding: Decimal) -> None:
+    """Close the debt for its whole outstanding amount. The trigger checks the
+    caller is the Owner, that ``outstanding`` is still the whole balance and that
+    no payment is pending, and fills in ``outstanding_after``."""
+    await session.execute(
+        text(
+            "INSERT INTO debt_ledger_entries (workspace_id, debt_id, entry_type, amount,"
+            " outstanding_after, actor_user_id)"
+            " VALUES (app.current_workspace(), :id, 'write_off', :amount, 0,"
+            " app.current_user_id())"
+        ),
+        {"id": debt_id, "amount": -outstanding},
+    )

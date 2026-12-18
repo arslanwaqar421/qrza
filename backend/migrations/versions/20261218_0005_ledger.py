@@ -82,10 +82,14 @@ CREATE TABLE qrza.expenses (
         CHECK (split_method IN ('equal', 'exact', 'percentage', 'shares')),
     status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'reversed')),
     created_by uuid NOT NULL REFERENCES qrza.users (id),
+    idempotency_key text CHECK (idempotency_key ~ '^[A-Za-z0-9_-]{16,128}$'),
+    request_hash bytea CHECK (octet_length(request_hash) = 32),
     version integer NOT NULL DEFAULT 1 CHECK (version > 0),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT uq_expenses_workspace_id_id UNIQUE (workspace_id, id),
+    CONSTRAINT uq_expenses_idempotency UNIQUE (workspace_id, created_by, idempotency_key),
+    CONSTRAINT ck_expenses_idempotency CHECK ((idempotency_key IS NULL) = (request_hash IS NULL)),
     CONSTRAINT uq_expenses_workspace_group_id UNIQUE (workspace_id, group_id, id),
     CONSTRAINT fk_expenses_group FOREIGN KEY (workspace_id, group_id)
         REFERENCES qrza.groups (workspace_id, id),
@@ -298,6 +302,18 @@ BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended(key, 0));
 END $$;
 
+-- The same key, held shared: shared holders run together and only wait for
+-- (and hold off) an exclusive ledger_lock on that key.
+CREATE FUNCTION app.ledger_lock_shared(key text) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'ledger writes need read committed isolation'
+            USING ERRCODE = 'invalid_transaction_state';
+    END IF;
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended(key, 0));
+END $$;
+
 CREATE FUNCTION app.is_active_participant(g uuid, who uuid) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT EXISTS (
@@ -324,8 +340,9 @@ BEGIN
         RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
     END IF;
     IF TG_OP = 'INSERT' THEN
-        -- L9: serialised with guard_workspace_currency.
-        PERFORM app.ledger_lock('workspace-currency:' || NEW.workspace_id::text);
+        -- L9: serialised with guard_workspace_currency, which takes this key
+        -- exclusively; expenses posted in one workspace don't wait for each other.
+        PERFORM app.ledger_lock_shared('workspace-currency:' || NEW.workspace_id::text);
         SELECT w.base_currency INTO base FROM qrza.workspaces w WHERE w.id = NEW.workspace_id;
         IF NEW.currency IS DISTINCT FROM base THEN
             RAISE EXCEPTION 'expense currency must be the workspace currency'
@@ -346,9 +363,11 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    IF (NEW.id, NEW.workspace_id, NEW.group_id, NEW.currency, NEW.created_by, NEW.created_at)
+    IF (NEW.id, NEW.workspace_id, NEW.group_id, NEW.currency, NEW.created_by, NEW.created_at,
+        NEW.idempotency_key, NEW.request_hash)
        IS DISTINCT FROM
-       (OLD.id, OLD.workspace_id, OLD.group_id, OLD.currency, OLD.created_by, OLD.created_at) THEN
+       (OLD.id, OLD.workspace_id, OLD.group_id, OLD.currency, OLD.created_by, OLD.created_at,
+        OLD.idempotency_key, OLD.request_hash) THEN
         RAISE EXCEPTION 'expense identity cannot be changed'
             USING ERRCODE = 'insufficient_privilege';
     END IF;
@@ -868,6 +887,7 @@ END $$;
 
 DEFINER_FUNCTIONS = (
     "app.ledger_lock(text)",
+    "app.ledger_lock_shared(text)",
     "app.is_active_participant(uuid, uuid)",
     "app.guard_expense_write()",
     "app.guard_revision_insert()",
