@@ -15,10 +15,11 @@ dates ``from`` to ``to`` (default: the last 366 days; at most 366 days):
 
 Reports read under the caller's row-level security like every other read.
 They are heavy, so they share one per-user rate limit, and are never cached.
+The default ``to`` is today in Asia/Karachi (see ``domain.reports``).
 """
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import date
 from decimal import Decimal
 from typing import Annotated
 
@@ -53,6 +54,7 @@ from qrza.modules.reporting.domain.reports import (
     Period,
     Spent,
     report_period,
+    today,
 )
 from qrza.modules.reporting.service import reports
 from qrza.modules.tenancy.public import WorkspaceSession
@@ -78,7 +80,7 @@ async def _start(
     await enforce(redis, [RateRule("report:user", str(user_id), REPORTS_PER_USER)])
     response.headers["Cache-Control"] = _NO_STORE
     try:
-        return report_period(dates[0], dates[1], datetime.now(UTC).date())
+        return report_period(dates[0], dates[1], today())
     except ReportError as error:
         raise _api_error(error) from None
 

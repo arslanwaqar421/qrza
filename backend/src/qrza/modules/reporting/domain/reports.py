@@ -2,18 +2,28 @@
 
 Amounts are signed whole minor units of the workspace currency (a net can be
 negative); the API writes them as decimal text.
+
+Days are Pakistan days: the default "today" and the day bounds of completed
+payments are taken in ``REPORT_TIME_ZONE`` (Asia/Karachi, UTC+05:00, no DST),
+since workspaces have no time zone setting yet. ``ZoneInfo`` reads the system
+time zone database, which the python:3.12-slim image ships.
 """
 
 import uuid
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from qrza.core.money import MoneyError, currency_exponent, scaled_integer
 from qrza.modules.reporting.domain.errors import InvalidPeriodError
 
 # At most a leap year, so a report spans at most 13 calendar months.
 MAX_DAYS = 366
+REPORT_TIME_ZONE = ZoneInfo("Asia/Karachi")
+# Dates outside these bounds would overflow the default start or the day bounds.
+EARLIEST = date.min + timedelta(days=MAX_DAYS)
+LATEST = date.max - timedelta(days=7)
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,13 +36,31 @@ class Period:
 
 def report_period(date_from: date | None, date_to: date | None, today: date) -> Period:
     """The period asked for; by default the last 366 days up to ``today``."""
+    for day in (date_from, date_to):
+        if day is not None and not EARLIEST <= day < LATEST:
+            raise InvalidPeriodError("A report date is out of range.")
     end = date_to or today
     start = date_from or end - timedelta(days=MAX_DAYS - 1)
     if end < start:
         raise InvalidPeriodError("'to' must not be before 'from'.")
     if (end - start).days >= MAX_DAYS:
         raise InvalidPeriodError(f"A report covers at most {MAX_DAYS} days.")
+    if start < EARLIEST:
+        raise InvalidPeriodError("A report date is out of range.")
     return Period(start, end)
+
+
+def today() -> date:
+    """Today in ``REPORT_TIME_ZONE``."""
+    return datetime.now(REPORT_TIME_ZONE).date()
+
+
+def day_bounds(period: Period) -> tuple[datetime, datetime]:
+    """The period as instants: the start of its first day up to, not including,
+    the start of the day after its last, in ``REPORT_TIME_ZONE``."""
+    since = datetime.combine(period.start, time.min, REPORT_TIME_ZONE)
+    until = datetime.combine(period.end + timedelta(days=1), time.min, REPORT_TIME_ZONE)
+    return since, until
 
 
 def to_units(value: Decimal, currency: str) -> int:

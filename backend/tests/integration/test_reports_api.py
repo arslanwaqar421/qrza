@@ -1,12 +1,13 @@
 """Personal, group and workspace reports through the API, against the real database."""
 
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 
 import pytest
 
 from qrza.modules.reporting.api import routes
+from qrza.modules.reporting.domain.reports import today
 
 from .helpers import FOOD
 from .test_expenses_api import body, post, trip
@@ -18,7 +19,7 @@ pytestmark = pytest.mark.integration
 __all__ = ["api", "team"]  # fixtures used by name
 
 OTHER = uuid.uuid5(uuid.UUID("6f1d3c52-6b0e-4a43-9a51-6a2b8f0c4e11"), "Other")
-TODAY = datetime.now(UTC).date()
+TODAY = today()  # in Asia/Karachi, as the reports take it
 EARLIER = TODAY - timedelta(days=40)  # always an earlier calendar month
 
 
@@ -279,6 +280,54 @@ async def test_report_dates_are_checked(api: Api, team: Team) -> None:
         **{"from": "2026-05-01", "to": "2026-04-01"},
     )
     assert codes(workspace) == [(422, "invalid_period")]
+
+
+async def test_a_viewer_reads_the_report_of_their_own_group(api: Api, team: Team) -> None:
+    group = await scenario(api, team)
+    await add(api, team, group, team.owner, team.viewer)
+    found = await report(api, team, team.viewer, f"groups/{group}")
+    assert found["totals"] == {"expense_count": 3, "amount": "470.00"}
+    assert len(found["people"]) == 3
+
+
+async def test_a_written_off_debt_is_no_longer_outstanding(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    [debt] = (await created_expense(api, team, group))["debts"]
+    before = await report(api, team, team.owner, "personal")
+    assert before["outstanding"] == {"owed_to_me": "150.00", "i_owe": "0.00", "net": "150.00"}
+    assert (await report(api, team, team.owner, "workspace"))["open_balances"] == "150.00"
+
+    await api.ok("POST", f"{team.path}/debts/{debt['id']}/write-off", team.owner)
+    after = await report(api, team, team.owner, "personal")
+    assert after["outstanding"] == {"owed_to_me": "0.00", "i_owe": "0.00", "net": "0.00"}
+    assert after["totals"] == before["totals"]  # the expense itself still counts
+    theirs = await report(api, team, team.member, "personal")
+    assert theirs["outstanding"]["i_owe"] == "0.00"
+    assert (await report(api, team, team.owner, "workspace"))["open_balances"] == "0.00"
+
+
+async def created_expense(api: Api, team: Team, group: str) -> dict[str, Any]:
+    """The owner pays 300.00 shared with the member, who owes 150.00."""
+    o, m = team.owner, team.member
+    return await created(api, team, group, o, expense({o: "300.00"}, [o, m], "300.00", TODAY, FOOD))
+
+
+async def test_dates_at_the_ends_of_the_calendar_are_refused(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    paths = ("personal", "workspace", f"groups/{group}")
+    for dates in (
+        {"from": "9999-12-01", "to": "9999-12-31"},
+        {"to": "9999-12-31"},
+        {"from": "9999-12-31"},
+        {"from": "0001-01-01", "to": "0001-01-02"},
+        {"to": "0001-01-02"},
+    ):
+        for path in paths:
+            response = await api.call("GET", f"{team.path}/reports/{path}", team.owner, **dates)
+            assert codes(response) == [(422, "invalid_period")], (path, dates)
+    late = {"from": "9999-12-01", "to": "9999-12-20"}
+    for path in paths:
+        assert (await report(api, team, team.owner, path, **late))["to"] == "9999-12-20"
 
 
 @pytest.mark.usefixtures("one_window")

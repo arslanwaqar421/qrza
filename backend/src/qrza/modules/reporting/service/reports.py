@@ -5,11 +5,14 @@ which groups count, exactly as for any other read: a report never includes a
 group the caller cannot open. Owners and Admins reach groups they are not in
 only through oversight, which they ask for and ``oversight_reading`` honours
 for them alone. The personal report never uses oversight.
+
+In the personal report, ``outstanding`` matches /balances/me: it includes
+debts in groups the caller can no longer open (say, after leaving with an open
+balance), while ``paid`` and ``share`` cover only groups they can open.
 """
 
 import uuid
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime, time, timedelta
 from typing import Protocol
 
 from qrza.modules.groups.public import oversight_reading, visible_group
@@ -24,6 +27,7 @@ from qrza.modules.reporting.domain.reports import (
     PersonalReport,
     Spent,
     WorkspaceReport,
+    day_bounds,
     to_units,
 )
 from qrza.modules.reporting.repo import reports as repo
@@ -67,8 +71,7 @@ async def personal(scope: WorkspaceScope, period: Period) -> PersonalReport:
     currency = (await get_workspace(scope)).base_currency
     session = scope.session
     rows = await repo.my_paid_share(session, period.start, period.end)
-    since = datetime.combine(period.start, time.min, UTC)
-    until = datetime.combine(period.end + timedelta(days=1), time.min, UTC)
+    since, until = day_bounds(period)
     paid, received = await repo.my_settled(session, since, until)
     owed_to_me, i_owe = await repo.my_outstanding(session)
     return PersonalReport(
