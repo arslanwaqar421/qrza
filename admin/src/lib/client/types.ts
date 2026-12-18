@@ -92,3 +92,82 @@ export interface Category {
   color: string;
   system: boolean;
 }
+
+export type SplitMethod = "equal" | "exact" | "percentage" | "shares";
+
+export interface Money {
+  /** Decimal text with the currency's decimals, e.g. "6000.00". */
+  amount: string;
+  currency: string;
+}
+
+export interface Person {
+  id: string;
+  display_name: string | null;
+}
+
+export interface ExpenseSummary {
+  id: string;
+  group_id: string;
+  status: "active" | "reversed";
+  title: string;
+  amount: Money;
+  category: { id: string; name: string | null };
+  expense_date: string;
+  split_method: SplitMethod;
+  /** The expense's ETag is this number in quotes; edits and reversals send it as If-Match. */
+  revision_no: number;
+  version: number;
+  created_by: Person;
+  my_share: string;
+  /** What the current user paid minus their share; negative when they owe. */
+  my_net: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExpensePayer {
+  user_id: string;
+  amount: string;
+}
+
+export interface ExpenseSplit {
+  user_id: string;
+  share: string;
+  amount: string | null;
+  percent: string | null;
+  shares: string | null;
+}
+
+export interface ExpenseDebt {
+  id: string;
+  debtor_id: string;
+  creditor_id: string;
+  original: string;
+  outstanding: string;
+  status: string;
+}
+
+export interface Expense extends ExpenseSummary {
+  description: string | null;
+  payers: ExpensePayer[];
+  splits: ExpenseSplit[];
+  debts: ExpenseDebt[];
+  has_completed_settlements: boolean;
+}
+
+export interface ExpenseRevision {
+  revision_no: number;
+  kind: "original" | "edit" | "correction" | "reversal";
+  title: string;
+  description: string | null;
+  amount: Money;
+  category_id: string;
+  expense_date: string;
+  split_method: SplitMethod;
+  reason: string | null;
+  created_by: Person;
+  created_at: string;
+  payers: ExpensePayer[];
+  splits: ExpenseSplit[];
+}

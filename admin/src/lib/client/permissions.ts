@@ -1,4 +1,4 @@
-import type { Workspace, WorkspaceRole } from "./types";
+import type { Expense, Workspace, WorkspaceRole } from "./types";
 
 /**
  * What the UI offers to whom (API Specification, section 3.2). These only hide
@@ -77,4 +77,26 @@ export function canOversee(workspace: Workspace): boolean {
 /** Owners, Admins and Members add categories. */
 export function canCreateCategory(workspace: Workspace): boolean {
   return active(workspace) && workspace.role !== "viewer";
+}
+
+/** Owners, Admins and Members record expenses; a Viewer only reads. */
+export function canRecordExpense(workspace: Workspace): boolean {
+  return active(workspace) && workspace.role !== "viewer";
+}
+
+/**
+ * Edit or reverse an expense: its creator, or an Owner or Admin, while it is
+ * active and no money has moved against it (backend expenses service).
+ */
+export function canChangeExpense(
+  workspace: Workspace,
+  expense: Pick<Expense, "status" | "created_by" | "has_completed_settlements">,
+  userId: string,
+): boolean {
+  return (
+    canRecordExpense(workspace) &&
+    expense.status === "active" &&
+    !expense.has_completed_settlements &&
+    (expense.created_by.id === userId || ADMINS.includes(workspace.role))
+  );
 }

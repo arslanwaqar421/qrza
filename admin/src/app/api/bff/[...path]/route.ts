@@ -10,6 +10,9 @@ import { callAsUser, callFailed } from "@/lib/server/session";
 /** Above the API's own request body cap, so the API stays the one that decides. */
 const MAX_BODY_BYTES = 1_048_576;
 
+/** The API's ETags are a revision number in quotes; anything else is not passed on. */
+const IF_MATCH = /^"[1-9][0-9]{0,8}"$/;
+
 /** Response headers passed back to the browser; Set-Cookie and the rest are dropped. */
 const PASSED_HEADERS = ["content-type", "etag", "retry-after", "x-request-id"];
 
@@ -34,6 +37,8 @@ async function forward(request: NextRequest, context: Context): Promise<NextResp
     }
   }
 
+  const ifMatch = request.headers.get("if-match") ?? undefined;
+
   let result;
   try {
     result = await callAsUser(request, {
@@ -42,6 +47,7 @@ async function forward(request: NextRequest, context: Context): Promise<NextResp
       search: request.nextUrl.search,
       body,
       contentType: body === undefined ? undefined : "application/json",
+      ifMatch: ifMatch !== undefined && IF_MATCH.test(ifMatch) ? ifMatch : undefined,
     });
   } catch (error) {
     return callFailed(error);

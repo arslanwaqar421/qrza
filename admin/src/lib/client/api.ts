@@ -38,9 +38,10 @@ async function toError(response: Response): Promise<ApiError> {
   return new ApiError(response.status, code, detail, fieldErrors);
 }
 
-async function send(url: string, method: string, body?: unknown): Promise<Response> {
+async function send(url: string, method: string, body?: unknown, ifMatch?: string): Promise<Response> {
   const headers: Record<string, string> = { Accept: "application/json", ...CSRF_HEADERS };
   if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (ifMatch !== undefined) headers["If-Match"] = ifMatch;
   return fetch(url, {
     method,
     headers,
@@ -52,10 +53,14 @@ async function send(url: string, method: string, body?: unknown): Promise<Respon
 
 /**
  * Call the QRZA API through the admin server. ``path`` is the API path under
- * /api/v1, e.g. "/workspaces". Throws ApiError for any non-2xx answer.
+ * /api/v1, e.g. "/workspaces". ``ifMatch`` is the ETag a change was based on.
+ * Throws ApiError for any non-2xx answer.
  */
-export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-  const response = await send(`/api/bff${path}`, init.method ?? "GET", init.body);
+export async function api<T>(
+  path: string,
+  init: { method?: string; body?: unknown; ifMatch?: string } = {},
+): Promise<T> {
+  const response = await send(`/api/bff${path}`, init.method ?? "GET", init.body, init.ifMatch);
   if (response.status === 401) {
     onSignedOut();
     throw await toError(response);
@@ -112,6 +117,10 @@ export function describeError(error: unknown): string {
     forbidden: "You don't have permission to do that.",
     not_found: "That item doesn't exist or you can't see it.",
     validation_failed: "Some of the details aren't valid.",
+    version_conflict: "Someone changed this since you opened it. Reload and try again.",
+    settlements_exist: "Money has already been settled against this expense, so it can't be changed.",
+    group_archived: "The group is archived, so its expenses can't be changed.",
+    expense_reversed: "This expense has already been reversed.",
   };
   return messages[error.code] ?? error.detail ?? "Something went wrong. Try again.";
 }

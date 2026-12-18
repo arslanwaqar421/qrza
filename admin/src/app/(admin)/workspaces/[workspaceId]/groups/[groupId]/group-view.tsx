@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 
 import { ErrorText } from "@/components/error-text";
 import { api } from "@/lib/client/api";
@@ -13,17 +13,21 @@ import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
 import { Balances } from "./balances";
+import { Expenses } from "./expenses";
 import { Participants } from "./participants";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function GroupView() {
+/**
+ * Loads the group for every page under it and provides it as GroupContext.
+ * ``?view=oversight`` reads it as a workspace Owner or Admin (read-only).
+ */
+export function GroupShell({ children }: { children: ReactNode }) {
   const { workspace } = useWorkspace();
   const { groupId } = useParams<{ groupId: string }>();
   const oversight = useSearchParams().get("view") === "oversight" && canOversee(workspace);
   const readQuery = oversight ? "?oversight=true" : "";
   const valid = UUID.test(groupId);
-  const [round, setRound] = useState(0);
   const { load, reload } = useLoad<Group>(
     valid ? `/workspaces/${workspace.id}/groups/${groupId}${readQuery}` : null,
   );
@@ -44,11 +48,22 @@ export function GroupView() {
           {group.status === "archived" && <span className="muted"> (archived)</span>}
         </h2>
         {oversight && <p className="muted">You&apos;re viewing this group as a workspace admin. It is read-only here.</p>}
-        <GroupDetails />
-        <Participants onChanged={() => setRound((r) => r + 1)} />
-        <Balances round={round} />
+        {children}
       </section>
     </GroupContext.Provider>
+  );
+}
+
+/** The group's own page: details, participants, balances and expenses. */
+export function GroupView() {
+  const [round, setRound] = useState(0);
+  return (
+    <>
+      <GroupDetails />
+      <Participants onChanged={() => setRound((r) => r + 1)} />
+      <Balances round={round} />
+      <Expenses />
+    </>
   );
 }
 

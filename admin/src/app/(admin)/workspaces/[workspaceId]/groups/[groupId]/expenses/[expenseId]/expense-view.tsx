@@ -1,0 +1,223 @@
+"use client";
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useState, type FormEvent } from "react";
+
+import { ErrorText } from "@/components/error-text";
+import { api } from "@/lib/client/api";
+import { useGroup, useParticipantNames } from "@/lib/client/group";
+import { formatAmount } from "@/lib/client/money";
+import { canChangeExpense } from "@/lib/client/permissions";
+import { useAccount } from "@/lib/client/session";
+import type { Expense, ExpenseRevision, ExpenseSplit, SplitMethod } from "@/lib/client/types";
+import { useLoad } from "@/lib/client/use-load";
+import { useWorkspace } from "@/lib/client/workspace";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const METHOD_LABEL: Record<SplitMethod, string> = {
+  equal: "Split equally",
+  exact: "Exact amounts",
+  percentage: "By percentage",
+  shares: "By shares",
+};
+
+const KIND_LABEL: Record<ExpenseRevision["kind"], string> = {
+  original: "Added",
+  edit: "Edited",
+  correction: "Corrected",
+  reversal: "Reversed",
+};
+
+/** Plain amount text with separators, or "?" when the API sent something unreadable. */
+function amountText(decimal: string): string {
+  return formatAmount(decimal)?.text ?? "?";
+}
+
+export function ExpenseView() {
+  const { workspace } = useWorkspace();
+  const { group, oversight, readQuery } = useGroup();
+  const { expenseId } = useParams<{ expenseId: string }>();
+  const valid = UUID.test(expenseId);
+  const path = `/workspaces/${workspace.id}/expenses/${expenseId}`;
+  const { load, reload } = useLoad<Expense>(valid ? `${path}${readQuery}` : null);
+  const groupHref = `/workspaces/${workspace.id}/groups/${group.id}${oversight ? "?view=oversight" : ""}`;
+
+  if (!valid) return <p className="fail">That expense doesn&apos;t exist.</p>;
+  if (load.state === "loading") return <p className="muted">Loading…</p>;
+  if (load.state === "failed") return <ErrorText error={load.error} />;
+  // The address names the group; an expense from another group is not shown under it.
+  if (load.data.group_id !== group.id) return <p className="fail">That expense doesn&apos;t exist.</p>;
+
+  return (
+    <section className="stack">
+      <p>
+        <Link href={groupHref}>Back to {group.name}</Link>
+      </p>
+      <ExpenseDetails expense={load.data} />
+      <History path={`${path}/history${readQuery}`} revision={load.data.revision_no} />
+      <Reverse expense={load.data} path={path} onReversed={reload} />
+    </section>
+  );
+}
+
+function ExpenseDetails({ expense }: { expense: Expense }) {
+  const names = useParticipantNames();
+  const name = (id: string) => names?.get(id) ?? "Former participant";
+  const currency = expense.amount.currency;
+
+  return (
+    <>
+      <h3>
+        {expense.title}
+        {expense.status === "reversed" && <span className="muted"> (reversed)</span>}
+      </h3>
+      <dl className="facts">
+        <dt>Amount</dt>
+        <dd>
+          {currency} {amountText(expense.amount.amount)}
+        </dd>
+        <dt>Date</dt>
+        <dd>{expense.expense_date}</dd>
+        <dt>Category</dt>
+        <dd>{expense.category.name ?? "Removed category"}</dd>
+        <dt>Split</dt>
+        <dd>{METHOD_LABEL[expense.split_method]}</dd>
+        <dt>Added by</dt>
+        <dd>{expense.created_by.display_name ?? "Former member"}</dd>
+      </dl>
+      {expense.description && <p>{expense.description}</p>}
+
+      <h4>Paid by</h4>
+      <table>
+        <tbody>
+          {expense.payers.map((payer) => (
+            <tr key={payer.user_id}>
+              <td>{name(payer.user_id)}</td>
+              <td>
+                {currency} {amountText(payer.amount)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      <h4>Shares</h4>
+      <table>
+        <tbody>
+          {expense.splits.map((split) => (
+            <tr key={split.user_id}>
+              <td>{name(split.user_id)}</td>
+              <td>
+                {currency} {amountText(split.share)}
+                {splitInput(split) && <span className="muted"> ({splitInput(split)})</span>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      {expense.debts.length > 0 && (
+        <>
+          <h4>Who owes whom</h4>
+          <table>
+            <tbody>
+              {expense.debts.map((debt) => (
+                <tr key={debt.id}>
+                  <td>
+                    {name(debt.debtor_id)} owes {name(debt.creditor_id)}
+                  </td>
+                  <td>
+                    {currency} {amountText(debt.outstanding)}
+                    {debt.outstanding !== debt.original && (
+                      <span className="muted">
+                        {" "}
+                        of {currency} {amountText(debt.original)}
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </>
+  );
+}
+
+/** What the person put in for a percentage or shares split, for the Shares table. */
+function splitInput(split: ExpenseSplit): string | null {
+  if (split.percent !== null) return `${split.percent}%`;
+  if (split.shares !== null) return `${split.shares} ${split.shares === "1" ? "share" : "shares"}`;
+  return null;
+}
+
+function History({ path, revision }: { path: string; revision: number }) {
+  // ``revision`` changes after an edit or reversal, so the history is read again.
+  const { load } = useLoad<{ items: ExpenseRevision[] }>(path, revision);
+  return (
+    <section className="stack">
+      <h4>History</h4>
+      {load.state === "loading" && <p className="muted">Loading…</p>}
+      {load.state === "failed" && <ErrorText error={load.error} />}
+      {load.state === "ready" && (
+        <ol>
+          {load.data.items.map((item) => (
+            <li key={item.revision_no}>
+              {KIND_LABEL[item.kind]} by {item.created_by.display_name ?? "a former member"} on{" "}
+              {item.created_at.slice(0, 10)}: {item.amount.currency} {amountText(item.amount.amount)}
+              {item.reason && <span className="muted"> ({item.reason})</span>}
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function Reverse({ expense, path, onReversed }: { expense: Expense; path: string; onReversed: () => void }) {
+  const { workspace } = useWorkspace();
+  const { group, oversight } = useGroup();
+  const account = useAccount();
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+
+  if (oversight || group.status !== "active" || !canChangeExpense(workspace, expense, account.id)) return null;
+
+  async function reverse(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const reason = String(new FormData(event.currentTarget).get("reason") ?? "").trim();
+    if (!window.confirm(`Reverse ${expense.title}? Its shares stop counting toward balances.`)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api<Expense>(`${path}/reverse`, {
+        method: "POST",
+        body: { reason },
+        ifMatch: `"${expense.revision_no}"`,
+      });
+      onReversed();
+    } catch (caught) {
+      setError(caught);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={reverse} className="stack danger-zone" aria-label="Reverse expense">
+      <label>
+        Why reverse it?
+        <textarea name="reason" required maxLength={500} rows={2} />
+      </label>
+      {error !== null && <ErrorText error={error} />}
+      <div className="row">
+        <button type="submit" className="secondary" disabled={busy}>
+          Reverse expense
+        </button>
+      </div>
+    </form>
+  );
+}
