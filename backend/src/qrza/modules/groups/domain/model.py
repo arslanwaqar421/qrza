@@ -95,3 +95,43 @@ class NewCategory:
     name: str
     icon: str
     color: str
+
+
+# The role a scope carries for someone who takes part in a group of the
+# workspace by invitation, without being a member of the workspace.
+EXTERNAL_ROLE = "external"
+
+
+@dataclass(frozen=True, slots=True)
+class GroupInvitation:
+    """An invitation as its group's managers see it; never its token."""
+
+    id: uuid.UUID
+    email: str
+    status: str
+    expires_at: datetime
+    created_by: uuid.UUID
+    created_at: datetime
+    responded_at: datetime | None
+
+    def effective_status(self, now: datetime) -> str:
+        """'expired' once a pending invitation is past its expiry."""
+        if self.status == "pending" and self.expires_at <= now:
+            return "expired"
+        return self.status
+
+
+@dataclass(frozen=True, slots=True)
+class InvitationPreview:
+    """What the holder of a token may see before answering."""
+
+    group_name: str
+    workspace_name: str
+    inviter_name: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class JoinedGroup:
+    workspace_id: uuid.UUID
+    group_id: uuid.UUID

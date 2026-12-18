@@ -20,6 +20,10 @@ else gets the same 404 as for a workspace that does not exist):
 - categories: the system set plus the workspace's own; Owners, Admins and
   Members add them.
 
+External participants (who joined one group by invitation and are no members of
+the workspace) reach only GET groups/{group_id}, its participants and leaving it,
+through ``GroupSession``; every other route here answers them 404.
+
 Lists take ``limit`` (1 to 200) and ``offset`` and answer ``next_offset``.
 """
 
@@ -33,6 +37,7 @@ from qrza.core.errors import ApiError
 from qrza.core.money import Money
 from qrza.core.paging import Limit, Offset
 from qrza.core.rate_limit import RateRule, enforce
+from qrza.modules.groups.api.dependencies import GroupSession
 from qrza.modules.groups.api.schemas import (
     AddParticipantRequest,
     BalanceResponse,
@@ -136,7 +141,7 @@ async def create_group(
 
 @router.get("/groups/{group_id}", response_model=GroupResponse)
 async def get_group(
-    group_id: uuid.UUID, scope: WorkspaceSession, oversight: Oversight = False
+    group_id: uuid.UUID, scope: GroupSession, oversight: Oversight = False
 ) -> GroupResponse:
     try:
         return _group(await groups.get_group(scope, group_id, oversight=oversight))
@@ -177,7 +182,7 @@ async def archive_group(
 @router.get("/groups/{group_id}/participants", response_model=ParticipantListResponse)
 async def list_participants(
     group_id: uuid.UUID,
-    scope: WorkspaceSession,
+    scope: GroupSession,
     limit: Limit = 50,
     offset: Offset = 0,
     oversight: Oversight = False,
@@ -219,7 +224,7 @@ async def remove_participant(
 
 
 @router.post("/groups/{group_id}/leave", status_code=status.HTTP_204_NO_CONTENT)
-async def leave_group(group_id: uuid.UUID, scope: WorkspaceSession, request: Request) -> Response:
+async def leave_group(group_id: uuid.UUID, scope: GroupSession, request: Request) -> Response:
     await _limit(request, scope, "group_leave", GROUP_LEAVE_PER_USER)
     try:
         await participants.leave(scope, group_id)
