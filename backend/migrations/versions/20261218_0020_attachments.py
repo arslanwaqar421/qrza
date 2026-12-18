@@ -15,16 +15,19 @@ see, and they set who attached it and when.
   10 attached at once. qrza_app deletes nothing, so detaching is an update that
   sets ``detached_at``/``detached_by`` once, by who attached it or an Owner or
   Admin (both still able to write in the group).
-- Settlements: the payer or the recipient; at most 3; never detached (proof is
-  evidence).
+- Settlements: the payer or the recipient, still able to write in the group,
+  while the settlement is pending or completed; at most 3; never detached
+  (proof is evidence).
 
 The limits are counted after a transaction-scoped advisory lock on the parent
 record, so concurrent attaches cannot pass them.
 
 Reading: an attachment row is visible to whoever can see its expense or
-settlement (through those tables' own policies). ``app.can_read_file`` now
-admits a file to its uploader, or to anyone who can see an active attachment of
-it. It stays SECURITY INVOKER: it reads the attachment tables with the caller's
+settlement (through those tables' own policies); a detached one only to who
+detached it. ``app.can_read_file`` now admits a file to its uploader while a
+workspace member, to anyone who can see an active expense attachment of it,
+and to workspace members who can see a settlement attachment of it (external
+participants never get payment proof). It stays SECURITY INVOKER: it reads the attachment tables with the caller's
 RLS, and their SELECT policies never read ``files``, so there is no cycle.
 """
 
@@ -173,15 +176,19 @@ BEGIN
     NEW.attached_by := app.current_user_id();
     NEW.attached_at := now();
 
-    SELECT s.group_id, s.payer_user_id, s.recipient_user_id INTO stl
+    SELECT s.group_id, s.status, s.payer_user_id, s.recipient_user_id INTO stl
     FROM qrza.settlements s WHERE s.id = NEW.settlement_id AND s.workspace_id = NEW.workspace_id;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'settlement not found' USING ERRCODE = 'no_data_found';
     END IF;
     IF NEW.attached_by NOT IN (stl.payer_user_id, stl.recipient_user_id)
-       OR app.member_role(NEW.workspace_id) IS NOT DISTINCT FROM 'viewer' THEN
+       OR app.member_role(NEW.workspace_id) IS NOT DISTINCT FROM 'viewer'
+       OR NOT app.can_write_in_group(stl.group_id) THEN
         RAISE EXCEPTION 'not allowed to change attachments here'
             USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF stl.status NOT IN ('pending', 'completed') THEN
+        RAISE EXCEPTION 'the settlement is closed' USING ERRCODE = 'check_violation';
     END IF;
     IF NOT app.group_is_writable(stl.group_id) THEN
         RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
@@ -209,11 +216,12 @@ READ_FILE_SQL = """
 CREATE FUNCTION app.can_read_file(fid uuid, uploader uuid, ws uuid) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
     SELECT ws = app.current_workspace() AND (
-        uploader = app.current_user_id()
+        (uploader = app.current_user_id() AND app.member_role(ws) IS NOT NULL)
         OR EXISTS (SELECT 1 FROM qrza.expense_attachments a
                    WHERE a.file_id = fid AND a.workspace_id = ws AND a.detached_at IS NULL)
-        OR EXISTS (SELECT 1 FROM qrza.settlement_attachments a
-                   WHERE a.file_id = fid AND a.workspace_id = ws)
+        OR (app.member_role(ws) IS NOT NULL
+            AND EXISTS (SELECT 1 FROM qrza.settlement_attachments a
+                        WHERE a.file_id = fid AND a.workspace_id = ws))
     )
 $$;
 """
@@ -229,6 +237,9 @@ POLICIES_SQL = """
 CREATE POLICY expense_attachments_select ON qrza.expense_attachments FOR SELECT TO qrza_app
     USING (
         workspace_id = app.current_workspace()
+        -- Detached rows stay visible only to who detached them: an UPDATE's new
+        -- row must pass this policy too.
+        AND (detached_at IS NULL OR detached_by = app.current_user_id())
         AND EXISTS (SELECT 1 FROM qrza.expenses e WHERE e.id = expense_id)
     );
 CREATE POLICY expense_attachments_insert ON qrza.expense_attachments FOR INSERT TO qrza_app

@@ -2,7 +2,8 @@
 
 The database decides: the guard triggers check that the record is visible and
 writable, that the caller may attach to it (creator or someone on an expense,
-never a Viewer; payer or recipient of a settlement), that the file is their own
+never a Viewer; payer or recipient of a pending or completed settlement, still
+able to write in its group), that the file is their own
 ready upload for that purpose, and the limits (10 active per expense, 3 per
 settlement) under a lock on the record. This layer turns those refusals into
 ``FileError``s. Detaching (expenses only) is for who attached the file, an Owner
@@ -27,6 +28,7 @@ from qrza.modules.attachments.domain.errors import (
     FileNotReadyError,
     GroupArchivedError,
     NoSuchFileError,
+    SettlementClosedError,
     SettlementNotFoundError,
     WrongPurposeError,
 )
@@ -42,6 +44,7 @@ _MESSAGES: dict[str, type[FileError]] = {
     "the file was uploaded for another purpose": WrongPurposeError,
     "attachment limit reached": AttachmentLimitError,
     "the expense is reversed": ExpenseReversedError,
+    "the settlement is closed": SettlementClosedError,
     "the group is archived": GroupArchivedError,
 }
 _KEYS = {"pk_expense_attachments", "pk_settlement_attachments"}

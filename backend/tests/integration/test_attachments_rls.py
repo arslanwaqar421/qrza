@@ -229,6 +229,11 @@ async def test_an_attached_file_is_read_by_those_who_see_its_record(
     await run(app_sessions, DETACH, ali, ws, f=receipt, me=ali)
     assert [await sees_file(app_sessions, who, ws, receipt) for who in everyone] == [False] * 4
     assert await sees_file(app_sessions, ali, ws, receipt)
+    # The detached row itself stays with who detached it.
+    row = "SELECT 1 FROM expense_attachments WHERE file_id = :f"
+    for who in (world.owner, world.sara, world.vic):
+        assert await run(app_sessions, row, who, ws, f=receipt) == []
+    assert len(await run(app_sessions, row, ali, ws, f=receipt)) == 1
 
 
 async def test_payment_proof_cannot_be_changed(app_sessions: Sessions, world: World) -> None:

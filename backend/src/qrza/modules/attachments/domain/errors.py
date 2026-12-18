@@ -108,6 +108,12 @@ class ExpenseReversedError(FileError):
     message = "the expense is reversed"
 
 
+class SettlementClosedError(FileError):
+    status = 409
+    code = "settlement_closed"
+    message = "the settlement was cancelled or rejected"
+
+
 class GroupArchivedError(FileError):
     status = 409
     code = "group_archived"

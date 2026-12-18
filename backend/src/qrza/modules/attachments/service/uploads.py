@@ -12,7 +12,7 @@
    type and first bytes; if it is what was declared it marks the file ready,
    otherwise it deletes both objects and marks the file quarantined.
 4. ``download_url`` gives a 5-minute presigned GET for a ready file the caller
-   can see.
+   can see; Owners and Admins may ask to look with oversight.
 
 Presigned URLs, form fields and object keys are never logged.
 
@@ -57,6 +57,7 @@ from qrza.modules.attachments.domain.files import (
     verdict,
 )
 from qrza.modules.attachments.repo import files as repo
+from qrza.modules.groups.public import oversight_reading
 from qrza.modules.tenancy.public import WorkspaceScope
 
 CHECK_TASK = "qrza.check_upload"
@@ -170,9 +171,10 @@ async def complete(scope: WorkspaceScope, file_id: uuid.UUID) -> CheckRequest:
 
 
 async def download_url(
-    scope: WorkspaceScope, storage: ObjectStorage, file_id: uuid.UUID
+    scope: WorkspaceScope, storage: ObjectStorage, file_id: uuid.UUID, *, oversight: bool = False
 ) -> Download:
-    row = await repo.get(scope.session, file_id)
+    async with oversight_reading(scope, oversight):
+        row = await repo.get(scope.session, file_id)
     if row is None:
         raise NoSuchFileError()
     if row.status != "ready":

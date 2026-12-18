@@ -16,7 +16,7 @@ from .helpers import Sessions
 from .test_expenses_api import body, post, trip
 from .test_group_invitations_api import answer, api, invited_token
 from .test_groups_api import Api, Person, Team, add, codes, create_group, team
-from .test_settlements_api import owing, pay
+from .test_settlements_api import demote, owing, pay, payment, policy
 from .test_uploads_api import PNG, Fakes, ask, complete, fakes, request_upload
 from .test_workspaces_api import verify
 
@@ -306,6 +306,16 @@ async def paid(api: Api, team: Team) -> tuple[str, dict[str, Any]]:
     return group, made.json()
 
 
+async def owed(api: Api, team: Team) -> tuple[str, str, dict[str, Any]]:
+    """The member pays 300.00 shared with ``other``; returns the group, the
+    expense and the debt (``other`` owes the member 150.00)."""
+    group = await trip(api, team)
+    created = await post(api, team, group, team.member, body(team.member, team.member, team.other))
+    assert created.status_code == 201, created.text
+    [debt] = created.json()["debts"]
+    return group, str(created.json()["id"]), debt
+
+
 def _amount() -> dict[str, Any]:
     return {"amount": {"amount": "50.00", "currency": "PKR"}, "method": "jazzcash"}
 
@@ -366,3 +376,128 @@ async def test_proof_comes_from_the_two_parties_up_to_three_files(
     assert codes(over) == [(409, "attachment_limit_reached")]
     dup = await attach_proof(api, team, team.other, sid, files[0])
     assert codes(dup)[0][0] == 409
+
+
+async def test_proof_goes_only_on_pending_or_completed_settlements(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    await policy(api, team, "recipient_confirmation")
+    _, debt = await owing(api, team)
+    files = [
+        await ready(api, team, fakes, app_sessions, team.other, purpose="settlement_proof")
+        for _ in range(3)
+    ]
+    rejected = (await pay(api, team, team.other, {"debt_id": debt["id"], **_amount()})).json()
+    assert rejected["status"] == "pending"
+    assert (await attach_proof(api, team, team.other, rejected["id"], files[0])).status_code == 201
+    path = f"{team.path}/settlements/{rejected['id']}/reject"
+    await api.ok("POST", path, team.member, {"note": "Not seen"})
+    late = await attach_proof(api, team, team.other, rejected["id"], files[1])
+    assert codes(late) == [(409, "settlement_closed")]
+
+    cancelled = (await pay(api, team, team.other, {"debt_id": debt["id"], **_amount()})).json()
+    await api.ok("POST", f"{team.path}/settlements/{cancelled['id']}/cancel", team.other)
+    late = await attach_proof(api, team, team.other, cancelled["id"], files[1])
+    assert codes(late) == [(409, "settlement_closed")]
+
+
+async def test_a_viewer_on_the_settlement_cannot_attach_proof(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    _, settlement = await paid(api, team)  # other pays the member
+    sid = settlement["id"]
+    payers = await ready(api, team, fakes, app_sessions, team.other, purpose="settlement_proof")
+    recipients = await ready(
+        api, team, fakes, app_sessions, team.member, purpose="settlement_proof"
+    )
+    await demote(api, team, team.other)
+    await demote(api, team, team.member)
+    assert codes(await attach_proof(api, team, team.other, sid, payers)) == [(403, "forbidden")]
+    refused = await attach_proof(api, team, team.member, sid, recipients)
+    assert codes(refused) == [(403, "forbidden")]
+
+
+async def test_a_member_demoted_to_viewer_cannot_detach_their_own_file(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    group = await trip(api, team)
+    spent = await expense(api, team, group, team.member, team.member, team.other)
+    file_id = await ready(api, team, fakes, app_sessions, team.member)
+    assert (await attach(api, team, team.member, spent, file_id)).status_code == 201
+    await demote(api, team, team.member)
+    assert codes(await detach(api, team, team.member, spent, file_id)) == [(403, "forbidden")]
+    assert await listed(api, team, team.other, spent) == [file_id]
+
+
+async def test_leaving_the_group_ends_listing_downloading_and_attaching(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    group, spent, debt = await owed(api, team)
+    receipt = await ready(api, team, fakes, app_sessions, team.member)
+    assert (await attach(api, team, team.member, spent, receipt)).status_code == 201
+    assert await url_status(api, team, team.other, receipt) == 200
+    settled = await pay(api, team, team.other, payment(debt, "150.00"))
+    assert settled.json()["status"] == "completed", settled.text
+    proof = await ready(api, team, fakes, app_sessions, team.other, purpose="settlement_proof")
+    mine = await ready(api, team, fakes, app_sessions, team.other)
+    left = await api.call("POST", f"{team.path}/groups/{group}/leave", team.other)
+    assert left.status_code == 204, left.text
+
+    seen = await api.call("GET", f"{team.path}/expenses/{spent}", team.other)
+    assert seen.status_code == 404
+    assert await url_status(api, team, team.other, receipt) == 404
+    assert codes(await attach(api, team, team.other, spent, mine)) == [(404, "expense_not_found")]
+    # They still see their own payment, but can no longer add proof to it.
+    refused = await attach_proof(api, team, team.other, settled.json()["id"], proof)
+    assert codes(refused) == [(403, "forbidden")]
+
+
+async def test_an_external_participant_never_downloads_payment_proof(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    group, spent, debt = await owed(api, team)  # owner, member and other
+    await verify(seed, team.outsider)
+    token = await invited_token(api, team, group, team.owner, team.outsider)
+    assert (await answer(api, "accept", team.outsider, token)).status_code == 200
+    receipt = await ready(api, team, fakes, app_sessions, team.member)
+    assert (await attach(api, team, team.member, spent, receipt)).status_code == 201
+    made = await pay(api, team, team.other, payment(debt, "50.00"))
+    assert made.status_code == 201, made.text
+    proof = await ready(api, team, fakes, app_sessions, team.other, purpose="settlement_proof")
+    assert (await attach_proof(api, team, team.other, made.json()["id"], proof)).status_code == 201
+
+    assert await url_status(api, team, team.outsider, receipt) == 200
+    assert await url_status(api, team, team.outsider, proof) == 404
+    assert await url_status(api, team, team.member, proof) == 200
+
+
+async def test_a_member_turned_external_loses_their_old_uploads(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    file_id = await ready(api, team, fakes, app_sessions, team.other)
+    assert await url_status(api, team, team.other, file_id) == 200
+    assert (await api.call("POST", f"{team.path}/leave", team.other)).status_code == 204
+    group = await create_group(api, team, team.member)
+    await verify(seed, team.other)
+    token = await invited_token(api, team, group, team.member, team.other)
+    assert (await answer(api, "accept", team.other, token)).status_code == 200
+    assert await url_status(api, team, team.other, file_id) == 404
+
+
+async def test_owners_and_admins_download_with_oversight_only(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    group = await trip(api, team)  # the admin and the viewer are not in it
+    spent = await expense(api, team, group, team.member, team.member, team.other)
+    file_id = await ready(api, team, fakes, app_sessions, team.member)
+    assert (await attach(api, team, team.member, spent, file_id)).status_code == 201
+    path = f"{team.path}/files/{file_id}/url"
+
+    assert (await api.call("GET", path, team.admin)).status_code == 404
+    shown = await api.call("GET", path, team.admin, oversight="true")
+    assert shown.status_code == 200, shown.text
+    assert shown.headers["cache-control"] == NO_STORE
+    refused = await api.call("GET", path, team.viewer, oversight="true")
+    assert codes(refused) == [(403, "forbidden")]
+    # Oversight lasts only for that request.
+    assert (await api.call("GET", path, team.admin)).status_code == 404
