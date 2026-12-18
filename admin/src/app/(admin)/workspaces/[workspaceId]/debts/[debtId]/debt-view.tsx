@@ -33,7 +33,9 @@ export function DebtView() {
   const { debtId } = useParams<{ debtId: string }>();
   const oversight = useSearchParams().get("view") === "oversight" && canOversee(workspace);
   const valid = isUuid(debtId);
-  const [writeOff, setWriteOff] = useState<{ error: unknown } | "done" | null>(null);
+  // Kept with the debt it is about: Next.js reuses this page (and its state) for
+  // another debt, so a result or an open confirmation must never carry over.
+  const [writeOff, setWriteOff] = useState<{ debtId: string; result: { error: unknown } | "done" } | null>(null);
   const { load, reload } = useLoad<DebtDetail>(
     valid ? `/workspaces/${workspace.id}/debts/${debtId}${oversight ? "?oversight=true" : ""}` : null,
   );
@@ -61,6 +63,7 @@ export function DebtView() {
     return `${formatted.sign < 0 ? "-" : ""}${currency} ${formatted.text}`;
   };
   const view = oversight ? "?view=oversight" : "";
+  const result = writeOff !== null && writeOff.debtId === debt.id ? writeOff.result : null;
 
   return (
     <section className="stack">
@@ -150,17 +153,18 @@ export function DebtView() {
         </table>
       )}
 
-      {writeOff === "done" && (
+      {result === "done" && (
         <p role="status" className="ok">
           The debt is written off.
         </p>
       )}
-      {writeOff !== null && writeOff !== "done" && <ErrorText error={writeOff.error} />}
+      {result !== null && result !== "done" && <ErrorText error={result.error} />}
       {canWriteOffDebt(workspace, debt, account.id, oversight) && (
         <WriteOff
+          key={debt.id}
           debt={debt}
-          onResult={(result) => {
-            setWriteOff(result);
+          onResult={(outcome) => {
+            setWriteOff({ debtId: debt.id, result: outcome });
             // Show the debt as it is now: closed, or changed meanwhile (paid, or a payment recorded).
             reload();
           }}

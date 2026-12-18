@@ -14,17 +14,20 @@ import { DebtList } from "../debt-list";
 import { MyBalancesCard } from "../my-balances";
 
 const DEBT_ID = "7b1e4c2a-3d5f-4a6b-8c9d-0e1f2a3b4c5d";
+const OTHER_DEBT_ID = "8c2f5d3b-4e6a-4b7c-9d0e-1f2a3b4c5d6e";
 let search = "";
+let debtId = DEBT_ID;
 
 vi.mock("@/lib/client/session", () => ({ useAccount: () => ({ id: "me", display_name: "Arslan" }) }));
 vi.mock("next/navigation", () => ({
-  useParams: () => ({ debtId: DEBT_ID }),
+  useParams: () => ({ debtId }),
   useSearchParams: () => new URLSearchParams(search),
 }));
 
 afterEach(() => {
   cleanup();
   search = "";
+  debtId = DEBT_ID;
 });
 
 const API = `/api/bff/workspaces/${WORKSPACE_ID}`;
@@ -219,5 +222,25 @@ describe("debt detail", () => {
     expect(await screen.findByText(/viewing this debt as a workspace admin/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Write off/ })).toBeNull();
     expect(calls[0].key).toBe(`GET ${API}/debts/${DEBT_ID}?oversight=true`);
+  });
+});
+
+describe("debt detail reused for another debt", () => {
+  it("carries neither an open confirmation nor a result over to the next debt", async () => {
+    stubFetch({
+      [`GET ${API}/debts/${DEBT_ID}`]: () => Response.json(detail()),
+      [`GET ${API}/debts/${OTHER_DEBT_ID}`]: () =>
+        Response.json(detail({ id: OTHER_DEBT_ID, outstanding: { amount: "300.00", currency: "PKR" } })),
+    });
+    const view = render(wrap(<DebtView />));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Write off this debt…" }));
+    await user.click(screen.getByLabelText(/I understand/));
+    // Next.js shows the same page component for another debt id.
+    debtId = OTHER_DEBT_ID;
+    view.rerender(wrap(<DebtView />));
+    expect(await screen.findByText("PKR 300.00", { selector: "dd" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Write off this debt…" })).toBeTruthy();
+    expect(screen.queryByLabelText(/I understand/)).toBeNull();
   });
 });
