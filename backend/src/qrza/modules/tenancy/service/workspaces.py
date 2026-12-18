@@ -15,6 +15,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.db import TenantContext, db_message, sqlstate, tenant_session
+from qrza.core.paging import split_page
 from qrza.modules.tenancy.domain.errors import (
     CurrencyLockedError,
     PersonalWorkspaceError,
@@ -52,10 +53,15 @@ def translated() -> Iterator[None]:
         raise
 
 
-async def list_workspaces(sessions: Sessions, user_id: uuid.UUID) -> list[Workspace]:
-    """Every workspace the user is an active member of, archived ones too."""
+async def list_workspaces(
+    sessions: Sessions, user_id: uuid.UUID, limit: int, offset: int = 0
+) -> tuple[list[Workspace], int | None]:
+    """The workspaces the user is an active member of, archived ones too, one page
+    of them, and the offset of the next page if there is one."""
     async with tenant_session(sessions, TenantContext(user_id=user_id)) as session:
-        return [_workspace(row) for row in await repo.list_mine(session)]
+        rows = await repo.list_mine(session, limit + 1, offset)
+    page, following = split_page(rows, limit, offset)
+    return [_workspace(row) for row in page], following
 
 
 async def create_workspace(sessions: Sessions, user_id: uuid.UUID, new: NewWorkspace) -> Workspace:

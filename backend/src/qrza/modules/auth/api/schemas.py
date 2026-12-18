@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic_core import PydanticCustomError
 
 from qrza.modules.auth.service.passwords import (
     PASSWORD_MAX_LENGTH,
@@ -17,6 +18,9 @@ from qrza.modules.auth.service.passwords import (
 EMAIL_MAX_LENGTH = 254
 DISPLAY_NAME_MAX_LENGTH = 60
 REFRESH_TOKEN_MAX_LENGTH = 128
+# NFKC can expand one character up to 18 times (U+FDFA), so input longer than
+# this is refused before it is normalised: the length rules run only afterwards.
+PASSWORD_RAW_MAX_LENGTH = 4 * PASSWORD_MAX_LENGTH
 
 # Deliberately plain: one @, no spaces or control characters, a dotted domain.
 _EMAIL = re.compile(
@@ -30,7 +34,24 @@ def normalise_email(value: object) -> object:
 
 def _normalise_password(value: object) -> object:
     # Before the length rules, so they count the password as it is hashed.
-    return normalise_password(value) if isinstance(value, str) else value
+    if not isinstance(value, str):
+        return value
+    if len(value) > PASSWORD_RAW_MAX_LENGTH:
+        # The same error the max_length rule gives, without normalising a huge input.
+        raise PydanticCustomError(
+            "string_too_long",
+            "String should have at most {max_length} characters",
+            {"max_length": PASSWORD_MAX_LENGTH},
+        )
+    return normalise_password(value)
+
+
+def _no_control_characters(value: str) -> str:
+    # Control, format and surrogate characters (Unicode category C): no account
+    # has them, and the database cannot even store some (NUL, lone surrogates).
+    if any(unicodedata.category(ch).startswith("C") for ch in value):
+        raise ValueError("must not contain control characters")
+    return value
 
 
 class _Body(BaseModel):
@@ -50,7 +71,7 @@ class RegisterRequest(_Body):
     def _valid_email(cls, value: str) -> str:
         if not _EMAIL.match(value):
             raise ValueError("must be a valid email address")
-        return value
+        return _no_control_characters(value)
 
     @field_validator("display_name", mode="before")
     @classmethod
@@ -60,9 +81,7 @@ class RegisterRequest(_Body):
     @field_validator("display_name")
     @classmethod
     def _printable_name(cls, value: str) -> str:
-        if any(unicodedata.category(ch).startswith("C") for ch in value):
-            raise ValueError("must not contain control characters")
-        return value
+        return _no_control_characters(value)
 
 
 class LoginRequest(_Body):
@@ -71,6 +90,7 @@ class LoginRequest(_Body):
 
     _normalise_email = field_validator("email", mode="before")(normalise_email)
     _normalise_password = field_validator("password", mode="before")(_normalise_password)
+    _printable_email = field_validator("email")(_no_control_characters)
 
 
 class RefreshRequest(_Body):

@@ -7,13 +7,14 @@ never have real defaults here, and QRZA_ENVIRONMENT has no default at all.
 """
 
 import ipaddress
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import lru_cache
 from typing import Annotated
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from redis.connection import parse_url
 from sqlalchemy.engine import make_url
 
 from qrza.core.signing_keys import SigningKeyError, load_configured_keys
@@ -24,6 +25,14 @@ LOCAL_READONLY_DB_PASSWORD = "qrza-readonly-local"  # noqa: S105
 LOCAL_DB_PASSWORDS = frozenset(
     {LOCAL_APP_DB_PASSWORD, LOCAL_MIGRATOR_DB_PASSWORD, LOCAL_READONLY_DB_PASSWORD}
 )
+# Object storage credentials of local runs (these defaults and .env.example's),
+# rejected when deployed.
+LOCAL_S3_ACCESS_KEY = "qrza-local"
+LOCAL_S3_SECRET_KEY = "change-me-local-only"  # noqa: S105 - local placeholder
+LOCAL_S3_SECRET_KEYS = frozenset({LOCAL_S3_SECRET_KEY, "qrza-local-secret"})
+# The previous signing key verifies tokens only while ones it signed can still be
+# live (15 minutes); an expiry further ahead than this is a mistake.
+PREVIOUS_KEY_MAX_AHEAD = timedelta(hours=1)
 
 
 class Environment(StrEnum):
@@ -68,13 +77,15 @@ class Settings(BaseSettings):
     database_migrator_password: SecretStr = SecretStr(LOCAL_MIGRATOR_DB_PASSWORD)
     database_readonly_password: SecretStr = SecretStr(LOCAL_READONLY_DB_PASSWORD)
 
-    # Redis: Celery broker and results, rate limits, short-lived caches.
+    # Redis: Celery broker and results, rate limits, short-lived caches. Staging
+    # and production need a password in the URL (redis://:password@host:6379/0).
     redis_url: str = "redis://localhost:6379/0"
 
     # Object storage (RustFS, S3-compatible).
     s3_endpoint_url: str = "http://localhost:9000"
-    s3_access_key: str = "qrza-local"
-    s3_secret_key: SecretStr = SecretStr("change-me-local-only")
+    # Local defaults only: staging and production refuse them.
+    s3_access_key: str = LOCAL_S3_ACCESS_KEY
+    s3_secret_key: SecretStr = SecretStr(LOCAL_S3_SECRET_KEY)
     s3_bucket: str = "qrza-local"
     s3_region: str = "us-east-1"
 
@@ -87,7 +98,8 @@ class Settings(BaseSettings):
     jwt_previous_public_key: str | None = None
     # When the previous key stops verifying (ISO 8601 with a time zone). Required
     # whenever jwt_previous_public_key is set: at least the access-token lifetime
-    # after the rotation, and not much more.
+    # after the rotation, and not much more. Staging and production refuse one more
+    # than an hour ahead when they start.
     jwt_previous_public_key_expires_at: datetime | None = None
 
     # Comma-separated list of origins allowed to call the API from a browser.
@@ -105,6 +117,10 @@ class Settings(BaseSettings):
     # so a burst of sign-ins cannot starve the thread pool everything else uses.
     password_hash_concurrency: int = Field(default=4, ge=1, le=64)
     password_hash_wait_seconds: float = Field(default=5.0, gt=0, le=60)
+
+    # Largest request body the API reads, in bytes; anything bigger gets 413 before
+    # it is parsed. JSON bodies are small; files go to object storage, not here.
+    max_request_body_bytes: int = Field(default=64 * 1024, ge=1024)
 
     @field_validator("cors_origins", "trusted_proxy_ips", mode="before")
     @classmethod
@@ -184,6 +200,44 @@ class Settings(BaseSettings):
         if keys is None and self.is_deployed:
             raise ValueError(
                 f"jwt_private_key and jwt_public_key are required in {self.environment}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _no_local_storage_keys_when_deployed(self) -> "Settings":
+        if self.is_deployed:
+            if self.s3_access_key == LOCAL_S3_ACCESS_KEY:
+                raise ValueError(f"s3_access_key uses a local default in {self.environment}")
+            secret = self.s3_secret_key.get_secret_value()
+            if not secret or secret in LOCAL_S3_SECRET_KEYS:
+                raise ValueError(f"s3_secret_key uses a local default in {self.environment}")
+        return self
+
+    @model_validator(mode="after")
+    def _redis_password_when_deployed(self) -> "Settings":
+        if self.is_deployed:
+            try:
+                # redis-py's own parser, so a password given as ?password= (TCP or
+                # unix socket URLs) counts too. redis-py leaves it untyped.
+                options: dict[str, object] = parse_url(self.redis_url)  # type: ignore[no-untyped-call]
+                password = options.get("password")
+            except ValueError:
+                password = None
+            if not password:
+                raise ValueError(f"redis_url needs a password in {self.environment}")
+        return self
+
+    @model_validator(mode="after")
+    def _previous_key_expires_soon_when_deployed(self) -> "Settings":
+        expires = self.jwt_previous_public_key_expires_at
+        if (
+            self.is_deployed
+            and expires is not None
+            and expires > datetime.now(UTC) + PREVIOUS_KEY_MAX_AHEAD
+        ):
+            raise ValueError(
+                "jwt_previous_public_key_expires_at cannot be more than an hour ahead"
+                f" in {self.environment}"
             )
         return self
 

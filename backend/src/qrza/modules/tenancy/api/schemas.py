@@ -85,3 +85,4 @@ class WorkspaceResponse(BaseModel):
 
 class WorkspaceListResponse(BaseModel):
     items: list[WorkspaceResponse]
+    next_offset: int | None = None

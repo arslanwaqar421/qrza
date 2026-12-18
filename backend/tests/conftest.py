@@ -1,13 +1,16 @@
 import os
 import subprocess
 import sys
+import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from qrza.core import rate_limit
 from qrza.core.config import Environment, Settings
 from qrza.core.db import create_engine, create_session_factory
 from qrza.main import create_app
@@ -24,6 +27,18 @@ def settings() -> Settings:
         database_startup_check=False,
         _env_file=None,  # type: ignore[call-arg]
     )
+
+
+@pytest.fixture
+def one_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Freeze the rate limiter's clock: every hit of the test lands in the same
+    window, so a minute boundary in the middle of it cannot reset the counts.
+
+    List it before the fixtures that make requests (usefixtures does), so their
+    hits count in that window too.
+    """
+    frozen = time.time()
+    monkeypatch.setattr(rate_limit, "time", SimpleNamespace(time=lambda: frozen))
 
 
 @pytest.fixture

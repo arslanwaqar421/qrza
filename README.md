@@ -56,7 +56,10 @@ defaults to `local`. Staging and production also need, among others:
 
 - `QRZA_JWT_PRIVATE_KEY`, `QRZA_JWT_PUBLIC_KEY`; during a key rotation also
   `QRZA_JWT_PREVIOUS_PUBLIC_KEY` with `QRZA_JWT_PREVIOUS_PUBLIC_KEY_EXPIRES_AT`
-  (ISO 8601 with a time zone; the old key stops verifying then).
+  (ISO 8601 with a time zone; the old key stops verifying then). An expiry
+  more than an hour ahead is refused at startup.
+- `QRZA_REDIS_URL` with a password (`redis://:password@host:6379/0`).
+- `QRZA_S3_ACCESS_KEY`, `QRZA_S3_SECRET_KEY`: the local defaults are refused.
 - `QRZA_TRUSTED_PROXY_IPS`: the reverse proxies (addresses or networks, comma
   separated) whose `X-Forwarded-For` gunicorn trusts. Empty trusts none; `*` is
   refused.
@@ -64,7 +67,8 @@ defaults to `local`. Staging and production also need, among others:
 
 Optional: `QRZA_PASSWORD_HASH_CONCURRENCY` (default 4 per process) and
 `QRZA_PASSWORD_HASH_WAIT_SECONDS` (default 5) bound password hashing; past the
-wait a sign-in gets 503.
+wait a sign-in gets 503. `QRZA_MAX_REQUEST_BODY_BYTES` (default 65536) caps a
+request body; anything bigger gets 413 before it is parsed.
 
 Code lives in `backend/src/qrza`:
 

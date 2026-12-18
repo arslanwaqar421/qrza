@@ -1,11 +1,18 @@
 """/api/v1/workspaces: list, create, read, edit and archive workspaces.
 
 Who may do what (the database enforces the same): any member reads; Owner and
-Admin edit; only the Owner archives. Archived workspaces are read-only.
+Admin edit; only the Owner archives. Archived workspaces are read-only. Writes
+are rate limited per user. The list takes ``limit`` (1 to 200) and ``offset``
+and answers ``next_offset``.
 """
 
-from fastapi import APIRouter, status
+import uuid
 
+from fastapi import APIRouter, Request, status
+from redis.asyncio import Redis
+
+from qrza.core.paging import Limit, Offset
+from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.auth.public import CurrentUser
 from qrza.modules.tenancy.api.dependencies import Scope, Sessions, api_error
 from qrza.modules.tenancy.api.schemas import (
@@ -20,21 +27,37 @@ from qrza.modules.tenancy.service import workspaces
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 
+# Per minute, per user.
+WORKSPACE_CREATE_PER_USER = 10
+WORKSPACE_UPDATE_PER_USER = 60
+WORKSPACE_ARCHIVE_PER_USER = 30
+
+
+async def _limit(request: Request, user_id: uuid.UUID, action: str, limit: int) -> None:
+    """Count one ``action`` against the caller's per-minute limit (429 past it)."""
+    redis: Redis = request.app.state.redis
+    await enforce(redis, [RateRule(f"{action}:user", str(user_id), limit)])
+
 
 def workspace_response(workspace: Workspace) -> WorkspaceResponse:
     return WorkspaceResponse.model_validate(workspace, from_attributes=True)
 
 
 @router.get("", response_model=WorkspaceListResponse)
-async def list_workspaces(user: CurrentUser, sessions: Sessions) -> WorkspaceListResponse:
-    found = await workspaces.list_workspaces(sessions, user.user_id)
-    return WorkspaceListResponse(items=[workspace_response(w) for w in found])
+async def list_workspaces(
+    user: CurrentUser, sessions: Sessions, limit: Limit = 50, offset: Offset = 0
+) -> WorkspaceListResponse:
+    found, next_offset = await workspaces.list_workspaces(sessions, user.user_id, limit, offset)
+    return WorkspaceListResponse(
+        items=[workspace_response(w) for w in found], next_offset=next_offset
+    )
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=WorkspaceResponse)
 async def create_workspace(
-    body: CreateWorkspaceRequest, user: CurrentUser, sessions: Sessions
+    body: CreateWorkspaceRequest, user: CurrentUser, sessions: Sessions, request: Request
 ) -> WorkspaceResponse:
+    await _limit(request, user.user_id, "workspace_create", WORKSPACE_CREATE_PER_USER)
     created = await workspaces.create_workspace(
         sessions,
         user.user_id,
@@ -57,7 +80,10 @@ async def get_workspace(scope: Scope) -> WorkspaceResponse:
 
 
 @router.patch("/{workspace_id}", response_model=WorkspaceResponse)
-async def update_workspace(body: UpdateWorkspaceRequest, scope: Scope) -> WorkspaceResponse:
+async def update_workspace(
+    body: UpdateWorkspaceRequest, scope: Scope, request: Request
+) -> WorkspaceResponse:
+    await _limit(request, scope.user_id, "workspace_update", WORKSPACE_UPDATE_PER_USER)
     sent = body.model_fields_set
     changes = WorkspaceChanges(
         name=body.name,
@@ -73,7 +99,8 @@ async def update_workspace(body: UpdateWorkspaceRequest, scope: Scope) -> Worksp
 
 
 @router.post("/{workspace_id}/archive", response_model=WorkspaceResponse)
-async def archive_workspace(scope: Scope) -> WorkspaceResponse:
+async def archive_workspace(scope: Scope, request: Request) -> WorkspaceResponse:
+    await _limit(request, scope.user_id, "workspace_archive", WORKSPACE_ARCHIVE_PER_USER)
     try:
         return workspace_response(await workspaces.archive_workspace(scope))
     except TenancyError as error:

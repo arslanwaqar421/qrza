@@ -13,6 +13,11 @@ from qrza.main import signing_keys
 from ..signing import pem_pair
 
 DEPLOYED_DATABASE_URL = "postgresql+asyncpg://qrza_app:app-secret-from-env@pgbouncer:6432/qrza"
+DEPLOYED_SERVICES = {
+    "redis_url": "redis://:redis-secret-from-env@redis:6379/0",
+    "s3_access_key": "qrza-api",
+    "s3_secret_key": "s3-secret-from-env",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +38,7 @@ def _settings(environment: Environment, **values: object) -> Settings:
         environment=environment,
         database_url=DEPLOYED_DATABASE_URL,
         _env_file=None,  # type: ignore[call-arg]
-        **values,  # type: ignore[arg-type]
+        **{**DEPLOYED_SERVICES, **values},  # type: ignore[arg-type]
     )
 
 
@@ -123,7 +128,7 @@ def test_pem_with_escaped_newlines_is_accepted() -> None:
         (
             {
                 "jwt_previous_public_key": pem_pair(ec.SECP384R1())[1],
-                "jwt_previous_public_key_expires_at": datetime(2030, 1, 1, tzinfo=UTC),
+                "jwt_previous_public_key_expires_at": datetime.now(UTC) + timedelta(minutes=30),
             },
             "P-256",
         ),

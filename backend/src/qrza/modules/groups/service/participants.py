@@ -12,6 +12,7 @@ import uuid
 from dataclasses import asdict
 
 from qrza.core.logging import get_logger
+from qrza.core.paging import split_page
 from qrza.modules.debts.public import group_balances as ledger_balances
 from qrza.modules.groups.domain.errors import (
     AlreadyParticipantError,
@@ -46,9 +47,8 @@ async def list_participants(
     async with reading(scope, oversight):
         await visible(scope, group_id)
         rows = await repo.list_active(scope.session, group_id, page.limit + 1, page.offset)
-    more = len(rows) > page.limit
-    found = [_participant(r) for r in rows[: page.limit]]
-    return found, page.offset + page.limit if more else None
+    found, following = split_page(rows, page.limit, page.offset)
+    return [_participant(r) for r in found], following
 
 
 async def add_participant(

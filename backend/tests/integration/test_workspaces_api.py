@@ -24,6 +24,15 @@ from qrza.modules.membership.api.routes import (
     ACCEPT_PER_USER,
     INVITE_PER_USER,
     INVITE_PER_WORKSPACE,
+    INVITE_REVOKE_PER_USER,
+    LEAVE_PER_USER,
+    MEMBER_REMOVE_PER_USER,
+    ROLE_CHANGE_PER_USER,
+)
+from qrza.modules.tenancy.api.routes import (
+    WORKSPACE_ARCHIVE_PER_USER,
+    WORKSPACE_CREATE_PER_USER,
+    WORKSPACE_UPDATE_PER_USER,
 )
 
 from .helpers import Draft, Sessions, add_participant, make_group, post_expense
@@ -318,7 +327,86 @@ async def test_a_personal_workspace_cannot_be_archived_or_shared(api: Api) -> No
     assert (invited.status_code, invited.json()["code"]) == (409, "personal_workspace")
 
 
+async def test_the_workspace_list_is_paged(api: Api) -> None:
+    owner = await api.person()
+    made = [(await api.workspace(owner, name=f"Flat {n}"))["id"] for n in range(2)]
+    everything = (await api.call("GET", "/workspaces", owner)).json()
+    assert (len(everything["items"]), everything["next_offset"]) == (3, None)
+    first = (await api.call("GET", "/workspaces?limit=2", owner)).json()
+    assert first["next_offset"] == 2
+    rest = (await api.call("GET", "/workspaces?limit=2&offset=2", owner)).json()
+    assert rest["next_offset"] is None
+    paged = [w["id"] for w in first["items"] + rest["items"]]
+    assert paged == [w["id"] for w in everything["items"]]
+    assert paged[1:] == made
+    for query in ("limit=0", "limit=201", "offset=-1", "offset=10001", "limit=x"):
+        response = await api.call("GET", f"/workspaces?{query}", owner)
+        assert (response.status_code, response.json()["code"]) == (422, "validation_failed")
+
+
+@pytest.mark.usefixtures("one_window")
+async def test_workspace_writes_are_rate_limited(api: Api, team: Team) -> None:
+    creator = await api.person()
+    for _ in range(WORKSPACE_CREATE_PER_USER):
+        assert (await api.call("POST", "/workspaces", creator, {"name": "Flat"})).status_code == 201
+    limited = await api.call("POST", "/workspaces", creator, {"name": "Flat"})
+    assert (limited.status_code, limited.json()["code"]) == (429, "rate_limited")
+    assert "retry-after" in limited.headers
+    # Refused attempts count too.
+    path = f"/workspaces/{team.ws}"
+    for _ in range(WORKSPACE_UPDATE_PER_USER):
+        assert (await api.call("PATCH", path, team.viewer, {"name": "X"})).status_code == 403
+    assert (await api.call("PATCH", path, team.viewer, {"name": "X"})).status_code == 429
+    for _ in range(WORKSPACE_ARCHIVE_PER_USER):
+        assert (await api.call("POST", f"{path}/archive", team.member)).status_code == 403
+    assert (await api.call("POST", f"{path}/archive", team.member)).status_code == 429
+    # Per user: someone else is not held back.
+    renamed = await api.call("PATCH", path, team.owner, {"name": "Flat 5C"})
+    assert renamed.status_code == 200
+
+
 # ---------------------------------------------------------------- members
+
+
+async def test_the_member_list_is_paged(api: Api, team: Team) -> None:
+    path = f"/workspaces/{team.ws}/members"
+    everything = (await api.call("GET", path, team.viewer)).json()
+    assert (len(everything["items"]), everything["next_offset"]) == (4, None)
+    first = (await api.call("GET", f"{path}?limit=3", team.viewer)).json()
+    assert (len(first["items"]), first["next_offset"]) == (3, 3)
+    rest = (await api.call("GET", f"{path}?limit=3&offset=3", team.viewer)).json()
+    assert (len(rest["items"]), rest["next_offset"]) == (1, None)
+    assert [m["id"] for m in first["items"] + rest["items"]] == [
+        m["id"] for m in everything["items"]
+    ]
+    for query in ("limit=0", "limit=201", "offset=-1", "offset=10001"):
+        response = await api.call("GET", f"{path}?{query}", team.viewer)
+        assert (response.status_code, response.json()["code"]) == (422, "validation_failed")
+
+
+@pytest.mark.usefixtures("one_window")
+async def test_membership_writes_are_rate_limited(api: Api, team: Team) -> None:
+    ws = f"/workspaces/{team.ws}"
+    member = f"{ws}/members/{team.member.id}"
+    invitation = (await api.invite(team.ws, team.owner)).json()
+    revoke = f"{ws}/invitations/{invitation['id']}/revoke"
+    # Refused attempts count against the caller like any other.
+    for method, path, body, per_minute in (
+        ("PATCH", member, {"role": "viewer"}, ROLE_CHANGE_PER_USER),
+        ("DELETE", member, None, MEMBER_REMOVE_PER_USER),
+        ("POST", revoke, None, INVITE_REVOKE_PER_USER),
+    ):
+        for _ in range(per_minute):
+            assert (await api.call(method, path, team.viewer, body)).status_code == 403
+        limited = await api.call(method, path, team.viewer, body)
+        assert (limited.status_code, limited.json()["code"]) == (429, "rate_limited")
+        assert "retry-after" in limited.headers
+    for _ in range(LEAVE_PER_USER):
+        assert (await api.call("POST", f"{ws}/leave", team.owner)).status_code == 409
+    assert (await api.call("POST", f"{ws}/leave", team.owner)).status_code == 429
+    # Per user: the Owner still revokes, and the member still leaves.
+    assert (await api.call("POST", revoke, team.admin)).status_code == 200
+    assert (await api.call("POST", f"{ws}/leave", team.member)).status_code == 204
 
 
 async def test_members_list_names_and_roles_but_no_emails(api: Api, team: Team) -> None:
@@ -705,6 +793,132 @@ async def test_someone_who_left_can_rejoin_by_invitation(api: Api, team: Team) -
     assert roles[str(team.member.id)] == "viewer"
 
 
+def garbage_token() -> str:
+    return base64.urlsafe_b64encode(token_bytes(32)).rstrip(b"=").decode()
+
+
+async def test_removing_someone_revokes_the_invitations_that_would_bring_them_back(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    guest = await api.person()
+    await verify(seed, guest)
+    joined = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    other = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    to_guest = (await api.invite(team.ws, team.owner, kind="email", email=guest.email)).json()
+    to_someone = (
+        await api.invite(team.ws, team.owner, kind="email", email="someone@example.test")
+    ).json()
+    assert (await api.accept(joined["token"], guest)).status_code == 200
+    recorded = await scalar(
+        seed,
+        "SELECT joined_via_invitation_id FROM qrza.workspace_members"
+        " WHERE workspace_id = :ws AND user_id = :u",
+        ws=team.id,
+        u=guest.id,
+    )
+    assert recorded == uuid.UUID(joined["id"])
+
+    path = f"/workspaces/{team.ws}/members/{guest.id}"
+    assert (await api.call("DELETE", path, team.owner)).status_code == 204
+    shown = await statuses(api, team)
+    assert [shown[i["id"]] for i in (joined, to_guest, other, to_someone)] == [
+        "revoked",
+        "revoked",
+        "pending",
+        "pending",
+    ]
+
+    # Neither brings them back, nor the link a second account of theirs, and the
+    # answer is the one every other unusable token gets.
+    garbage = await api.accept(garbage_token(), guest)
+    second_account = await api.person()
+    await verify(seed, second_account)
+    for token, who in (
+        (joined["token"], guest),
+        (to_guest["token"], guest),
+        (joined["token"], second_account),
+    ):
+        refused = await api.accept(token, who)
+        assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
+        assert problem(refused) == problem(garbage)
+    assert (await api.call("GET", f"/workspaces/{team.ws}", second_account)).status_code == 404
+    # Other links still work for everyone else.
+    assert (await api.accept(other["token"], second_account)).status_code == 200
+
+
+async def test_an_admin_removing_someone_revokes_their_admin_invitations_too(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    """By hand only the Owner revokes an Admin invitation; a removal by an Admin
+    still revokes the ones that would bring the removed person back."""
+    guest = await api.person()
+    await verify(seed, guest)
+    await api.join(team.ws, team.owner, guest, "member")
+    for_admin = (
+        await api.invite(team.ws, team.owner, kind="email", email=guest.email, role="admin")
+    ).json()
+    path = f"/workspaces/{team.ws}/members/{guest.id}"
+    assert (await api.call("DELETE", path, team.admin)).status_code == 204
+    assert (await statuses(api, team))[for_admin["id"]] == "revoked"
+    refused = await api.accept(for_admin["token"], guest)
+    assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
+
+
+async def test_a_removed_member_needs_an_invitation_made_after_the_removal(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    guest = await api.person()
+    await verify(seed, guest)
+    older = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    joined = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    assert (await api.accept(joined["token"], guest)).status_code == 200
+    path = f"/workspaces/{team.ws}/members/{guest.id}"
+    assert (await api.call("DELETE", path, team.owner)).status_code == 204
+
+    # A link made before the removal, that they never used, stays pending and
+    # works for everyone else, but not for them.
+    garbage = await api.accept(garbage_token(), guest)
+    refused = await api.accept(older["token"], guest)
+    assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
+    assert problem(refused) == problem(garbage)
+    assert (await statuses(api, team))[older["id"]] == "pending"
+    assert (await api.accept(older["token"], await api.person())).status_code == 200
+
+    # An invitation made after the removal does.
+    fresh = (await api.invite(team.ws, team.owner, role="viewer", max_uses=5)).json()
+    back = await api.accept(fresh["token"], guest)
+    assert (back.status_code, back.json()["role"]) == (200, "viewer")
+
+    # Leaving afterwards does not make the removal forgotten: the older link still
+    # does not let them back, while the one made after the removal does.
+    assert (await api.call("POST", f"/workspaces/{team.ws}/leave", guest)).status_code == 204
+    refused = await api.accept(older["token"], guest)
+    assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
+    again = await api.accept(fresh["token"], guest)
+    assert (again.status_code, again.json()["role"]) == (200, "viewer")
+
+    # Removed again: the link they came back with is revoked, and older than that
+    # removal anyway.
+    assert (await api.call("DELETE", path, team.owner)).status_code == 204
+    assert (await statuses(api, team))[fresh["id"]] == "revoked"
+    latest = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    refused = await api.accept(fresh["token"], guest)
+    assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
+    assert (await api.accept(latest["token"], guest)).status_code == 200
+
+
+async def test_someone_who_left_can_rejoin_with_a_pending_link(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    guest = await api.person()
+    await verify(seed, guest)
+    link = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    assert (await api.accept(link["token"], guest)).status_code == 200
+    assert (await api.call("POST", f"/workspaces/{team.ws}/leave", guest)).status_code == 204
+    back = await api.accept(link["token"], guest)
+    assert (back.status_code, back.json()["role"]) == (200, "member")
+
+
 async def test_removing_or_demoting_an_admin_revokes_their_invitations(
     api: Api, team: Team, seed: AsyncEngine
 ) -> None:
@@ -780,6 +994,7 @@ async def test_only_the_owner_revokes_an_admin_invitation(
     assert (revoked.status_code, revoked.json()["status"]) == (200, "revoked")
 
 
+@pytest.mark.usefixtures("one_window")
 async def test_creating_invitations_is_rate_limited(api: Api) -> None:
     owner = await api.person()
     ws = (await api.workspace(owner))["id"]
@@ -816,6 +1031,7 @@ async def test_creating_invitations_is_rate_limited(api: Api) -> None:
     assert (await api.invite((await api.workspace(other))["id"], other)).status_code == 201
 
 
+@pytest.mark.usefixtures("one_window")
 async def test_accepting_is_rate_limited_per_user(api: Api, seed: AsyncEngine) -> None:
     me = await api.person()
     await verify(seed, me)
@@ -896,6 +1112,67 @@ async def test_an_invitee_sees_only_the_invitation_they_present(
     assert seen == [[(1,)]]
     other = await invitee_run(app_sessions, guest.id, team.id, hashed(for_someone["token"]), count)
     assert other == [[(0,)]]
+
+
+async def test_clients_cannot_set_the_invitation_joined_through_or_the_removal_time(
+    api: Api, team: Team, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    guest = await api.person()
+    link = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    decoy = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    history = (
+        "SELECT joined_via_invitation_id, removed_at FROM qrza.workspace_members"
+        " WHERE workspace_id = :ws AND user_id = :u"
+    )
+
+    async def recorded(who: Person) -> tuple[Any, Any]:
+        async with seed.begin() as conn:
+            row = (await conn.execute(text(history), {"ws": team.id, "u": who.id})).one()
+        return row.joined_via_invitation_id, row.removed_at
+
+    # Joining with made-up values: the database records the invitation accepted.
+    forged_join = JOIN.replace(
+        "joined_via, invited_by)", "joined_via, invited_by, joined_via_invitation_id, removed_at)"
+    ).replace("i.created_by", f"i.created_by, '{decoy['id']}'::uuid, now()")
+    await invitee_run(app_sessions, guest.id, team.id, hashed(link["token"]), RECORD, forged_join)
+    assert await recorded(guest) == (uuid.UUID(link["id"]), None)
+
+    # The Owner cannot rewrite them later (the change is ignored), nor can the
+    # member themselves (refused).
+    forge = text(
+        "UPDATE workspace_members SET joined_via_invitation_id = :decoy, removed_at = now()"
+        " WHERE workspace_id = :ws AND user_id = :u"
+    )
+    values = {"decoy": uuid.UUID(decoy["id"]), "ws": team.id, "u": guest.id}
+    async with tenant_session(
+        app_sessions, TenantContext(user_id=team.owner.id, workspace_id=team.id)
+    ) as s:
+        await s.execute(forge, values)
+    assert await recorded(guest) == (uuid.UUID(link["id"]), None)
+    with pytest.raises(DBAPIError) as caught:
+        async with tenant_session(
+            app_sessions, TenantContext(user_id=guest.id, workspace_id=team.id)
+        ) as s:
+            await s.execute(forge, values)
+    assert sqlstate(caught.value) == "42501"
+    assert await recorded(guest) == (uuid.UUID(link["id"]), None)
+
+    # Removal stamps removed_at; nobody can clear it.
+    path = f"/workspaces/{team.ws}/members/{guest.id}"
+    assert (await api.call("DELETE", path, team.owner)).status_code == 204
+    _, removed_at = await recorded(guest)
+    assert removed_at is not None
+    async with tenant_session(
+        app_sessions, TenantContext(user_id=team.owner.id, workspace_id=team.id)
+    ) as s:
+        await s.execute(
+            text(
+                "UPDATE workspace_members SET removed_at = NULL, joined_via_invitation_id = NULL"
+                " WHERE workspace_id = :ws AND user_id = :u"
+            ),
+            {"ws": team.id, "u": guest.id},
+        )
+    assert await recorded(guest) == (uuid.UUID(link["id"]), removed_at)
 
 
 async def test_joining_needs_an_acceptance_recorded_in_the_same_transaction(

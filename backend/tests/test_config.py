@@ -1,4 +1,5 @@
 import runpy
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,8 @@ from pydantic import ValidationError
 from qrza.core.config import (
     LOCAL_MIGRATOR_DB_PASSWORD,
     LOCAL_READONLY_DB_PASSWORD,
+    LOCAL_S3_ACCESS_KEY,
+    LOCAL_S3_SECRET_KEY,
     Environment,
     Settings,
     get_settings,
@@ -19,6 +22,11 @@ from qrza.main import create_app
 from .signing import pem_pair
 
 DEPLOYED_DATABASE_URL = "postgresql+asyncpg://qrza_app:app-secret-from-env@pgbouncer:6432/qrza"
+DEPLOYED_SERVICES = {
+    "redis_url": "redis://:redis-secret-from-env@redis:6379/0",
+    "s3_access_key": "qrza-api",
+    "s3_secret_key": "s3-secret-from-env",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -32,6 +40,11 @@ def _no_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "QRZA_CORS_ORIGINS",
         "QRZA_TRUSTED_PROXY_IPS",
         "QRZA_DATABASE_ECHO",
+        "QRZA_REDIS_URL",
+        "QRZA_S3_ACCESS_KEY",
+        "QRZA_S3_SECRET_KEY",
+        "QRZA_JWT_PREVIOUS_PUBLIC_KEY",
+        "QRZA_JWT_PREVIOUS_PUBLIC_KEY_EXPIRES_AT",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -47,6 +60,8 @@ def test_reads_prefixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     private, public = pem_pair()
     monkeypatch.setenv("QRZA_JWT_PRIVATE_KEY", private)
     monkeypatch.setenv("QRZA_JWT_PUBLIC_KEY", public)
+    for name, value in DEPLOYED_SERVICES.items():
+        monkeypatch.setenv(f"QRZA_{name.upper()}", value)
     settings = Settings(_env_file=None)  # type: ignore[call-arg]
     assert settings.environment is Environment.STAGING
     assert settings.cors_origins == ["https://admin.example", "http://localhost:3000"]
@@ -81,7 +96,7 @@ def test_statement_echo_is_refused_when_deployed(environment: Environment) -> No
             environment=environment,
             database_url=DEPLOYED_DATABASE_URL,
             database_echo=True,
-            **_keys(),  # type: ignore[arg-type]
+            **_deployed_secrets(),  # type: ignore[arg-type]
             _env_file=None,  # type: ignore[call-arg]
         )
 
@@ -103,7 +118,7 @@ def test_wildcards_are_refused_when_deployed(environment: Environment, setting: 
             environment=environment,
             database_url=DEPLOYED_DATABASE_URL,
             **{setting: "*"},  # type: ignore[arg-type]
-            **_keys(),  # type: ignore[arg-type]
+            **_deployed_secrets(),  # type: ignore[arg-type]
             _env_file=None,  # type: ignore[call-arg]
         )
 
@@ -134,21 +149,32 @@ def test_cors_never_allows_credentials() -> None:
     assert "access-control-allow-credentials" not in response.headers
 
 
-def _keys() -> dict[str, str]:
+def _deployed_secrets() -> dict[str, str]:
+    """Everything a deployed environment needs besides its database URL."""
     private, public = pem_pair()
-    return {"jwt_private_key": private, "jwt_public_key": public}
+    return {"jwt_private_key": private, "jwt_public_key": public, **DEPLOYED_SERVICES}
 
 
-def test_openapi_hidden_in_production() -> None:
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+def test_api_docs_hidden_when_deployed(environment: Environment) -> None:
     settings = Settings(
-        environment=Environment.PRODUCTION,
+        environment=environment,
         database_url=DEPLOYED_DATABASE_URL,
-        **_keys(),  # type: ignore[arg-type]
+        **_deployed_secrets(),  # type: ignore[arg-type]
         _env_file=None,  # type: ignore[call-arg]
     )
     # No `with`: the lifespan (and its database role check) is not entered.
     client = TestClient(create_app(settings))
-    assert client.get("/openapi.json").status_code == 404
+    for path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(path).status_code == 404
+
+
+@pytest.mark.parametrize("environment", [Environment.LOCAL, Environment.TEST])
+def test_api_docs_served_locally(environment: Environment) -> None:
+    settings = Settings(environment=environment, database_startup_check=False, _env_file=None)  # type: ignore[call-arg]
+    client = TestClient(create_app(settings))
+    assert client.get("/openapi.json").status_code == 200
+    assert client.get("/docs").status_code == 200
 
 
 @pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
@@ -186,7 +212,7 @@ async def test_bootstrap_refuses_local_role_passwords_when_deployed() -> None:
         # cannot turn this into a connection attempt.
         database_migrator_password=LOCAL_MIGRATOR_DB_PASSWORD,  # type: ignore[arg-type]
         database_readonly_password=LOCAL_READONLY_DB_PASSWORD,  # type: ignore[arg-type]
-        **_keys(),  # type: ignore[arg-type]
+        **_deployed_secrets(),  # type: ignore[arg-type]
         _env_file=None,  # type: ignore[call-arg]
     )
     with pytest.raises(ValueError, match="local defaults"):
@@ -223,3 +249,93 @@ def test_gunicorn_refuses_to_trust_every_proxy(monkeypatch: pytest.MonkeyPatch) 
             runpy.run_path(str(Path(__file__).resolve().parents[1] / "docker/gunicorn.conf.py"))
     finally:
         get_settings.cache_clear()
+
+
+def _deployed(environment: Environment, **values: object) -> Settings:
+    return Settings(
+        environment=environment,
+        database_url=DEPLOYED_DATABASE_URL,
+        _env_file=None,  # type: ignore[call-arg]
+        **{**_deployed_secrets(), **values},  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"s3_access_key": LOCAL_S3_ACCESS_KEY}, "s3_access_key uses a local default"),
+        ({"s3_secret_key": LOCAL_S3_SECRET_KEY}, "s3_secret_key uses a local default"),
+        ({"s3_secret_key": "qrza-local-secret"}, "s3_secret_key uses a local default"),
+        ({"s3_secret_key": ""}, "s3_secret_key uses a local default"),
+    ],
+)
+def test_deployed_environments_reject_local_storage_keys(
+    environment: Environment, values: dict[str, str], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message) as caught:
+        _deployed(environment, **values)
+    assert "qrza-local-secret" not in str(caught.value)
+
+
+def test_the_storage_defaults_are_the_local_ones() -> None:
+    settings = _local()
+    assert settings.s3_access_key == LOCAL_S3_ACCESS_KEY
+    assert settings.s3_secret_key.get_secret_value() == LOCAL_S3_SECRET_KEY
+
+
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "redis://redis:6379/0",
+        "rediss://redis:6380/0",
+        "redis://qrza@redis:6379/0",
+        "redis://qrza:@redis:6379/0",
+        "redis://redis:6379/0?password=",
+        "unix:///run/redis/redis.sock",
+    ],
+)
+def test_deployed_environments_need_a_redis_password(environment: Environment, url: str) -> None:
+    with pytest.raises(ValidationError, match="redis_url needs a password"):
+        _deployed(environment, redis_url=url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "redis://:secret@redis:6379/0",
+        "rediss://qrza:secret@redis:6380/0",
+        "redis://redis:6379/0?password=secret",
+        "unix:///run/redis/redis.sock?password=secret",
+    ],
+)
+def test_a_redis_url_with_a_password_is_accepted_when_deployed(url: str) -> None:
+    assert _deployed(Environment.PRODUCTION, redis_url=url).redis_url == url
+
+
+def test_local_runs_keep_their_defaults() -> None:
+    settings = _local()
+    assert settings.redis_url == "redis://localhost:6379/0"
+
+
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+def test_a_previous_key_expiry_far_ahead_is_refused_when_deployed(
+    environment: Environment,
+) -> None:
+    with pytest.raises(ValidationError, match="more than an hour ahead"):
+        _deployed(
+            environment,
+            jwt_previous_public_key=pem_pair()[1],
+            jwt_previous_public_key_expires_at=datetime.now(UTC) + timedelta(hours=2),
+        )
+
+
+def test_a_previous_key_expiring_within_the_hour_is_accepted_when_deployed() -> None:
+    expires = datetime.now(UTC) + timedelta(minutes=50)
+    settings = _deployed(
+        Environment.PRODUCTION,
+        jwt_previous_public_key=pem_pair()[1],
+        jwt_previous_public_key_expires_at=expires,
+    )
+    assert settings.jwt_previous_public_key_expires_at == expires

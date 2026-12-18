@@ -83,6 +83,10 @@ DEFINER_EXECUTE = {
         "Member policies: this transaction recorded the caller's acceptance of the presented"
         " invitation, with that role, kind and inviter."
     ),
+    "app.invitation_for_removed_member": (
+        "From a trigger only: a pending email invitation of the current workspace is"
+        " addressed to someone the caller, a manager there, removed in this transaction."
+    ),
     # The two below take no context because they run before any user is known.
     "app.auth_user_for_login": (
         "Sign-in: returns the password hash for the email given, with no user context,"
@@ -103,6 +107,7 @@ NOT_FOR_REPORTS = {
     "app.membership_ended",
     "app.invitation_acceptable",
     "app.invitation_accepted_now",
+    "app.invitation_for_removed_member",
     "app.workspace_invitation_for_token",
     "app.current_user_profile",
     "app.auth_user_for_login",

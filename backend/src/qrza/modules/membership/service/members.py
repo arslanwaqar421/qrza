@@ -10,6 +10,7 @@ import uuid
 from dataclasses import asdict
 
 from qrza.core.logging import get_logger
+from qrza.core.paging import split_page
 from qrza.modules.membership.domain import rules
 from qrza.modules.membership.domain.errors import (
     ForbiddenError,
@@ -34,9 +35,14 @@ async def _writable(scope: WorkspaceScope) -> None:
         raise WorkspaceArchivedError
 
 
-async def list_members(scope: WorkspaceScope) -> list[Member]:
-    """Active members with their name and role; never their email."""
-    return [_member(row) for row in await repo.list_active(scope.session)]
+async def list_members(
+    scope: WorkspaceScope, limit: int, offset: int = 0
+) -> tuple[list[Member], int | None]:
+    """Active members with their name and role, never their email: one page of
+    them, and the offset of the next page if there is one."""
+    rows = await repo.list_active(scope.session, limit + 1, offset)
+    page, following = split_page(rows, limit, offset)
+    return [_member(row) for row in page], following
 
 
 async def _target(scope: WorkspaceScope, user_id: uuid.UUID) -> Member:

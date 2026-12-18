@@ -31,6 +31,7 @@ from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
 from qrza.core.money import Money
+from qrza.core.paging import Limit, Offset
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.groups.api.schemas import (
     AddParticipantRequest,
@@ -48,7 +49,6 @@ from qrza.modules.groups.api.schemas import (
 )
 from qrza.modules.groups.domain.errors import GroupsError
 from qrza.modules.groups.domain.model import (
-    PAGE_MAX,
     Category,
     Group,
     GroupChanges,
@@ -70,10 +70,6 @@ GROUP_ARCHIVE_PER_USER = 30
 PARTICIPANT_CHANGE_PER_USER = 60
 GROUP_LEAVE_PER_USER = 30
 CATEGORY_CREATE_PER_USER = 30
-OFFSET_MAX = 10_000
-
-Limit = Annotated[int, Query(ge=1, le=PAGE_MAX)]
-Offset = Annotated[int, Query(ge=0, le=OFFSET_MAX)]
 Oversight = Annotated[bool, Query(description="Owner/Admin read of groups they are not in")]
 
 

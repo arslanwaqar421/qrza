@@ -9,6 +9,7 @@ unchanged. Every call runs in the request's ``WorkspaceScope``.
 import uuid
 
 from qrza.core.logging import get_logger
+from qrza.core.paging import split_page
 from qrza.modules.groups.domain.errors import GroupForbiddenError, GroupNotFoundError
 from qrza.modules.groups.domain.model import (
     CONTRIBUTOR_ROLES,
@@ -39,8 +40,8 @@ async def list_groups(
     oversight), newest first, and the offset of the next page if there is one."""
     async with reading(scope, oversight):
         rows = await repo.list_visible(scope.session, page.limit + 1, page.offset)
-    more = len(rows) > page.limit
-    return [to_group(r) for r in rows[: page.limit]], page.offset + page.limit if more else None
+    found, following = split_page(rows, page.limit, page.offset)
+    return [to_group(r) for r in found], following
 
 
 async def get_group(
