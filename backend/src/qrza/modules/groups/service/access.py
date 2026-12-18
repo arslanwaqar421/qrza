@@ -20,7 +20,13 @@ from qrza.modules.groups.domain.errors import (
     OversightForbiddenError,
     WorkspaceArchivedError,
 )
-from qrza.modules.groups.domain.model import CONTRIBUTOR_ROLES, OVERSIGHT_ROLES, Group
+from qrza.modules.groups.domain.model import (
+    CONTRIBUTOR_ROLES,
+    EXTERNAL_ROLE,
+    OVERSIGHT_ROLES,
+    Group,
+)
+from qrza.modules.groups.repo import access as access_repo
 from qrza.modules.groups.repo import groups as repo
 from qrza.modules.tenancy.public import WorkspaceScope, get_workspace
 
@@ -71,6 +77,13 @@ async def workspace_writable(scope: WorkspaceScope) -> None:
 
 
 async def writable(scope: WorkspaceScope, group: Group) -> None:
+    if scope.role == EXTERNAL_ROLE:
+        # An external participant reads no workspace row; ask the database.
+        if group.archived:
+            raise GroupArchivedError
+        if not await access_repo.group_is_writable(scope.session, group.id):
+            raise WorkspaceArchivedError
+        return
     await workspace_writable(scope)
     if group.archived:
         raise GroupArchivedError

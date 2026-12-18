@@ -1,0 +1,143 @@
+/** A problem answer from the API (RFC 9457), as the admin UI sees it. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly detail?: string,
+    readonly fieldErrors: { pointer: string; message: string }[] = [],
+  ) {
+    super(detail ?? code);
+    this.name = "ApiError";
+  }
+}
+
+export const CSRF_HEADERS = { "X-QRZA-CSRF": "1" };
+
+/** Called when the session is gone; the app shell sends the user to sign in. */
+let onSignedOut: () => void = () => {};
+
+export function setSignedOutHandler(handler: () => void): void {
+  onSignedOut = handler;
+}
+
+async function toError(response: Response): Promise<ApiError> {
+  let body: { code?: unknown; detail?: unknown; errors?: unknown } = {};
+  try {
+    body = await response.json();
+  } catch {
+    // Not JSON: fall back to the status alone.
+  }
+  const code = typeof body.code === "string" ? body.code : `http_${response.status}`;
+  const detail = typeof body.detail === "string" ? body.detail : undefined;
+  const fieldErrors = Array.isArray(body.errors)
+    ? body.errors.filter(
+        (e): e is { pointer: string; message: string } =>
+          typeof e?.pointer === "string" && typeof e?.message === "string",
+      )
+    : [];
+  return new ApiError(response.status, code, detail, fieldErrors);
+}
+
+interface SendOptions {
+  body?: unknown;
+  ifMatch?: string;
+  idempotencyKey?: string;
+}
+
+async function send(url: string, method: string, { body, ifMatch, idempotencyKey }: SendOptions = {}): Promise<Response> {
+  const headers: Record<string, string> = { Accept: "application/json", ...CSRF_HEADERS };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (ifMatch !== undefined) headers["If-Match"] = ifMatch;
+  if (idempotencyKey !== undefined) headers["Idempotency-Key"] = idempotencyKey;
+  return fetch(url, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+}
+
+/**
+ * Call the QRZA API through the admin server. ``path`` is the API path under
+ * /api/v1, e.g. "/workspaces". ``ifMatch`` is the ETag a change was based on;
+ * ``idempotencyKey`` lets a retried write replay instead of happening twice.
+ * Throws ApiError for any non-2xx answer.
+ */
+export async function api<T>(
+  path: string,
+  init: { method?: string } & SendOptions = {},
+): Promise<T> {
+  const { method = "GET", ...options } = init;
+  const response = await send(`/api/bff${path}`, method, options);
+  if (response.status === 401) {
+    onSignedOut();
+    throw await toError(response);
+  }
+  if (!response.ok) throw await toError(response);
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+export interface Account {
+  id: string;
+  email: string | null;
+  display_name: string;
+  email_verified_at: string | null;
+  last_active_workspace_id: string | null;
+}
+
+/** The signed-in user, or null when there is no session. */
+export async function currentUser(): Promise<Account | null> {
+  const response = await send("/api/session", "GET");
+  if (response.status === 401) return null;
+  if (!response.ok) throw await toError(response);
+  return (await response.json()) as Account;
+}
+
+export async function signIn(email: string, password: string): Promise<Account> {
+  const response = await send("/api/session/login", "POST", { body: { email, password } });
+  if (!response.ok) throw await toError(response);
+  return ((await response.json()) as { user: Account }).user;
+}
+
+/** Sign out. Throws ApiError when the admin server did not end the session. */
+export async function signOut(): Promise<void> {
+  const response = await send("/api/session/logout", "POST");
+  if (!response.ok) throw await toError(response);
+}
+
+/** A same-site path to return to after signing in, or "/" for anything else. */
+export function safeNextPath(value: string | null | undefined): string {
+  if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return "/";
+  if (/[\u0000-\u001f\u007f]/.test(value)) return "/";
+  return value;
+}
+
+/** Plain words for an error, for the UI. Never shows tokens or raw bodies. */
+export function describeError(error: unknown): string {
+  if (!(error instanceof ApiError)) return "Something went wrong. Try again.";
+  const messages: Record<string, string> = {
+    invalid_credentials: "The email or password is incorrect.",
+    rate_limited: "Too many attempts. Wait a minute and try again.",
+    api_unreachable: "The QRZA API can't be reached right now.",
+    session_refresh_unavailable: "Your session can't be refreshed right now. Try again shortly.",
+    service_unavailable: "The service is busy. Try again shortly.",
+    forbidden: "You don't have permission to do that.",
+    not_found: "That item doesn't exist or you can't see it.",
+    validation_failed: "Some of the details aren't valid.",
+    version_conflict: "Someone changed this since you opened it. Reload and try again.",
+    settlements_exist: "Money has already been settled against this expense, so it can't be changed.",
+    group_archived: "The group is archived, so nothing in it can be changed.",
+    expense_reversed: "This expense has already been reversed.",
+    settlement_exceeds_outstanding: "That's more than is still owed, counting payments waiting for confirmation.",
+    settlement_not_pending: "This payment has already been answered or cancelled.",
+    debt_not_open: "This debt is already settled.",
+    debt_not_found: "That debt doesn't exist or you can't see it.",
+    invalid_settlement: "That payment isn't valid for this debt.",
+    not_settlement_recipient: "Only the person receiving this payment can answer it.",
+    not_settlement_payer: "Only the person who recorded this payment can cancel it.",
+    idempotency_key_reused: "An earlier try was already recorded with other details. Check the payments first.",
+  };
+  return messages[error.code] ?? error.detail ?? "Something went wrong. Try again.";
+}
