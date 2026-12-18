@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from qrza.core.errors import ApiError
 from qrza.core.logging import get_logger
 from qrza.core.mail import AppLinks, Mailer
-from qrza.core.rate_limit import RateRule, enforce, refund, reserve
+from qrza.core.rate_limit import RateRule, enforce, refund, reserve, within_limits
 from qrza.core.signing_keys import SigningKeys
 from qrza.modules.auth.api.dependencies import (
     CurrentUser,
@@ -296,10 +296,13 @@ async def forgot_password(
     links: Links,
     ip: ClientIp,
 ) -> Response:
-    await enforce(
-        _redis(request),
+    redis = _redis(request)
+    await enforce(redis, [RateRule("forgot:ip", ip, EMAIL_FLOW_PER_IP)])
+    # Over an address's own limits the answer stays 202 and no mail goes out: a 429
+    # here would let anyone use up a victim's budget and block their real reset.
+    if await within_limits(
+        redis,
         [
-            RateRule("forgot:ip", ip, EMAIL_FLOW_PER_IP),
             RateRule("forgot:email", body.email, EMAIL_FLOW_PER_EMAIL),
             RateRule(
                 "forgot:email:hour",
@@ -308,8 +311,8 @@ async def forgot_password(
                 window_seconds=HOUR_SECONDS,
             ),
         ],
-    )
-    background.add_task(_request_password_reset, sessions, mail, links, body.email)
+    ):
+        background.add_task(_request_password_reset, sessions, mail, links, body.email)
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
 
