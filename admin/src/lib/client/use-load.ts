@@ -9,9 +9,15 @@ export type Load<T> =
   | { state: "ready"; data: T }
   | { state: "failed"; error: unknown };
 
-/** GET an API path when ``path`` changes; ``reload`` fetches it again. Null path skips. */
+const LOADING = { state: "loading" } as const;
+
+/**
+ * GET an API path when ``path`` changes; ``reload`` fetches it again. Null path
+ * skips. A new path shows "loading" until its own answer arrives, never the old
+ * path's data; a reload keeps showing the current data until the new answer.
+ */
 export function useLoad<T>(path: string | null): { load: Load<T>; reload: () => void } {
-  const [load, setLoad] = useState<Load<T>>({ state: "loading" });
+  const [result, setResult] = useState<{ path: string; load: Load<T> } | null>(null);
   const [round, setRound] = useState(0);
   const reload = useCallback(() => setRound((r) => r + 1), []);
 
@@ -20,15 +26,15 @@ export function useLoad<T>(path: string | null): { load: Load<T>; reload: () => 
     let cancelled = false;
     api<T>(path)
       .then((data) => {
-        if (!cancelled) setLoad({ state: "ready", data });
+        if (!cancelled) setResult({ path, load: { state: "ready", data } });
       })
       .catch((error: unknown) => {
-        if (!cancelled) setLoad({ state: "failed", error });
+        if (!cancelled) setResult({ path, load: { state: "failed", error } });
       });
     return () => {
       cancelled = true;
     };
   }, [path, round]);
 
-  return { load, reload };
+  return { load: result !== null && result.path === path ? result.load : LOADING, reload };
 }

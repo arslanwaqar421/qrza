@@ -35,6 +35,7 @@ export function WorkspaceList() {
             ))}
           </ul>
         ))}
+      {load.state === "ready" && load.data.next_offset !== null && <p className="muted">Showing the first 200.</p>}
       <CreateWorkspace onCreated={reload} />
     </section>
   );

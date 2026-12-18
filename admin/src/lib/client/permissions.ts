@@ -14,6 +14,7 @@ export function canEditWorkspace(workspace: Workspace): boolean {
   return active(workspace) && ADMINS.includes(workspace.role);
 }
 
+/** Only an organization workspace can be archived; a personal one cannot. */
 export function canArchiveWorkspace(workspace: Workspace): boolean {
-  return active(workspace) && workspace.role === "owner";
+  return active(workspace) && workspace.type === "organization" && workspace.role === "owner";
 }

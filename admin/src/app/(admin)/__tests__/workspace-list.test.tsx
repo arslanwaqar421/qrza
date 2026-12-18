@@ -18,6 +18,15 @@ describe("WorkspaceList", () => {
     render(<WorkspaceList />);
     expect(await screen.findByRole("link", { name: "Flat 4" })).toBeTruthy();
     expect(screen.getByText(/Viewer · PKR · archived/)).toBeTruthy();
+    expect(screen.queryByText("Showing the first 200.")).toBeNull();
+  });
+
+  it("says when only the first 200 are shown", async () => {
+    stubFetch({
+      "GET /api/bff/workspaces?limit=200": () => Response.json({ items: [workspace()], next_offset: 200 }),
+    });
+    render(<WorkspaceList />);
+    expect(await screen.findByText("Showing the first 200.")).toBeTruthy();
   });
 
   it("creates a workspace and reloads the list", async () => {

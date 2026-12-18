@@ -173,6 +173,10 @@ a {
   color: var(--muted);
 }
 
+.danger-zone {
+  border-color: var(--fail);
+}
+
 button.danger {
   background: var(--fail);
   border-color: var(--fail);

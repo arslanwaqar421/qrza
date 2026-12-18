@@ -14,6 +14,10 @@ describe("workspace permissions", () => {
     expect(canArchiveWorkspace(workspace({ role }))).toBe(archives);
   });
 
+  it("never offers archiving a personal workspace", () => {
+    expect(canArchiveWorkspace(workspace({ type: "personal", role: "owner" }))).toBe(false);
+  });
+
   it("offers nothing in an archived workspace", () => {
     const archived = workspace({ status: "archived" });
     expect(canEditWorkspace(archived)).toBe(false);
