@@ -86,3 +86,54 @@ class CategoryExistsError(GroupsError):
     status = 409
     code = "category_exists"
     message = "A category with this name already exists."
+
+
+class InvitationNotFoundError(GroupNotFoundError):
+    """No such invitation to this group, or the caller may not see it."""
+
+
+class PersonalWorkspaceRestrictedError(GroupsError):
+    status = 409
+    code = "personal_workspace_restricted"
+    message = "A personal workspace takes no one from outside."
+
+
+class AlreadyWorkspaceMemberError(GroupsError):
+    status = 409
+    code = "already_workspace_member"
+    message = "This person is a member of the workspace: add them to the group directly."
+
+
+class InvitationAlreadyPendingError(GroupsError):
+    status = 409
+    code = "invitation_already_pending"
+    message = "An invitation to this email is already pending for this group."
+
+
+class InvitationNotPendingError(GroupsError):
+    status = 409
+    code = "invitation_not_pending"
+    message = "Only a pending invitation can be revoked."
+
+
+class InvalidGroupInvitationError(GroupsError):
+    """Unknown, expired, used, rejected or revoked, or for a group that no longer
+    takes anyone: one answer for all of them."""
+
+    status = 410
+    code = "invitation_invalid"
+    message = "This invitation is no longer valid. Ask for a new one."
+
+
+class EmailNotVerifiedError(GroupsError):
+    """The caller's own email is not verified; says nothing about the invitation."""
+
+    status = 403
+    code = "email_not_verified"
+    message = "Verify your email address before answering an invitation."
+
+
+class InvitationEmailMismatchError(GroupsError):
+    status = 403
+    code = "invitation_email_mismatch"
+    message = "This invitation was sent to another email address."

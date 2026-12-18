@@ -1,0 +1,145 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+
+import { ErrorText } from "@/components/error-text";
+import { api } from "@/lib/client/api";
+import { ROLE_LABEL } from "@/lib/client/labels";
+import { canLeaveWorkspace, canRemoveMember, grantableRoles } from "@/lib/client/permissions";
+import { useAccount } from "@/lib/client/session";
+import type { Member, Page, WorkspaceRole } from "@/lib/client/types";
+import { useLoad } from "@/lib/client/use-load";
+import { useWorkspace } from "@/lib/client/workspace";
+
+export default function MembersPage() {
+  const { workspace } = useWorkspace();
+  const account = useAccount();
+  const { load, reload } = useLoad<Page<Member>>(`/workspaces/${workspace.id}/members?limit=200`);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  async function act(memberId: string, call: () => Promise<unknown>) {
+    setBusy(memberId);
+    setError(null);
+    try {
+      await call();
+      reload();
+    } catch (caught) {
+      setError(caught);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const changeRole = (member: Member, role: WorkspaceRole) =>
+    act(member.id, () =>
+      api(`/workspaces/${workspace.id}/members/${member.id}`, { method: "PATCH", body: { role } }),
+    );
+
+  const remove = (member: Member) => {
+    if (!window.confirm(`Remove ${member.display_name} from ${workspace.name}?`)) return;
+    void act(member.id, () =>
+      api(`/workspaces/${workspace.id}/members/${member.id}`, { method: "DELETE" }),
+    );
+  };
+
+  return (
+    <section className="stack">
+      {error !== null && <ErrorText error={error} />}
+      {load.state === "loading" && <p className="muted">Loading…</p>}
+      {load.state === "failed" && <ErrorText error={load.error} />}
+      {load.state === "ready" && (
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Role</th>
+              <th>Joined</th>
+              <th>
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {load.data.items.map((member) => {
+              const self = member.id === account.id;
+              const roles = self ? [] : grantableRoles(workspace, member.role);
+              const removable = !self && canRemoveMember(workspace, member.role);
+              return (
+                <tr key={member.id}>
+                  <td>
+                    {member.display_name}
+                    {self && <span className="muted"> (you)</span>}
+                  </td>
+                  <td>
+                    {roles.length > 0 ? (
+                      <select
+                        aria-label={`Role of ${member.display_name}`}
+                        value={member.role}
+                        disabled={busy === member.id}
+                        onChange={(event) => changeRole(member, event.target.value as WorkspaceRole)}
+                      >
+                        {roles.includes(member.role) ? null : (
+                          <option value={member.role}>{ROLE_LABEL[member.role]}</option>
+                        )}
+                        {roles.map((role) => (
+                          <option key={role} value={role}>
+                            {ROLE_LABEL[role]}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      ROLE_LABEL[member.role]
+                    )}
+                  </td>
+                  <td>{new Date(member.joined_at).toLocaleDateString()}</td>
+                  <td>
+                    {removable && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={busy === member.id}
+                        onClick={() => remove(member)}
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      {load.state === "ready" && load.data.next_offset !== null && <p className="muted">Showing the first 200.</p>}
+      {canLeaveWorkspace(workspace) && <LeaveWorkspace />}
+    </section>
+  );
+}
+
+function LeaveWorkspace() {
+  const { workspace } = useWorkspace();
+  const router = useRouter();
+  const [error, setError] = useState<unknown>(null);
+
+  async function leave() {
+    if (!window.confirm(`Leave ${workspace.name}? You'll need a new invitation to come back.`)) return;
+    setError(null);
+    try {
+      await api(`/workspaces/${workspace.id}/leave`, { method: "POST" });
+      router.replace("/");
+    } catch (caught) {
+      setError(caught);
+    }
+  }
+
+  return (
+    <div className="stack">
+      {error !== null && <ErrorText error={error} />}
+      <button type="button" className="secondary" onClick={leave}>
+        Leave workspace
+      </button>
+    </div>
+  );
+}
