@@ -73,3 +73,8 @@ export function canCreateGroup(workspace: Workspace): boolean {
 export function canOversee(workspace: Workspace): boolean {
   return ADMINS.includes(workspace.role);
 }
+
+/** Owners, Admins and Members add categories. */
+export function canCreateCategory(workspace: Workspace): boolean {
+  return active(workspace) && workspace.role !== "viewer";
+}

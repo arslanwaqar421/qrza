@@ -215,3 +215,11 @@ fieldset {
   border: 1px dashed var(--muted);
   border-radius: 0.375rem;
 }
+
+.swatch {
+  display: inline-block;
+  width: 0.9rem;
+  height: 0.9rem;
+  border-radius: 50%;
+  border: 1px solid var(--muted);
+}
