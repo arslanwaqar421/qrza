@@ -64,6 +64,22 @@ defaults to `local`. Staging and production also need, among others:
   separated) whose `X-Forwarded-For` gunicorn trusts. Empty trusts none; `*` is
   refused.
 - `QRZA_CORS_ORIGINS`: exact origins; `*` is refused.
+- `QRZA_SMTP_HOST` and `QRZA_SMTP_FROM` (the sender address), with
+  `QRZA_SMTP_USERNAME` and `QRZA_SMTP_PASSWORD` if the server needs them;
+  `QRZA_SMTP_SECURITY` is `starttls` (default, port 587) or `ssl` (port 465),
+  and `QRZA_SMTP_PORT` overrides the port. `none` (plain text) is refused
+  outside local and test. Without a host, local runs send no mail.
+- `QRZA_APP_BASE_URL`: an https base for the links in mails
+  (`{base}/verify-email#token=...`, `{base}/reset-password#token=...`). The token
+  is in the fragment, so it never reaches a server or a Referer header; the app
+  reads it from there and posts it to the API. Notification emails link to
+  `{base}/notifications`.
+- Push notifications go through Expo's push service and are on by default in
+  staging and production (`QRZA_PUSH_ENABLED=false` turns them off; local and
+  test runs default to off and never call Expo). `QRZA_EXPO_PUSH_URL` defaults
+  to `https://exp.host/--/api/v2/push/send` and must be https when deployed;
+  `QRZA_EXPO_ACCESS_TOKEN` is optional, needed only if the Expo project
+  requires access tokens for push.
 
 Optional: `QRZA_PASSWORD_HASH_CONCURRENCY` (default 4 per process) and
 `QRZA_PASSWORD_HASH_WAIT_SECONDS` (default 5) bound password hashing; past the
@@ -129,8 +145,29 @@ cd admin
 cp .env.example .env.local
 npm install
 npm run dev          # http://localhost:3000
-npm run lint && npm run typecheck && npm run build
+npm run lint && npm run typecheck && npm test && npm run build
 ```
+
+The browser never holds an API token. Sign-in goes through the admin server
+(`/api/session/*`), which keeps the access and refresh tokens in httpOnly,
+SameSite=Strict cookies (`__Host-` and Secure in production) and forwards the
+UI's calls to the API through `/api/bff/*`, adding the bearer token there.
+State-changing calls must come from the admin's own origin with the
+`X-QRZA-CSRF: 1` header. Settings (server-side only, see `admin/.env.example`):
+`QRZA_API_URL`, `QRZA_ADMIN_ORIGIN` and `QRZA_ADMIN_FORWARD_CLIENT_IP`.
+
+In production:
+
+- Serve the admin over HTTPS only. Its cookies are Secure with the `__Host-`
+  prefix, so they are dropped over plain http.
+- Set `QRZA_ADMIN_ORIGIN` to the public origin (e.g. `https://admin.example.pk`)
+  when a reverse proxy terminates TLS, so the CSRF origin check compares the
+  browser's `Origin` with the address users actually open.
+- `QRZA_ADMIN_FORWARD_CLIENT_IP=true` must go with the API's
+  `QRZA_TRUSTED_PROXY_IPS` listing the admin server's address, and the admin
+  must be reachable only through the reverse proxy. Otherwise every admin
+  request reaches the API from one IP, and all admins share the API's sign-in
+  and refresh rate limits.
 
 ## Mobile app
 
@@ -153,7 +190,7 @@ every pull request:
 
 - Backend: ruff, mypy, import-linter, and pytest against real PostgreSQL and Redis
   (including an Alembic upgrade and downgrade round trip).
-- Admin: ESLint, TypeScript and a production build.
+- Admin: ESLint, TypeScript, Vitest unit tests and a production build.
 - Mobile: ESLint, TypeScript, Jest and an Android release bundle.
 
 ## Decisions and specs

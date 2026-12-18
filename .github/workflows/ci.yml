@@ -8,9 +8,13 @@ on:
 permissions:
   contents: read
 
+# A newer run for the same branch or PR waits for the one in progress instead
+# of cancelling it. GitHub sometimes starts two runs for one commit, and a
+# cancelled twin marks the PR as failing. Only one run waits; a newer push
+# replaces it.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   backend:
@@ -124,6 +128,7 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm test
       - run: npm run build
 
   mobile:

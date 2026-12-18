@@ -156,3 +156,15 @@ async def archive(session: AsyncSession, workspace_id: uuid.UUID) -> bool:
         {"ws": workspace_id},
     )
     return bool(getattr(result, "rowcount", 0))
+
+
+async def set_owner(session: AsyncSession, workspace_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+    """Name a new Owner; the database allows it only to finish an ownership transfer."""
+    result = await session.execute(
+        text(
+            "UPDATE workspaces SET owner_user_id = :user, version = version + 1"
+            " WHERE id = :ws AND id = app.current_workspace()"
+        ),
+        {"ws": workspace_id, "user": user_id},
+    )
+    return bool(getattr(result, "rowcount", 0))
