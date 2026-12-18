@@ -245,18 +245,50 @@ describe("Session", () => {
     expect(store.value).toBeNull();
   });
 
-  it("tells the API on sign-out", async () => {
-    const { session, calls } = setup(({ path }) => {
+  it("signs out everywhere only after the API confirms", async () => {
+    let statusDuringCall: string | undefined;
+    const { session, store, calls } = setup(({ path }) => {
       if (path === "/auth/login") return { ...tokens(1), user };
-      return undefined;
+      if (path === "/auth/logout-all") {
+        statusDuringCall = session.getState().status;
+        return undefined;
+      }
+      throw new Error(path);
     });
     await session.signIn("a@example.com", "pw");
     await session.signOutEverywhere();
-    await session.lastRevoke;
     expect(calls[1]).toEqual({
       path: "/auth/logout-all",
       options: { method: "POST", accessToken: "access-1" },
     });
+    expect(statusDuringCall).toBe("signedIn");
+    expect(session.getState()).toEqual({ status: "signedOut" });
+    expect(store.value).toBeNull();
+  });
+
+  it("refreshes first to sign out everywhere when the access token expired", async () => {
+    const { session, calls, advance } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      if (path === "/auth/refresh") return tokens(2);
+      return undefined;
+    });
+    await session.signIn("a@example.com", "pw");
+    advance(900_000);
+    await session.signOutEverywhere();
+    expect(calls.map((call) => call.path)).toEqual(["/auth/login", "/auth/refresh", "/auth/logout-all"]);
+    expect(calls[2].options.accessToken).toBe("access-2");
+    expect(session.getState()).toEqual({ status: "signedOut" });
+  });
+
+  it("keeps the session and throws when signing out everywhere fails offline", async () => {
+    const { session, store } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      throw new NetworkError();
+    });
+    await session.signIn("a@example.com", "pw");
+    await expect(session.signOutEverywhere()).rejects.toBeInstanceOf(NetworkError);
+    expect(session.getState()).toEqual({ status: "signedIn", user });
+    expect(store.value).toBe("refresh-1");
   });
 
   it("does not let a refresh that finishes after sign-out bring the session back", async () => {
