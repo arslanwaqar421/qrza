@@ -895,7 +895,7 @@ async def test_expenses_in_one_workspace_do_not_wait_for_each_other(
     async with tenant_session(
         app_sessions, TenantContext(user_id=team.ali, workspace_id=team.ws)
     ) as s:
-        await _exec(
+        await exec_sql(
             s,
             "INSERT INTO expenses (id, workspace_id, group_id, title, amount, currency,"
             " category_id, expense_date, split_method, created_by)"
@@ -939,7 +939,7 @@ async def test_expense_idempotency_keys(app_sessions: Sessions, team: Team) -> N
         async with tenant_session(
             app_sessions, TenantContext(user_id=by, workspace_id=team.ws)
         ) as s:
-            await _exec(
+            await exec_sql(
                 s,
                 sql,
                 id=draft.expense_id,
