@@ -28,7 +28,9 @@ export function Balances({ round }: { round: number }) {
 }
 
 function BalanceTable({ balances }: { balances: GroupBalances }) {
-  const open = balances.items.filter((b) => formatAmount(b.net).sign !== 0);
+  const rows = balances.items.map((balance) => ({ balance, amount: formatAmount(balance.net) }));
+  // Settled people are left out; an amount that can't be read is never.
+  const open = rows.filter(({ amount }) => amount === null || amount.sign !== 0);
   if (open.length === 0) return <p className="muted">Everyone is settled up.</p>;
   return (
     <table>
@@ -39,17 +41,18 @@ function BalanceTable({ balances }: { balances: GroupBalances }) {
         </tr>
       </thead>
       <tbody>
-        {open.map((balance) => {
-          const { sign, text } = formatAmount(balance.net);
-          return (
-            <tr key={balance.user_id}>
-              <td>{balance.display_name ?? "Former participant"}</td>
-              <td className={sign > 0 ? "ok" : "fail"}>
-                {sign > 0 ? "is owed" : "owes"} {balances.currency} {text}
+        {open.map(({ balance, amount }) => (
+          <tr key={balance.user_id}>
+            <td>{balance.display_name ?? "Former participant"}</td>
+            {amount === null ? (
+              <td className="fail">Can&apos;t be shown</td>
+            ) : (
+              <td className={amount.sign > 0 ? "ok" : "fail"}>
+                {amount.sign > 0 ? "is owed" : "owes"} {balances.currency} {amount.text}
               </td>
-            </tr>
-          );
-        })}
+            )}
+          </tr>
+        ))}
       </tbody>
     </table>
   );

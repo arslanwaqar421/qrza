@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
 import { group, GROUP_ID } from "@/lib/client/__tests__/group-fixture";
 import { GroupContext } from "@/lib/client/group";
-import type { Group, Participant } from "@/lib/client/types";
+import type { Group, Participant, Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
 
 import { Balances } from "../balances";
@@ -34,9 +34,12 @@ const MEMBERS = [
   { id: "u3", display_name: "Bilal", role: "member", status: "active", joined_at: "2026-12-01T00:00:00Z" },
 ];
 
-function wrap(children: ReactNode, g: Group = group(), oversight = false) {
+const PARTICIPANTS = `GET ${BASE}/participants?limit=200`;
+const MEMBER_LIST = `GET /api/bff/workspaces/${WORKSPACE_ID}/members?limit=200`;
+
+function wrap(children: ReactNode, g: Group = group(), oversight = false, ws: Workspace = workspace()) {
   return (
-    <WorkspaceContext.Provider value={{ workspace: workspace(), reload: vi.fn() }}>
+    <WorkspaceContext.Provider value={{ workspace: ws, reload: vi.fn() }}>
       <GroupContext.Provider value={{ group: g, oversight, readQuery: oversight ? "?oversight=true" : "", reload: vi.fn() }}>
         {children}
       </GroupContext.Provider>
@@ -75,15 +78,66 @@ describe("participants", () => {
     expect(screen.queryByRole("button", { name: "Leave group" })).toBeNull();
   });
 
-  it("leaves the group and goes back to the list", async () => {
+  it("leaves the group and goes back to the list, only after the API agrees", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
+    const onChanged = vi.fn();
+    let refuse = true;
     stubFetch({
-      [`GET ${BASE}/participants?limit=200`]: () => Response.json({ items: PEOPLE, next_offset: null }),
-      [`POST ${BASE}/leave`]: () => new Response(null, { status: 204 }),
+      [PARTICIPANTS]: () =>
+        Response.json({ items: [{ ...PEOPLE[0], role: "member" }, { ...PEOPLE[1], role: "manager" }], next_offset: null }),
+      [`POST ${BASE}/leave`]: () =>
+        refuse ? Response.json({ code: "group_has_debts" }, { status: 409 }) : new Response(null, { status: 204 }),
     });
-    render(wrap(<Participants onChanged={vi.fn()} />, group({ is_manager: false })));
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Leave group" }));
+    render(wrap(<Participants onChanged={onChanged} />, group({ is_manager: false })));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Leave group" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(replace).not.toHaveBeenCalled();
+    refuse = false;
+    await user.click(screen.getByRole("button", { name: "Leave group" }));
     await waitFor(() => expect(replace).toHaveBeenCalledWith(`/workspaces/${WORKSPACE_ID}/groups`));
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it("does not offer the last manager to leave", async () => {
+    stubFetch({
+      [PARTICIPANTS]: () => Response.json({ items: PEOPLE, next_offset: null }),
+      [MEMBER_LIST]: () => Response.json({ items: MEMBERS, next_offset: null }),
+    });
+    render(wrap(<Participants onChanged={vi.fn()} />));
+    await screen.findByText("Sana");
+    expect(screen.queryByRole("button", { name: "Leave group" })).toBeNull();
+  });
+
+  it("does not let a creator who is a workspace Member remove an Owner or Admin", async () => {
+    stubFetch({
+      [PARTICIPANTS]: () =>
+        Response.json({
+          items: [
+            PEOPLE[0],
+            { ...PEOPLE[1], role: "manager" },
+            { user_id: "u3", display_name: "Bilal", role: "member", status: "active", joined_at: "2026-12-02T00:00:00Z" },
+          ],
+          next_offset: null,
+        }),
+      [MEMBER_LIST]: () =>
+        Response.json({
+          items: [{ ...MEMBERS[0], role: "member" }, { ...MEMBERS[1], role: "admin" }, MEMBERS[2]],
+          next_offset: null,
+        }),
+    });
+    render(wrap(<Participants onChanged={vi.fn()} />, group(), false, workspace({ role: "member" })));
+    await screen.findByText("Bilal");
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(1));
+    const bilal = screen.getByText("Bilal").closest("li");
+    expect(bilal && within(bilal).getByRole("button", { name: "Remove" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Leave group" })).toBeTruthy();
+  });
+
+  it("says when only the first 200 are shown", async () => {
+    stubFetch({ [PARTICIPANTS]: () => Response.json({ items: PEOPLE, next_offset: 200 }) });
+    render(wrap(<Participants onChanged={vi.fn()} />, group({ is_manager: false })));
+    expect(await screen.findByText("Showing the first 200.")).toBeTruthy();
   });
 });
 
@@ -104,6 +158,23 @@ describe("balances", () => {
     expect(await screen.findByText("is owed PKR 1,500.00")).toBeTruthy();
     expect(screen.getByText("owes PKR 1,500.00")).toBeTruthy();
     expect(screen.queryByText("Bilal")).toBeNull();
+  });
+
+  it("shows an amount it can't read instead of hiding it", async () => {
+    stubFetch({
+      [`GET ${BASE}/balances`]: () =>
+        Response.json({
+          currency: "PKR",
+          items: [
+            { user_id: "u2", display_name: "Sana", net: "0.00" },
+            { user_id: "u3", display_name: "Bilal", net: "1.5e3" },
+          ],
+        }),
+    });
+    render(wrap(<Balances round={0} />));
+    expect(await screen.findByText("Can't be shown")).toBeTruthy();
+    expect(screen.getByText("Bilal")).toBeTruthy();
+    expect(screen.queryByText("Everyone is settled up.")).toBeNull();
   });
 
   it("says when everyone is settled", async () => {

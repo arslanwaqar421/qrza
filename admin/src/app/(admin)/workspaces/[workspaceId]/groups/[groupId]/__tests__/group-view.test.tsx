@@ -12,6 +12,7 @@ import { GroupView } from "../group-view";
 
 let search = "";
 vi.mock("next/navigation", () => ({
+  useRouter: () => ({ replace: vi.fn() }),
   useParams: () => ({ groupId: GROUP_ID }),
   useSearchParams: () => new URLSearchParams(search),
 }));

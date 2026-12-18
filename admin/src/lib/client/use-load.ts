@@ -40,6 +40,6 @@ export function useLoad<T>(
     };
   }, [path, round, refreshKey]);
 
-  const current = result !== null && result.path === path && Object.is(result.refreshKey, refreshKey);
-  return { load: current ? result.load : LOADING, reload };
+  const fresh = result !== null && result.path === path && Object.is(result.refreshKey, refreshKey);
+  return { load: fresh && result !== null ? result.load : LOADING, reload };
 }

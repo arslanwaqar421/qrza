@@ -7,7 +7,7 @@ import { ErrorText } from "@/components/error-text";
 import { api } from "@/lib/client/api";
 import { useCanManageGroup, useGroup } from "@/lib/client/group";
 import { useAccount } from "@/lib/client/session";
-import type { Member, Page, Participant } from "@/lib/client/types";
+import type { Member, Page, Participant, WorkspaceRole } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
@@ -18,6 +18,13 @@ const ROLE_LABEL: Record<Participant["role"], string> = {
   external: "External",
 };
 
+const OVERSIGHT_ROLES: readonly (WorkspaceRole | undefined)[] = ["owner", "admin"];
+
+/**
+ * A group's participants. Mirrors backend groups/service/participants.py: a
+ * manager removes anyone but themselves, except that one who is a workspace
+ * Member cannot remove an Owner or Admin; anyone leaves but the last manager.
+ */
 export function Participants({ onChanged }: { onChanged: () => void }) {
   const { workspace } = useWorkspace();
   const { group, oversight, readQuery } = useGroup();
@@ -27,15 +34,15 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
   const base = `/workspaces/${workspace.id}/groups/${group.id}`;
   const query = readQuery ? `${readQuery}&limit=200` : "?limit=200";
   const { load, reload } = useLoad<Page<Participant>>(`${base}/participants${query}`);
+  const members = useLoad<Page<Member>>(manage ? `/workspaces/${workspace.id}/members?limit=200` : null).load;
   const [error, setError] = useState<unknown>(null);
 
-  async function run(call: () => Promise<unknown>, after: () => void = () => {}) {
+  async function run(call: () => Promise<unknown>) {
     setError(null);
     try {
       await call();
       reload();
       onChanged();
-      after();
     } catch (caught) {
       setError(caught);
     }
@@ -46,16 +53,29 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
     void run(() => api(`${base}/participants/${person.user_id}`, { method: "DELETE" }));
   };
 
-  const leave = () => {
+  const leave = async () => {
     if (!window.confirm(`Leave ${group.name}?`)) return;
-    void run(
-      () => api(`${base}/leave`, { method: "POST" }),
-      () => router.replace(`/workspaces/${workspace.id}/groups`),
-    );
+    setError(null);
+    try {
+      await api(`${base}/leave`, { method: "POST" });
+    } catch (caught) {
+      setError(caught);
+      return;
+    }
+    router.replace(`/workspaces/${workspace.id}/groups`);
   };
 
   const active = load.state === "ready" ? load.data.items.filter((p) => p.status === "active") : [];
   const takesPart = active.some((p) => p.user_id === account.id);
+  const managers = active.filter((p) => p.role === "manager");
+  const lastManager = managers.length === 1 && managers[0].user_id === account.id;
+  const activeMembers = members.state === "ready" ? members.data.items.filter((m) => m.status === "active") : [];
+  const workspaceRole = new Map(activeMembers.map((m) => [m.id, m.role]));
+  const removable = (person: Participant) =>
+    manage &&
+    person.user_id !== account.id &&
+    (OVERSIGHT_ROLES.includes(workspace.role) ||
+      (members.state === "ready" && !OVERSIGHT_ROLES.includes(workspaceRole.get(person.user_id))));
 
   return (
     <section className="stack">
@@ -72,7 +92,7 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
                 {person.user_id === account.id && <span className="muted"> (you)</span>}
                 <span className="muted"> · {ROLE_LABEL[person.role]}</span>
               </span>
-              {manage && person.user_id !== account.id && (
+              {removable(person) && (
                 <button type="button" className="secondary" onClick={() => remove(person)}>
                   Remove
                 </button>
@@ -81,15 +101,16 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
           ))}
         </ul>
       )}
-      {manage && load.state === "ready" && (
+      {load.state === "ready" && load.data.next_offset !== null && <p className="muted">Showing the first 200.</p>}
+      {manage && load.state === "ready" && members.state === "ready" && (
         <AddParticipant
-          present={new Set(active.map((p) => p.user_id))}
+          candidates={activeMembers.filter((m) => !active.some((p) => p.user_id === m.id))}
           onAdd={(userId) =>
             run(() => api(`${base}/participants`, { method: "POST", body: { user_id: userId } }))
           }
         />
       )}
-      {!oversight && takesPart && group.status === "active" && workspace.status === "active" && (
+      {!oversight && takesPart && !lastManager && group.status === "active" && workspace.status === "active" && (
         <button type="button" className="secondary" onClick={leave}>
           Leave group
         </button>
@@ -98,13 +119,9 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
   );
 }
 
-function AddParticipant({ present, onAdd }: { present: Set<string>; onAdd: (userId: string) => Promise<void> }) {
-  const { workspace } = useWorkspace();
-  const { load } = useLoad<Page<Member>>(`/workspaces/${workspace.id}/members?limit=200`);
+function AddParticipant({ candidates, onAdd }: { candidates: Member[]; onAdd: (userId: string) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
 
-  if (load.state !== "ready") return null;
-  const candidates = load.data.items.filter((m) => m.status === "active" && !present.has(m.id));
   if (candidates.length === 0) return <p className="muted">Everyone in the workspace is already in this group.</p>;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
