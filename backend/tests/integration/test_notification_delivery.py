@@ -357,6 +357,65 @@ async def commented(api: Api, team: Team, queue: Queue, expense_id: str, to: Per
     return note
 
 
+async def test_a_thread_rings_at_most_once_every_five_minutes(
+    api: Api, team: Team, queue: Queue, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    tokens = await devices(api, team.other, count=1)
+    group = await trip(api, team)
+    created = await post(api, team, group, team.member, body(team.member, team.member, team.other))
+    assert created.status_code == 201, created.text
+    spent = created.json()["id"]
+    # Comments at 0, 4 and 8 minutes.
+    notes = [await commented(api, team, queue, spent, team.other) for _ in range(3)]
+    for note, minutes_ago in zip(notes, (8, 4, 0), strict=True):
+        await execute(
+            seed,
+            "UPDATE qrza.notifications SET created_at = now() - make_interval(mins => :m)"
+            " WHERE id = :n",
+            m=minutes_ago,
+            n=note,
+        )
+    first, second, third = notes
+
+    push, _ = await send(app_sessions, first, team.other)
+    assert [m.to for m in push.sent] == tokens
+    # Four minutes after one that rang: held back.
+    push, _ = await send(app_sessions, second, team.other)
+    assert push.sent == []
+    # Eight minutes after the last one that rang; the one held back in between
+    # does not count, so this one rings.
+    push, _ = await send(app_sessions, third, team.other)
+    assert [m.to for m in push.sent] == tokens
+
+
+async def test_of_two_comments_made_at_the_same_moment_one_rings(
+    api: Api, team: Team, queue: Queue, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    tokens = await devices(api, team.other, count=1)
+    group = await trip(api, team)
+    created = await post(api, team, group, team.member, body(team.member, team.member, team.other))
+    assert created.status_code == 201, created.text
+    spent = created.json()["id"]
+    notes = [await commented(api, team, queue, spent, team.other) for _ in range(2)]
+    await execute(
+        seed,
+        "UPDATE qrza.notifications SET created_at = date_trunc('second', now())"
+        " WHERE id = ANY(:ns)",
+        ns=notes,
+    )
+    low, high = sorted(notes)
+
+    push, _ = await send(app_sessions, low, team.other)
+    assert [m.to for m in push.sent] == tokens
+    push, _ = await send(app_sessions, high, team.other)
+    assert push.sent == []
+    # Undelivered, neither holds the other back: once the sent mark is gone,
+    # the later one rings.
+    await execute(seed, "UPDATE qrza.notifications SET sent_at = NULL WHERE id = :n", n=low)
+    push, _ = await send(app_sessions, high, team.other)
+    assert [m.to for m in push.sent] == tokens
+
+
 async def test_an_external_participant_is_delivered_to_only_while_in_that_group(
     api: Api, team: Team, queue: Queue, app_sessions: Sessions, seed: AsyncEngine
 ) -> None:

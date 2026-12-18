@@ -30,11 +30,17 @@ in the group, never the author, in the ``comment`` category (in-app and push
 on by default, email off). The notification says who commented on which
 expense, never what they wrote.
 
-``app.is_external_participant(ws, g)`` lets the inbox and the delivery worker
-show an external participant (who is in no workspace) the notifications of a
-group while, and only while, they actively take part in that group as an
-external. Notifications with no group (role, ownership) stay for active members
-of the workspace only.
+Two changes to notifications come with it:
+
+- ``app.is_external_participant(ws, g)`` lets the inbox and the delivery worker
+  show an external participant (who is in no workspace) the notifications of a
+  group while, and only while, they actively take part in that group as an
+  external. Notifications with no group (role, ownership) stay for active
+  members of the workspace only.
+- ``notifications.sent_at``: when the delivery worker first sent the
+  notification by push or email. A ``comment`` notification is held back from
+  push and email only when an earlier one about the same expense was actually
+  sent in the five minutes before it.
 """
 
 from collections.abc import Sequence
@@ -300,12 +306,17 @@ def upgrade() -> None:
     op.execute(f"GRANT EXECUTE ON FUNCTION {PARTICIPANT_FN} TO qrza_app")
     op.execute(f"ALTER FUNCTION {PARTICIPANT_FN} OWNER TO qrza_policy")
     op.execute("REVOKE CREATE ON SCHEMA app FROM qrza_policy")
+    # Set by the delivery worker, as the recipient (notifications_update).
+    op.execute("ALTER TABLE qrza.notifications ADD COLUMN sent_at timestamptz")
+    op.execute("GRANT UPDATE (sent_at) ON qrza.notifications TO qrza_app")
     # Comments are not for reports, so qrza_readonly gets nothing.
     op.execute("GRANT SELECT, INSERT ON qrza.expense_comments TO qrza_app")
     op.execute("GRANT UPDATE (body, edited_at, deleted_at) ON qrza.expense_comments TO qrza_app")
 
 
 def downgrade() -> None:
+    op.execute("REVOKE UPDATE (sent_at) ON qrza.notifications FROM qrza_app")
+    op.execute("ALTER TABLE qrza.notifications DROP COLUMN sent_at")
     op.execute(f"DROP FUNCTION {PARTICIPANT_FN}")
     op.execute("DROP TABLE qrza.expense_comments")
     for fn in TRIGGER_FUNCTIONS:
