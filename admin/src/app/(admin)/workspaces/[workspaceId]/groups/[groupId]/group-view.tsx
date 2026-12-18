@@ -16,6 +16,7 @@ import { useWorkspace } from "@/lib/client/workspace";
 import { Balances } from "./balances";
 import { Expenses } from "./expenses";
 import { Participants } from "./participants";
+import { Settlements } from "./settlements";
 
 /**
  * Loads the group for every page under it and provides it as GroupContext.
@@ -53,7 +54,7 @@ export function GroupShell({ children }: { children: ReactNode }) {
   );
 }
 
-/** The group's own page: details, participants, balances and expenses. */
+/** The group's own page: details, participants, balances, expenses and payments. */
 export function GroupView() {
   const [round, setRound] = useState(0);
   return (
@@ -62,6 +63,7 @@ export function GroupView() {
       <Participants onChanged={() => setRound((r) => r + 1)} />
       <Balances round={round} />
       <Expenses />
+      <Settlements onChanged={() => setRound((r) => r + 1)} />
     </>
   );
 }

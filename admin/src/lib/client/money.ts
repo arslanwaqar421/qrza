@@ -24,3 +24,27 @@ export function trimDecimal(text: string): string {
   if (!text.includes(".")) return text;
   return text.replace(/0+$/, "").replace(/\.$/, "");
 }
+
+/**
+ * An amount with at most ``exponent`` decimals (the currency's own, see
+ * currencyExponent) as a count of minor units, for exact sums: "1200.5" with 2
+ * is 120050, "1200" with 0 (JPY) is 1200. Null when it is not such an amount.
+ */
+export function toMinor(decimal: string, exponent: number): bigint | null {
+  const fraction = exponent > 0 ? `(?:\\.(\\d{1,${exponent}}))?` : "";
+  const match = new RegExp(`^(-?)(\\d+)${fraction}$`).exec(decimal.trim());
+  if (!match) return null;
+  const [, minus, whole, digits = ""] = match;
+  const minor = BigInt(whole + digits.padEnd(exponent, "0"));
+  return minus ? -minor : minor;
+}
+
+/** Minor units back to a decimal with ``exponent`` places, e.g. 120050 with 2 -> "1200.50". */
+export function fromMinor(minor: bigint, exponent: number): string {
+  const negative = minor < BigInt(0);
+  const sign = negative ? "-" : "";
+  const abs = (negative ? -minor : minor).toString();
+  if (exponent === 0) return `${sign}${abs}`;
+  const digits = abs.padStart(exponent + 1, "0");
+  return `${sign}${digits.slice(0, -exponent)}.${digits.slice(-exponent)}`;
+}

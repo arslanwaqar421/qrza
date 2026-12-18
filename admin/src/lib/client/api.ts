@@ -38,10 +38,17 @@ async function toError(response: Response): Promise<ApiError> {
   return new ApiError(response.status, code, detail, fieldErrors);
 }
 
-async function send(url: string, method: string, body?: unknown, ifMatch?: string): Promise<Response> {
+interface SendOptions {
+  body?: unknown;
+  ifMatch?: string;
+  idempotencyKey?: string;
+}
+
+async function send(url: string, method: string, { body, ifMatch, idempotencyKey }: SendOptions = {}): Promise<Response> {
   const headers: Record<string, string> = { Accept: "application/json", ...CSRF_HEADERS };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (ifMatch !== undefined) headers["If-Match"] = ifMatch;
+  if (idempotencyKey !== undefined) headers["Idempotency-Key"] = idempotencyKey;
   return fetch(url, {
     method,
     headers,
@@ -53,14 +60,16 @@ async function send(url: string, method: string, body?: unknown, ifMatch?: strin
 
 /**
  * Call the QRZA API through the admin server. ``path`` is the API path under
- * /api/v1, e.g. "/workspaces". ``ifMatch`` is the ETag a change was based on.
+ * /api/v1, e.g. "/workspaces". ``ifMatch`` is the ETag a change was based on;
+ * ``idempotencyKey`` lets a retried write replay instead of happening twice.
  * Throws ApiError for any non-2xx answer.
  */
 export async function api<T>(
   path: string,
-  init: { method?: string; body?: unknown; ifMatch?: string } = {},
+  init: { method?: string } & SendOptions = {},
 ): Promise<T> {
-  const response = await send(`/api/bff${path}`, init.method ?? "GET", init.body, init.ifMatch);
+  const { method = "GET", ...options } = init;
+  const response = await send(`/api/bff${path}`, method, options);
   if (response.status === 401) {
     onSignedOut();
     throw await toError(response);
@@ -87,7 +96,7 @@ export async function currentUser(): Promise<Account | null> {
 }
 
 export async function signIn(email: string, password: string): Promise<Account> {
-  const response = await send("/api/session/login", "POST", { email, password });
+  const response = await send("/api/session/login", "POST", { body: { email, password } });
   if (!response.ok) throw await toError(response);
   return ((await response.json()) as { user: Account }).user;
 }
@@ -119,8 +128,16 @@ export function describeError(error: unknown): string {
     validation_failed: "Some of the details aren't valid.",
     version_conflict: "Someone changed this since you opened it. Reload and try again.",
     settlements_exist: "Money has already been settled against this expense, so it can't be changed.",
-    group_archived: "The group is archived, so its expenses can't be changed.",
+    group_archived: "The group is archived, so nothing in it can be changed.",
     expense_reversed: "This expense has already been reversed.",
+    settlement_exceeds_outstanding: "That's more than is still owed, counting payments waiting for confirmation.",
+    settlement_not_pending: "This payment has already been answered or cancelled.",
+    debt_not_open: "This debt is already settled.",
+    debt_not_found: "That debt doesn't exist or you can't see it.",
+    invalid_settlement: "That payment isn't valid for this debt.",
+    not_settlement_recipient: "Only the person receiving this payment can answer it.",
+    not_settlement_payer: "Only the person who recorded this payment can cancel it.",
+    idempotency_key_reused: "An earlier try was already recorded with other details. Check the payments first.",
   };
   return messages[error.code] ?? error.detail ?? "Something went wrong. Try again.";
 }

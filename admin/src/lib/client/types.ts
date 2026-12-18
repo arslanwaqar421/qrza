@@ -171,3 +171,25 @@ export interface ExpenseRevision {
   payers: ExpensePayer[];
   splits: ExpenseSplit[];
 }
+
+export type SettlementMethod = "bank_transfer" | "jazzcash" | "easypaisa" | "sadapay" | "nayapay" | "cash" | "other";
+export type SettlementStatus = "pending" | "completed" | "rejected" | "cancelled";
+
+export interface Settlement {
+  id: string;
+  group_id: string;
+  debt_id: string;
+  expense_id: string;
+  payer: Person;
+  recipient: Person;
+  recorded_by: string;
+  amount: Money;
+  method: SettlementMethod;
+  note: string | null;
+  status: SettlementStatus;
+  policy_applied: "automatic" | "recipient_confirmation";
+  created_at: string;
+  completed_at: string | null;
+  responded_at: string | null;
+  response_note: string | null;
+}
