@@ -1,0 +1,162 @@
+"""Upload rules, presigned URLs and the worker's check task, without a database or network."""
+
+import base64
+import json
+import uuid
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from celery.exceptions import Retry
+from structlog.testing import capture_logs
+
+from qrza import worker
+from qrza.core.config import Settings
+from qrza.core.storage import S3ObjectStorage, StorageError
+from qrza.modules.attachments.domain.files import (
+    MAX_FILE_BYTES,
+    StoredFacts,
+    download_name,
+    has_signature,
+    upload_key,
+    verdict,
+)
+from qrza.modules.attachments.public import CheckRequest
+from qrza.worker import celery_app
+
+JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"\x00" * 40
+PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + b"\x00" * 40
+WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"\x00" * 40
+HEADS = {"image/jpeg": JPEG, "image/png": PNG, "image/webp": WEBP}
+
+
+@pytest.mark.parametrize("content_type", sorted(HEADS))
+def test_each_type_needs_its_own_signature(content_type: str) -> None:
+    for other, head in HEADS.items():
+        assert has_signature(content_type, head) is (other == content_type)
+
+
+@pytest.mark.parametrize(
+    "head",
+    [b"", b"\xff\xd8", b"\x89PNG\r\n\x1a", b"RIFF\x00\x00\x00\x00WEBQ", b"RIFF", b"<html>"],
+)
+def test_short_or_foreign_starts_are_refused(head: bytes) -> None:
+    assert not any(has_signature(t, head) for t in HEADS)
+
+
+def test_an_unknown_type_never_passes() -> None:
+    assert not has_signature("image/gif", b"GIF89a")
+
+
+def facts(size: int | None = 100, content_type: str | None = "image/png", head: bytes = PNG) -> Any:
+    return StoredFacts(size=size, content_type=content_type, head=head)
+
+
+def test_the_verdict_needs_size_type_and_signature() -> None:
+    assert verdict("image/png", 100, facts())
+    assert verdict("image/png", 100, facts(content_type="IMAGE/PNG; charset=binary"))
+    assert verdict("image/png", 100, facts(size=1))
+    assert not verdict("image/png", 100, facts(size=None))
+    assert not verdict("image/png", 100, facts(size=0))
+    assert not verdict("image/png", 100, facts(size=101))
+    assert not verdict("image/png", MAX_FILE_BYTES + 5, facts(size=MAX_FILE_BYTES + 1))
+    assert not verdict("image/png", 100, facts(content_type="image/jpeg"))
+    assert not verdict("image/png", 100, facts(content_type=None))
+    assert not verdict("image/png", 100, facts(head=JPEG))
+
+
+def test_names_and_keys_are_server_made() -> None:
+    assert download_name("abc", "image/webp") == "qrza-abc.webp"
+    assert upload_key("ws/1/2") == "uploads/ws/1/2"
+
+
+def storage(settings: Settings, **changes: Any) -> S3ObjectStorage:
+    return S3ObjectStorage.from_settings(settings.model_copy(update=changes))
+
+
+def test_a_presigned_post_pins_key_type_and_size(settings: Settings) -> None:
+    signed = storage(settings, s3_public_url="https://files.qrza.example").presign_post(
+        "uploads/ws/a/b", "image/png", 2048, 300
+    )
+    assert signed.url == "https://files.qrza.example/qrza-local"
+    assert signed.fields["key"] == "uploads/ws/a/b"
+    assert signed.fields["Content-Type"] == "image/png"
+    policy = json.loads(base64.b64decode(signed.fields["policy"]))
+    conditions = policy["conditions"]
+    assert {"bucket": "qrza-local"} in conditions
+    assert {"key": "uploads/ws/a/b"} in conditions
+    assert {"Content-Type": "image/png"} in conditions
+    assert ["content-length-range", 1, 2048] in conditions
+    assert not any(isinstance(c, list) and c[0] == "starts-with" for c in conditions)
+
+
+def test_a_presigned_get_serves_the_stored_type_as_an_attachment(settings: Settings) -> None:
+    url = storage(settings, s3_public_url="https://files.qrza.example").presign_get(
+        "ws/a/b", "image/jpeg", "qrza-b.jpg", 300
+    )
+    parts = urlsplit(url)
+    assert (parts.scheme, parts.netloc, parts.path) == (
+        "https",
+        "files.qrza.example",
+        "/qrza-local/ws/a/b",
+    )
+    query = parse_qs(parts.query)
+    assert query["response-content-type"] == ["image/jpeg"]
+    assert query["response-content-disposition"] == ['attachment; filename="qrza-b.jpg"']
+    assert query["X-Amz-Expires"] == ["300"]
+
+
+def test_without_a_public_url_links_use_the_endpoint(settings: Settings) -> None:
+    signed = storage(settings).presign_post("uploads/k", "image/png", 10, 60)
+    assert signed.url == "http://localhost:9000/qrza-local"
+
+
+# ---------------------------------------------------------------- worker task
+
+REQUEST = CheckRequest(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
+KWARGS = {
+    "file_id": str(REQUEST.file_id),
+    "user_id": str(REQUEST.user_id),
+    "workspace_id": str(REQUEST.workspace_id),
+}
+
+
+def test_the_check_task_has_its_queue_and_bounded_retries() -> None:
+    task = celery_app.tasks["qrza.check_upload"]
+    assert task.max_retries == worker.CHECK_MAX_RETRIES == 5
+    assert celery_app.conf.task_routes["qrza.check_upload"] == {"queue": "files"}
+
+
+def test_the_check_task_passes_the_ids_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[CheckRequest] = []
+
+    async def fake(request: CheckRequest) -> None:
+        seen.append(request)
+
+    monkeypatch.setattr(worker, "_check", fake)
+    assert celery_app.tasks["qrza.check_upload"].apply(kwargs=KWARGS).state == "SUCCESS"
+    assert seen == [REQUEST]
+
+
+def test_a_storage_failure_is_retried_with_hidden_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def failing(request: CheckRequest) -> None:
+        raise StorageError("SlowDown")
+
+    monkeypatch.setattr(worker, "_check", failing)
+    task = celery_app.tasks["qrza.check_upload"]
+    asked: list[dict[str, Any]] = []
+
+    def retry(**options: Any) -> Retry:
+        asked.append(options)
+        return Retry(exc=options["exc"], when=options["countdown"])
+
+    monkeypatch.setattr(task, "retry", retry)
+    with capture_logs() as logs:
+        assert task.apply(kwargs=KWARGS).state == "RETRY"
+        assert task.apply(kwargs=KWARGS, retries=5).state == "SUCCESS"  # gave up
+    (options,) = asked
+    assert (options["argsrepr"], options["kwargsrepr"]) == ("()", "{...}")
+    assert options["max_retries"] == 5
+    assert [entry["event"] for entry in logs] == ["upload_check_retrying", "upload_check_gave_up"]

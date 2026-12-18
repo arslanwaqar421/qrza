@@ -28,6 +28,7 @@ DEPLOYED_SERVICES = {
     "redis_url": "redis://:redis-secret-from-env@redis:6379/0",
     "s3_access_key": "qrza-api",
     "s3_secret_key": "s3-secret-from-env",
+    "s3_public_url": "https://files.qrza.example",
     "smtp_host": "smtp.mail.example",
     "smtp_from": "QRZA <no-reply@qrza.example>",
     "app_base_url": "https://app.qrza.example",
@@ -48,6 +49,8 @@ def _no_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "QRZA_REDIS_URL",
         "QRZA_S3_ACCESS_KEY",
         "QRZA_S3_SECRET_KEY",
+        "QRZA_S3_ENDPOINT_URL",
+        "QRZA_S3_PUBLIC_URL",
         "QRZA_JWT_PREVIOUS_PUBLIC_KEY",
         "QRZA_JWT_PREVIOUS_PUBLIC_KEY_EXPIRES_AT",
         "QRZA_SMTP_HOST",
@@ -288,6 +291,27 @@ def test_deployed_environments_reject_local_storage_keys(
     with pytest.raises(ValidationError, match=message) as caught:
         _deployed(environment, **values)
     assert "qrza-local-secret" not in str(caught.value)
+
+
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+def test_deployed_presigned_links_are_https(environment: Environment) -> None:
+    with pytest.raises(ValidationError, match="must be https"):
+        _deployed(environment, s3_public_url="http://files.qrza.example")
+    with pytest.raises(ValidationError, match="must be https"):
+        _deployed(environment, s3_public_url=None, s3_endpoint_url="http://rustfs:9000")
+    internal = _deployed(environment, s3_endpoint_url="http://rustfs:9000")
+    assert internal.s3_presign_url == "https://files.qrza.example"
+    direct = _deployed(environment, s3_public_url="", s3_endpoint_url="https://s3.qrza.example/")
+    assert direct.s3_presign_url == "https://s3.qrza.example"
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["ftp://files.example", "https://", "https://files.example/bucket", "https://u:p@x.example"],
+)
+def test_storage_urls_are_a_scheme_host_and_port(url: str) -> None:
+    with pytest.raises(ValidationError, match="object storage URLs"):
+        _local(s3_public_url=url)
 
 
 def test_the_storage_defaults_are_the_local_ones() -> None:

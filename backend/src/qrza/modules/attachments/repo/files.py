@@ -1,0 +1,105 @@
+"""The ``files`` table (migration 0019).
+
+Row-level security shows the caller only files they may read (for now their
+own uploads in the workspace in context), and the guard trigger sets every
+server-owned value: the uploader, the object key, the status and the times.
+"""
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+_COLUMNS = (
+    "id, workspace_id, uploader_id, purpose, content_type, size_bytes, object_key, status,"
+    " upload_expires_at, upload_expires_at <= now() AS expired"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class FileRow:
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    uploader_id: uuid.UUID
+    purpose: str
+    content_type: str
+    size_bytes: int
+    object_key: str
+    status: str
+    upload_expires_at: datetime
+    expired: bool
+
+
+async def lock_uploads(session: AsyncSession) -> None:
+    """Serialise the caller's upload requests until this transaction ends, so the
+    pending-upload cap holds under concurrent requests."""
+    await session.execute(
+        text(
+            "SELECT pg_advisory_xact_lock(hashtextextended("
+            "'qrza.uploads:' || app.current_user_id()::text, 0))"
+        )
+    )
+
+
+async def count_pending(session: AsyncSession) -> int:
+    """The caller's uploads in this workspace still waiting for their bytes."""
+    result = await session.execute(
+        text(
+            "SELECT count(*) FROM files WHERE uploader_id = app.current_user_id()"
+            " AND status = 'pending' AND upload_expires_at > now()"
+        )
+    )
+    return int(result.scalar_one())
+
+
+async def insert(
+    session: AsyncSession, *, purpose: str, content_type: str, size_bytes: int
+) -> FileRow:
+    row = (
+        await session.execute(
+            text(
+                # The guard sets the uploader, key, status and times.
+                "INSERT INTO files (workspace_id, purpose, content_type, size_bytes)"  # noqa: S608
+                " VALUES (app.current_workspace(), :purpose, :type, :size)"
+                f" RETURNING {_COLUMNS}"
+            ),
+            {"purpose": purpose, "type": content_type, "size": size_bytes},
+        )
+    ).one()
+    return FileRow(*row)
+
+
+async def get(session: AsyncSession, file_id: uuid.UUID, *, lock: bool = False) -> FileRow | None:
+    suffix = " FOR UPDATE" if lock else ""
+    row = (
+        await session.execute(
+            text(f"SELECT {_COLUMNS} FROM files WHERE id = :id{suffix}"),  # noqa: S608
+            {"id": file_id},
+        )
+    ).first()
+    return FileRow(*row) if row else None
+
+
+async def mark_uploaded(session: AsyncSession, file_id: uuid.UUID) -> None:
+    await session.execute(
+        text("UPDATE files SET status = 'uploaded' WHERE id = :id AND status = 'pending'"),
+        {"id": file_id},
+    )
+
+
+async def mark_checked(
+    session: AsyncSession, file_id: uuid.UUID, *, ready: bool, actual_size: int | None
+) -> bool:
+    """Record the worker's verdict on an uploaded file. The guard admits this move
+    only with ``app.file_check`` on in the transaction, which nothing else sets."""
+    await session.execute(text("SELECT set_config('app.file_check', 'on', true)"))
+    result = await session.execute(
+        text(
+            "UPDATE files SET status = :status, actual_size_bytes = :size"
+            " WHERE id = :id AND status = 'uploaded' RETURNING id"
+        ),
+        {"id": file_id, "status": "ready" if ready else "quarantined", "size": actual_size},
+    )
+    return result.first() is not None

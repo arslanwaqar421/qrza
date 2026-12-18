@@ -25,6 +25,8 @@ from qrza.core.mail import (
     SmtpSender,
 )
 from qrza.core.push import ExpoPushClient, PushTransientError
+from qrza.core.storage import S3ObjectStorage, StorageError
+from qrza.modules.attachments.public import CHECK_QUEUE, CHECK_TASK, CheckRequest, check_upload
 from qrza.modules.notifications.public import DELIVER_TASK, DELIVERY_QUEUE, deliver
 
 QUEUES = ("critical", "notifications", "files", "reports", "scheduled")
@@ -47,6 +49,7 @@ celery_app.conf.update(
     task_routes={
         SEND_EMAIL_TASK: {"queue": MAIL_QUEUE},
         DELIVER_TASK: {"queue": DELIVERY_QUEUE},
+        CHECK_TASK: {"queue": CHECK_QUEUE},
     },
 )
 
@@ -144,6 +147,47 @@ def deliver_notification(self: Task[..., None], notification_id: str, user_id: s
             exc=error,
             countdown=mail_retry_countdown(retries),
             max_retries=PUSH_MAX_RETRIES,
+            **hidden,
+        ) from None
+
+
+# Retries of an upload check after object storage failed (same backoff as mail).
+CHECK_MAX_RETRIES = 5
+
+
+async def _check(request: CheckRequest) -> None:
+    engine = create_engine(settings)
+    try:
+        await check_upload(
+            create_session_factory(engine), S3ObjectStorage.from_settings(settings), request
+        )
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(name=CHECK_TASK, bind=True, max_retries=CHECK_MAX_RETRIES, ignore_result=True)
+def check_uploaded_file(
+    self: Task[..., None], file_id: str, user_id: str, workspace_id: str
+) -> None:
+    """Check one uploaded file as its uploader and mark it ready or quarantined
+    (queued by the API once the upload's completion committed). Storage errors
+    are retried with backoff; after the last one the file stays uploaded and
+    completing it again queues a new check. Only ids travel, hidden all the same.
+    """
+    request = CheckRequest(uuid.UUID(file_id), uuid.UUID(user_id), uuid.UUID(workspace_id))
+    retries: int = self.request.retries
+    try:
+        asyncio.run(_check(request))
+    except StorageError as error:
+        if retries >= CHECK_MAX_RETRIES:
+            log.error("upload_check_gave_up", error=str(error), attempts=retries + 1)
+            return
+        log.warning("upload_check_retrying", error=str(error), attempt=retries + 1)
+        hidden: dict[str, Any] = {"argsrepr": "()", "kwargsrepr": "{...}"}
+        raise self.retry(
+            exc=error,
+            countdown=mail_retry_countdown(retries),
+            max_retries=CHECK_MAX_RETRIES,
             **hidden,
         ) from None
 

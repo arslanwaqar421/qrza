@@ -60,6 +60,13 @@ defaults to `local`. Staging and production also need, among others:
   more than an hour ahead is refused at startup.
 - `QRZA_REDIS_URL` with a password (`redis://:password@host:6379/0`).
 - `QRZA_S3_ACCESS_KEY`, `QRZA_S3_SECRET_KEY`: the local defaults are refused.
+- `QRZA_S3_PUBLIC_URL`: the https base (scheme, host, port) of object storage
+  as phones and browsers reach it, used in the presigned upload and download
+  URLs. Leave it unset when `QRZA_S3_ENDPOINT_URL` is itself that https address;
+  set it when the API reaches storage at an internal address. The bucket's
+  CORS must allow the admin origin to POST uploads from a browser. Clients
+  upload under `uploads/`, and the worker copies each checked file out of
+  there, so a lifecycle rule may expire `uploads/` after a day.
 - `QRZA_TRUSTED_PROXY_IPS`: the reverse proxies (addresses or networks, comma
   separated) whose `X-Forwarded-For` gunicorn trusts. Empty trusts none; `*` is
   refused.

@@ -129,7 +129,8 @@ def test_previous_key_needs_an_expiry(keys: SigningKeys) -> None:
     "changes",
     [
         {"exp": datetime.now(UTC) - timedelta(minutes=5)},
-        {"nbf": datetime.now(UTC) + timedelta(minutes=5)},
+        # Far ahead: the value is taken when tests are collected, minutes before this runs.
+        {"nbf": datetime.now(UTC) + timedelta(days=1)},
         {"aud": "someone-else"},
         {"iss": "not-qrza"},
         {"tv": "1"},

@@ -19,7 +19,10 @@ from qrza.core.logging import configure_logging, get_logger
 from qrza.core.mail import AppLinks, CeleryMailer, DisabledMailer, Mailer, celery_producer
 from qrza.core.request_id import RequestIdMiddleware
 from qrza.core.signing_keys import SigningKeys, generate_signing_keys, load_configured_keys
+from qrza.core.storage import S3ObjectStorage
 from qrza.health.api import router as health_router
+from qrza.modules.attachments.public import CeleryCheckQueue
+from qrza.modules.attachments.public import router as attachments_router
 from qrza.modules.auth.public import PasswordWork
 from qrza.modules.auth.public import router as auth_router
 from qrza.modules.debts.http import router as debts_router
@@ -72,16 +75,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             role = await assert_role_respects_rls(engine)
             log.info("database_role_checked", role=role)
         redis = Redis.from_url(settings.redis_url)
-        # Mail and push go through the worker. With no SMTP host (local and test
-        # only, Settings refuses that when deployed) no mail is queued; with push
-        # off too, notifications stay in the inbox.
-        producer = celery_producer(settings) if settings.smtp_host or settings.push_on else None
-        mailer: Mailer = (
-            CeleryMailer(producer) if producer and settings.smtp_host else DisabledMailer()
-        )
+        # Mail, push and upload checks go through the worker. With no SMTP host
+        # (local and test only, Settings refuses that when deployed) no mail is
+        # queued; with push off too, notifications stay in the inbox.
+        producer = celery_producer(settings)
+        mailer: Mailer = CeleryMailer(producer) if settings.smtp_host else DisabledMailer()
         if settings.smtp_host is None:
             log.warning("email_disabled", hint="set QRZA_SMTP_HOST and QRZA_SMTP_FROM")
-        delivery = DeliveryHook(CeleryDeliveryQueue(producer)) if producer else None
+        delivery = (
+            DeliveryHook(CeleryDeliveryQueue(producer))
+            if settings.smtp_host or settings.push_on
+            else None
+        )
         app.state.db_engine = engine
         app.state.session_factory = create_session_factory(engine, [delivery] if delivery else [])
         app.state.notification_delivery = delivery
@@ -91,12 +96,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.password_hash_concurrency, settings.password_hash_wait_seconds
         )
         app.state.mailer = mailer
+        app.state.file_storage = S3ObjectStorage.from_settings(settings)
+        app.state.upload_checks = CeleryCheckQueue(producer)
         log.info("startup", environment=settings.environment.value)
         try:
             yield
         finally:
-            if producer is not None:
-                producer.close()
+            producer.close()
             await redis.aclose()
             await engine.dispose()
             log.info("shutdown")
@@ -143,6 +149,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         expenses_router,
         settlements_router,
         debts_router,
+        attachments_router,
     ):
         api_v1.include_router(module_router)
     app.include_router(api_v1)

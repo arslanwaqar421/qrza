@@ -427,6 +427,8 @@ OWNER_ROWS = (
     "INSERT INTO qrza.ownership_transfers (id, workspace_id, from_user_id, to_user_id,"
     " expires_at) VALUES (gen_random_uuid(), :ws, :me, :ali, now() + interval '7 days')",
     "UPDATE qrza.ownership_transfers SET status = 'cancelled' WHERE workspace_id = :ws",
+    "INSERT INTO qrza.files (workspace_id, purpose, content_type, size_bytes)"
+    " VALUES (:ws, 'expense_receipt', 'image/jpeg', 1024)",
 )
 
 
@@ -554,6 +556,7 @@ async def test_every_table_has_rows_for_each_tenant(
         "notifications",
         "notification_preferences",
         "push_devices",
+        "files",
     }
     for t in world.values():
         async with seed.connect() as conn:
@@ -922,6 +925,13 @@ INSERTS = {
         " 'android', '2.0')",
         {"actor": DENIED, "parent": DENIED},
         lambda t: {"uid": t.owner, "sid": t.session},
+    ),
+    # The guard sets the uploader to the caller; only Owners, Admins and Members of
+    # the current workspace upload, into it.
+    "files": InsertCase(
+        "INSERT INTO qrza.files (workspace_id, purpose, content_type, size_bytes)"
+        " VALUES (:ws, 'settlement_proof', 'image/png', 2048)",
+        {"actor": DENIED, "workspace": DENIED},
     ),
 }
 NOT_INSERTED = {
