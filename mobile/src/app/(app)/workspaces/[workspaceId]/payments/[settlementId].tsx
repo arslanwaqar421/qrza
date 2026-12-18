@@ -1,0 +1,150 @@
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { useCallback } from "react";
+import { StyleSheet, Text, View } from "react-native";
+
+import type { PersonRef } from "../../../../../api/expenses";
+import { getSettlement, METHOD_LABELS, STATUS_LABELS } from "../../../../../api/settlements";
+import { useSession } from "../../../../../auth/useSession";
+import { formatMoment } from "../../../../../data/dates";
+import { changeLabel } from "../../../../../data/debtDetail";
+import { formatAmount } from "../../../../../data/money";
+import { useQuery } from "../../../../../data/useQuery";
+import { Button } from "../../../../../ui/Button";
+import { Loadable } from "../../../../../ui/Loadable";
+import { Row } from "../../../../../ui/Row";
+import { Screen } from "../../../../../ui/Screen";
+import { colors, space } from "../../../../../ui/theme";
+
+/**
+ * One payment: who paid whom, how, where it stands and every step it went
+ * through. Answering a pending payment happens in Settle up.
+ */
+export default function PaymentScreen() {
+  const router = useRouter();
+  const state = useSession();
+  const myId = state.status === "signedIn" ? state.user.id : null;
+  const { workspaceId = "", settlementId = "" } = useLocalSearchParams<{
+    workspaceId: string;
+    settlementId: string;
+  }>();
+
+  const load = useCallback(
+    (signal: AbortSignal) => getSettlement(workspaceId, settlementId, signal),
+    [workspaceId, settlementId],
+  );
+  const query = useQuery(load);
+  const payment = query.data;
+
+  const nameOf = (person: PersonRef) =>
+    person.id === myId ? "You" : (person.display_name ?? "Former member");
+  /** Who took a step: only the two people on the payment are named. */
+  const actorName = (actorId: string) => {
+    if (!payment) return "Someone";
+    if (actorId === payment.payer.id) return nameOf(payment.payer);
+    if (actorId === payment.recipient.id) return nameOf(payment.recipient);
+    return "Someone else";
+  };
+
+  const headline = payment
+    ? `${nameOf(payment.payer)} paid ${payment.recipient.id === myId ? "you" : nameOf(payment.recipient)}`
+    : "";
+  const waitingOnMe =
+    !!payment &&
+    payment.status === "pending" &&
+    (payment.recipient.id === myId || payment.recorded_by === myId);
+
+  return (
+    <Screen>
+      <Stack.Screen options={{ title: "Payment" }} />
+      <Loadable
+        loading={query.loading}
+        error={query.error}
+        hasData={payment !== undefined}
+        onRetry={query.reload}
+      >
+        {payment ? (
+          <>
+            <View style={styles.header}>
+              <Text style={styles.title}>
+                {formatAmount(payment.amount.amount, payment.amount.currency)}
+              </Text>
+              <Text style={styles.subtitle}>{headline}</Text>
+            </View>
+
+            <View style={styles.list}>
+              <Row title="Status" detail={STATUS_LABELS[payment.status] ?? "Unknown"} />
+              <Row title="Method" detail={METHOD_LABELS[payment.method] ?? "Other"} />
+              <Row title="Recorded by" detail={actorName(payment.recorded_by)} />
+              <Row title="Recorded" detail={formatMoment(payment.created_at)} />
+              {payment.completed_at ? (
+                <Row title="Completed" detail={formatMoment(payment.completed_at)} />
+              ) : null}
+              {payment.responded_at && !payment.completed_at ? (
+                <Row title="Answered" detail={formatMoment(payment.responded_at)} />
+              ) : null}
+            </View>
+            {payment.note ? (
+              <View style={styles.list}>
+                <Text style={styles.label}>Note</Text>
+                <Text style={styles.body}>{payment.note}</Text>
+              </View>
+            ) : null}
+            {payment.response_note ? (
+              <View style={styles.list}>
+                <Text style={styles.label}>Reply</Text>
+                <Text style={styles.body}>{payment.response_note}</Text>
+              </View>
+            ) : null}
+
+            {waitingOnMe ? (
+              <Button
+                title="Answer in Settle up"
+                onPress={() =>
+                  router.push({
+                    pathname: "/workspaces/[workspaceId]/settle",
+                    params: { workspaceId, groupId: payment.group_id },
+                  })
+                }
+              />
+            ) : null}
+            <Button
+              title="Open debt"
+              variant="secondary"
+              onPress={() =>
+                router.push({
+                  pathname: "/workspaces/[workspaceId]/debts/[debtId]",
+                  params: { workspaceId, debtId: payment.debt_id },
+                })
+              }
+            />
+
+            <Text style={styles.heading} accessibilityRole="header">
+              History
+            </Text>
+            <View style={styles.list}>
+              {payment.history.map((change, index) => (
+                <View key={`${change.created_at}-${index}`} style={styles.list}>
+                  <Row
+                    title={changeLabel(change)}
+                    subtitle={`${actorName(change.actor_id)} · ${formatMoment(change.created_at)}`}
+                  />
+                  {change.note ? <Text style={styles.body}>{change.note}</Text> : null}
+                </View>
+              ))}
+            </View>
+          </>
+        ) : null}
+      </Loadable>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  header: { gap: space.xs },
+  title: { fontSize: 24, fontWeight: "700", color: colors.text },
+  subtitle: { fontSize: 17, color: colors.text },
+  heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
+  label: { fontSize: 14, fontWeight: "600", color: colors.muted },
+  body: { fontSize: 15, color: colors.text },
+  list: { gap: space.xs },
+});

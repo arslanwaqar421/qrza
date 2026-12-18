@@ -175,7 +175,7 @@ type Setup = {
 function serve({
   role = "member",
   pending = [pendingFromSana, pendingToBilal],
-  debt = { ...debts[0], settlements: [] },
+  debt = { ...debts[0], entries: [], settlements: [] },
   archived = [],
   extra,
 }: Setup = {}) {
@@ -308,6 +308,14 @@ describe("settle up", () => {
     expect(pay).toHaveLength(2);
     await fireEvent.press(pay[0]);
     await waitFor(() => expect(screen).toHavePathname(payUrl));
+  });
+
+  it("opens a debt with its history from the list", async () => {
+    serve();
+    await renderRouter("src/app", { initialUrl: settleUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: /^Sana, Owes you/ }));
+    await fireEvent.press(await screen.findByRole("button", { name: /^Dinner, Sana owes you/ }));
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/debts/d1"));
   });
 
   it("says when everyone is settled up", async () => {
@@ -571,6 +579,8 @@ describe("archived groups and screen readers", () => {
       await screen.findByLabelText("You paid Sana, PKR 300.00, Rejected"),
     ).toBeTruthy();
     expect(screen.getByLabelText("Sana paid you, PKR 300.00, Completed")).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText("Sana paid you, PKR 300.00, Completed"));
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/payments/s5"));
   });
 });
 
@@ -613,7 +623,7 @@ describe("recording a payment", () => {
 
   it("says when the payment waits for the other person", async () => {
     serve({
-      debt: { ...debtOf("d1", "u1", "u3", "500.00"), settlements: [] },
+      debt: { ...debtOf("d1", "u1", "u3", "500.00"), entries: [], settlements: [] },
       extra: (path, options) =>
         path === "/workspaces/w1/settlements" && options.method === "POST"
           ? settlementOf("s9", {
@@ -665,6 +675,7 @@ describe("recording a payment", () => {
     serve({
       debt: {
         ...debts[0],
+        entries: [],
         settlements: [
           {
             id: "s1",
@@ -928,7 +939,7 @@ describe("recording a payment", () => {
   });
 
   it("offers nothing on someone else's debt", async () => {
-    serve({ debt: { ...debtOf("d1", "u3", "u4", "500.00"), settlements: [] } });
+    serve({ debt: { ...debtOf("d1", "u3", "u4", "500.00"), entries: [], settlements: [] } });
     await renderRouter("src/app", { initialUrl: payUrl });
     expect(
       await screen.findByText("Only the two people on a debt can record a payment against it."),

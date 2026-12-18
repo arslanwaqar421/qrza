@@ -1,0 +1,302 @@
+import { act, fireEvent, renderRouter, screen, waitFor } from "expo-router/testing-library";
+import { Alert, type AlertButton } from "react-native";
+
+import type { DebtDetail } from "../src/api/debts";
+import { ApiError } from "../src/api/errors";
+import type { Group } from "../src/api/groups";
+import type { RequestOptions } from "../src/api/http";
+import type { SettlementDetail } from "../src/api/settlements";
+import type { Role, Workspace } from "../src/api/workspaces";
+
+type Handler = (path: string, options: RequestOptions) => unknown;
+
+const mockApi = { handler: (() => undefined) as Handler };
+const mockState = {
+  status: "signedIn" as const,
+  user: {
+    id: "u1",
+    email: "ayesha@example.com",
+    display_name: "Ayesha",
+    email_verified_at: "2026-12-18T00:00:00Z",
+    last_active_workspace_id: null,
+  },
+};
+const mockSession = {
+  getState: () => mockState,
+  subscribe: () => () => {},
+  restore: jest.fn(async () => {}),
+  refreshUser: jest.fn(async () => {}),
+  authorized: jest.fn(async (path: string, options: RequestOptions = {}) =>
+    mockApi.handler(path, options),
+  ),
+};
+jest.mock("../src/auth/session", () => ({
+  get session() {
+    return mockSession;
+  },
+}));
+
+function workspaceAs(role: Role): Workspace {
+  return {
+    id: "w1",
+    type: "organization",
+    name: "Flat 4B",
+    description: null,
+    base_currency: "PKR",
+    settlement_policy: "recipient_confirmation",
+    status: "active",
+    archived_at: null,
+    version: 1,
+    created_at: "2026-12-18T00:00:00Z",
+    updated_at: "2026-12-18T00:00:00Z",
+    role,
+  };
+}
+
+const group: Group = {
+  id: "g1",
+  name: "Hunza trip",
+  description: null,
+  status: "active",
+  created_by: "u1",
+  archived_at: null,
+  version: 1,
+  created_at: "2026-12-18T00:00:00Z",
+  updated_at: "2026-12-18T00:00:00Z",
+  is_manager: false,
+};
+
+const people = {
+  u1: { id: "u1", display_name: "Ayesha" },
+  u3: { id: "u3", display_name: "Sana" },
+  u4: { id: "u4", display_name: "Bilal" },
+};
+
+function debtOf(extra: Partial<DebtDetail> = {}): DebtDetail {
+  return {
+    id: "d1",
+    group_id: "g1",
+    expense_id: "e1",
+    expense_title: "Dinner",
+    debtor: people.u3,
+    creditor: people.u4,
+    original: { amount: "500.00", currency: "PKR" },
+    current: { amount: "500.00", currency: "PKR" },
+    outstanding: { amount: "300.00", currency: "PKR" },
+    status: "partially_settled",
+    created_at: "2026-12-18T09:00:00Z",
+    settled_at: null,
+    entries: [
+      {
+        entry_type: "origination",
+        amount: "500.00",
+        outstanding_after: "500.00",
+        settlement_id: null,
+        actor_id: "u4",
+        created_at: "2026-12-18T09:00:00Z",
+      },
+      {
+        entry_type: "settlement",
+        amount: "-200.00",
+        outstanding_after: "300.00",
+        settlement_id: "s1",
+        actor_id: "u4",
+        created_at: "2026-12-18T10:00:00Z",
+      },
+    ],
+    settlements: [
+      {
+        id: "s1",
+        amount: "200.00",
+        method: "jazzcash",
+        status: "completed",
+        created_at: "2026-12-18T10:00:00Z",
+      },
+    ],
+    ...extra,
+  };
+}
+
+const payment: SettlementDetail = {
+  id: "s1",
+  group_id: "g1",
+  debt_id: "d1",
+  expense_id: "e1",
+  payer: people.u3,
+  recipient: people.u4,
+  recorded_by: "u3",
+  amount: { amount: "200.00", currency: "PKR" },
+  method: "jazzcash",
+  note: "Sent from my phone",
+  status: "completed",
+  policy_applied: "recipient_confirmation",
+  created_at: "2026-12-18T10:00:00Z",
+  completed_at: "2026-12-18T11:00:00Z",
+  responded_at: "2026-12-18T11:00:00Z",
+  response_note: null,
+  history: [
+    {
+      from_status: null,
+      to_status: "pending",
+      actor_id: "u3",
+      note: null,
+      created_at: "2026-12-18T10:00:00Z",
+    },
+    {
+      from_status: "pending",
+      to_status: "completed",
+      actor_id: "u4",
+      note: null,
+      created_at: "2026-12-18T11:00:00Z",
+    },
+  ],
+};
+
+function serve(role: Role, debt: DebtDetail = debtOf(), extra?: Handler) {
+  mockApi.handler = (path, options) => {
+    const answer = extra?.(path, options);
+    if (answer !== undefined) return answer;
+    if (path === "/workspaces/w1/debts/d1/write-off" && options.method === "POST") {
+      return {
+        ...debt,
+        status: "written_off",
+        outstanding: { amount: "0.00", currency: "PKR" },
+        settled_at: "2026-12-18T12:00:00Z",
+      };
+    }
+    if (!options.method) {
+      if (path === "/workspaces/w1") return workspaceAs(role);
+      if (path === "/workspaces/w1/debts/d1") return debt;
+      if (path === "/workspaces/w1/groups/g1") return group;
+      if (path === "/workspaces/w1/settlements/s1") return payment;
+    }
+    throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
+  };
+}
+
+const writeOffCalls = () =>
+  mockSession.authorized.mock.calls.filter(
+    (call) =>
+      call[0] === "/workspaces/w1/debts/d1/write-off" &&
+      (call[1] as RequestOptions | undefined)?.method === "POST",
+  );
+
+async function pressAlertButton(alert: jest.SpyInstance, text: string) {
+  const buttons = alert.mock.calls[0][2] as AlertButton[];
+  await act(async () => {
+    await buttons.find((button) => button.text === text)?.onPress?.();
+  });
+}
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  mockSession.authorized.mockClear();
+});
+
+const debtUrl = "/workspaces/w1/debts/d1";
+
+describe("debt detail", () => {
+  it("shows who owes whom, its payments and its history", async () => {
+    serve("member");
+    await renderRouter("src/app", { initialUrl: debtUrl });
+    expect(await screen.findByText("Sana owes Bilal")).toBeTruthy();
+    expect(screen.getByText("Dinner · Hunza trip")).toBeTruthy();
+    expect(screen.getByText("PKR 300.00")).toBeTruthy();
+    expect(screen.getByText("Partly paid")).toBeTruthy();
+    expect(screen.getByText("Debt created")).toBeTruthy();
+    expect(screen.getByText("− PKR 200.00")).toBeTruthy();
+    // Not a party and not the Owner: no payment and no write-off.
+    expect(screen.queryByRole("button", { name: "Record payment" })).toBeNull();
+    expect(screen.queryByText("Write off")).toBeNull();
+  });
+
+  it("opens a payment with its history", async () => {
+    serve("member");
+    await renderRouter("src/app", { initialUrl: debtUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: /^PKR 200.00, JazzCash/ }));
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/payments/s1"));
+    expect(await screen.findByText("Sana paid Bilal")).toBeTruthy();
+    expect(screen.getByText("Sent from my phone")).toBeTruthy();
+    expect(screen.getByText("Recorded, waiting for confirmation")).toBeTruthy();
+    expect(screen.getAllByText("Completed").length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "Answer in Settle up" })).toBeNull();
+  });
+
+  it("lets a party record a payment", async () => {
+    serve("member", debtOf({ debtor: people.u1 }));
+    await renderRouter("src/app", { initialUrl: debtUrl });
+    expect(await screen.findByText("You owe Bilal")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Record payment" })).toBeTruthy();
+  });
+
+  it("lets the Owner write off a debt after confirming", async () => {
+    const alert = jest.spyOn(Alert, "alert");
+    serve("owner");
+    await renderRouter("src/app", { initialUrl: debtUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: "Write off debt" }));
+    expect(alert).toHaveBeenCalledTimes(1);
+    expect(alert.mock.calls[0][0]).toBe("Write off PKR 300.00?");
+    expect(alert.mock.calls[0][1]).toContain("Sana will no longer owe Bilal PKR 300.00");
+    expect(writeOffCalls()).toHaveLength(0);
+    await pressAlertButton(alert, "Write off");
+    expect(writeOffCalls()).toHaveLength(1);
+    expect(await screen.findByText("Written off")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Write off debt" })).toBeNull();
+  });
+
+  it("sends nothing when the Owner keeps the debt", async () => {
+    const alert = jest.spyOn(Alert, "alert");
+    serve("owner");
+    await renderRouter("src/app", { initialUrl: debtUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: "Write off debt" }));
+    await pressAlertButton(alert, "Keep the debt");
+    expect(writeOffCalls()).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Write off debt" })).toBeTruthy();
+  });
+
+  it("never offers a write-off on a debt the Owner owes", async () => {
+    serve("owner", debtOf({ debtor: people.u1 }));
+    await renderRouter("src/app", { initialUrl: debtUrl });
+    expect(await screen.findByText("You owe Bilal")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Write off debt" })).toBeNull();
+  });
+
+  it("explains a pending payment instead of offering a write-off", async () => {
+    serve(
+      "owner",
+      debtOf({
+        settlements: [
+          {
+            id: "s2",
+            amount: "50.00",
+            method: "cash",
+            status: "pending",
+            created_at: "2026-12-18T11:00:00Z",
+          },
+        ],
+      }),
+    );
+    await renderRouter("src/app", { initialUrl: debtUrl });
+    expect(await screen.findByText(/waiting for an answer/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Write off debt" })).toBeNull();
+  });
+
+  it("shows the server's refusal in words and reads the debt again", async () => {
+    const alert = jest.spyOn(Alert, "alert");
+    serve("owner", debtOf(), (path, options) => {
+      if (path.endsWith("/write-off") && options.method === "POST") {
+        throw new ApiError(409, "pending_settlements_exist", "x");
+      }
+      return undefined;
+    });
+    await renderRouter("src/app", { initialUrl: debtUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: "Write off debt" }));
+    const reads = () =>
+      mockSession.authorized.mock.calls.filter((call) => call[0] === "/workspaces/w1/debts/d1")
+        .length;
+    const before = reads();
+    await pressAlertButton(alert, "Write off");
+    expect(await screen.findByText(/A payment on this debt is waiting for an answer/)).toBeTruthy();
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  });
+});

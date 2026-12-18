@@ -269,6 +269,13 @@ export default function ExpenseScreen() {
                     <Row
                       title={debtPeople(debt)}
                       detail={formatAmount(debt.outstanding, expense.amount.currency)}
+                      accessibilityHint="Opens the debt and its history"
+                      onPress={() =>
+                        router.push({
+                          pathname: "/workspaces/[workspaceId]/debts/[debtId]",
+                          params: { workspaceId, debtId: debt.id },
+                        })
+                      }
                     />
                     {payable && (debt.debtor_id === myId || debt.creditor_id === myId) ? (
                       <Button

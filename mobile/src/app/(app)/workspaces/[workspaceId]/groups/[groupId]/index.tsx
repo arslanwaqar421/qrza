@@ -464,6 +464,7 @@ function GroupPayments({
   groupId: string;
   myId: string | null;
 }) {
+  const router = useRouter();
   const load = useCallback(
     (signal: AbortSignal) => listSettlementsPage(workspaceId, { group_id: groupId }, signal),
     [workspaceId, groupId],
@@ -500,6 +501,13 @@ function GroupPayments({
                   detail={amount}
                   // The arrow reads badly aloud.
                   accessibilityLabel={`${nameOf(payment.payer)} paid ${payment.recipient.id === myId ? "you" : nameOf(payment.recipient)}, ${amount}, ${status}`}
+                  accessibilityHint="Opens the payment"
+                  onPress={() =>
+                    router.push({
+                      pathname: "/workspaces/[workspaceId]/payments/[settlementId]",
+                      params: { workspaceId, settlementId: payment.id },
+                    })
+                  }
                 />
               );
             })}

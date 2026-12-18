@@ -36,6 +36,17 @@ export type Settlement = {
   response_note: string | null;
 };
 
+/** One step in a payment's life, oldest first. */
+export type SettlementChange = {
+  from_status: SettlementStatus | null;
+  to_status: SettlementStatus;
+  actor_id: string;
+  note: string | null;
+  created_at: string;
+};
+
+export type SettlementDetail = Settlement & { history: SettlementChange[] };
+
 export type NewSettlement = {
   debt_id: string;
   amount: Money;
@@ -124,6 +135,17 @@ export function listSettlementsPage(
     if (value !== undefined) query[key] = value;
   }
   return session.authorized<Page<Settlement>>(settlementsOf(workspaceId), { query, signal });
+}
+
+/** One payment with its status history. */
+export function getSettlement(
+  workspaceId: string,
+  settlementId: string,
+  signal?: AbortSignal,
+): Promise<SettlementDetail> {
+  return session.authorized<SettlementDetail>(settlementPath(workspaceId, settlementId), {
+    signal,
+  });
 }
 
 /** The recipient says the money arrived. */
