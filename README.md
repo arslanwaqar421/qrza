@@ -75,6 +75,10 @@ defaults to `local`. Staging and production also need, among others:
   lifecycle rules it logs a warning, and leftovers must be cleaned by hand).
   Known follow-up: expired or never-completed upload rows in `qrza.files` are
   not deleted yet; no maintenance job removes them.
+  Known limitation of report exports: PDFs use a built-in Latin-1 font
+  (Courier) with nothing embedded, so Urdu and other non-Latin names print as
+  `?` there. CSV exports keep full Unicode (UTF-8 with a byte order mark, so
+  Excel reads Urdu correctly).
 - `QRZA_TRUSTED_PROXY_IPS`: the reverse proxies (addresses or networks, comma
   separated) whose `X-Forwarded-For` gunicorn trusts. Empty trusts none; `*` is
   refused.

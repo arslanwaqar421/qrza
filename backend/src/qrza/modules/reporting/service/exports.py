@@ -14,9 +14,13 @@
    renders the file, refuses one over ``MAX_EXPORT_BYTES`` (``export_too_large``),
    stores it at the export's server-made key and marks it ready, to expire a day
    later. ``StorageError`` is raised for the caller to retry; the export stays
-   running meanwhile, and ``fail_export`` ends it after the last try.
+   running meanwhile, and ``fail_export`` ends it after the last try. An export
+   queued or running for over ``OPEN_EXPORT_MINUTES`` is never built: it is
+   failed with ``build_timed_out`` instead.
 3. ``export_status`` shows the requester (only them: anyone else finds nothing)
-   where it is, with a 5-minute download link once ready, until it expires.
+   where it is, with a 5-minute download link once ready, until it expires. One
+   queued or running for over ``OPEN_EXPORT_MINUTES`` (its worker died or gave
+   up without marking it) shows as failed with ``build_timed_out``.
 
 Download links, object keys and report contents are never logged.
 """
@@ -42,6 +46,7 @@ from qrza.modules.reporting.domain.errors import (
 )
 from qrza.modules.reporting.domain.exports import (
     ACCESS_LOST,
+    BUILD_TIMED_OUT,
     CONTENT_TYPES,
     DOWNLOAD_URL_SECONDS,
     MAX_EXPORT_BYTES,
@@ -90,12 +95,19 @@ class ExportStatus:
     id: uuid.UUID
     scope: str
     format: str
-    status: str  # as stored, or "expired" once a ready file is gone
+    # As stored; "expired" once a ready file is gone, "failed" once an open one
+    # timed out.
+    status: str
     created_at: datetime
     finished_at: datetime | None
     error_code: str | None
     download_url: str | None = None
     download_expires_at: datetime | None = None
+
+
+def _timed_out(row: repo.ExportRow, now: datetime) -> bool:
+    """Queued or running for longer than any build may take."""
+    return row.status in _OPEN and now - row.created_at > timedelta(minutes=OPEN_EXPORT_MINUTES)
 
 
 class ExportQueue(Protocol):
@@ -167,9 +179,11 @@ async def export_status(
         finished_at=row.finished_at,
         error_code=row.error_code,
     )
+    now = datetime.now(UTC)
+    if _timed_out(row, now):
+        return replace(found, status="failed", error_code=BUILD_TIMED_OUT)
     if row.status != "ready" or row.expires_at is None:
         return found
-    now = datetime.now(UTC)
     seconds = min(DOWNLOAD_URL_SECONDS, int((row.expires_at - now).total_seconds()))
     if seconds < 1:
         return replace(found, status="expired")
@@ -205,6 +219,10 @@ async def build_export(sessions: Sessions, storage: ObjectStorage, job: ExportJo
         row = await repo.get(session, job.export_id, lock=True)
         if row is None or row.status not in _OPEN:
             return None
+        if _timed_out(row, datetime.now(UTC)):
+            await repo.mark_failed(session, row.id, BUILD_TIMED_OUT)
+            log.info("export_built", export_id=str(row.id), status="failed", error=BUILD_TIMED_OUT)
+            return "failed"
         if row.status == "queued":
             await repo.mark_running(session, row.id)
     try:

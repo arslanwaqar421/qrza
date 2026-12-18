@@ -89,25 +89,33 @@ class WorkspaceReportResponse(_Report):
     open_balances: str = Field(description="Outstanding on open debts of these groups")
 
 
-class ExportRequest(BaseModel):
-    """A report to export: ``group_id`` for, and only for, a group export; the
+class ExportFilters(BaseModel):
+    """What to export: ``group_id`` for, and only for, a group export; the
     period as for the report; ``oversight`` as for the group and workspace
     reports (a personal export never uses it)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    scope: Literal["personal", "group", "workspace"]
-    format: Literal["csv", "pdf"]
     group_id: uuid.UUID | None = None
     date_from: date | None = Field(default=None, alias="from")
     date_to: date | None = Field(default=None, alias="to")
     oversight: StrictBool = False
 
+
+class ExportRequest(BaseModel):
+    """A report to export (API spec 11.3); ``filters`` may be left out."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    scope: Literal["personal", "group", "workspace"]
+    format: Literal["csv", "pdf"]
+    filters: ExportFilters = Field(default_factory=ExportFilters)
+
     @model_validator(mode="after")
     def _matches_scope(self) -> Self:
-        if (self.scope == "group") != (self.group_id is not None):
-            raise ValueError("group_id goes with a group export, and only with one")
-        if self.scope == "personal" and self.oversight:
+        if (self.scope == "group") != (self.filters.group_id is not None):
+            raise ValueError("filters.group_id goes with a group export, and only with one")
+        if self.scope == "personal" and self.filters.oversight:
             raise ValueError("a personal export never uses oversight")
         return self
 

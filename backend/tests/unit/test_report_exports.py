@@ -1,6 +1,7 @@
 """Report export files (CSV and the minimal PDF writer) and the worker's export task,
 without a database or network."""
 
+import codecs
 import csv
 import io
 import re
@@ -10,6 +11,7 @@ from typing import Any
 
 import pytest
 from celery.exceptions import Retry
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from qrza import worker
 from qrza.core.storage import StorageError
@@ -84,7 +86,8 @@ def check_pdf(data: bytes) -> bytes:
 
 
 def rows(data: bytes) -> list[list[str]]:
-    return list(csv.reader(io.StringIO(data.decode("utf-8"), newline="")))
+    assert data.startswith(codecs.BOM_UTF8)  # so Excel reads it as UTF-8
+    return list(csv.reader(io.StringIO(data.decode("utf-8-sig"), newline="")))
 
 
 def test_a_csv_export_holds_each_table_and_neutralises_formulas() -> None:
@@ -131,6 +134,11 @@ def test_a_csv_export_holds_each_table_and_neutralises_formulas() -> None:
         ("@A1", "'@A1"),
         ("\tx", "'\tx"),
         ("\rx", "'\rx"),
+        ("\nx", "'\nx"),
+        ("  =cmd", "'  =cmd"),
+        (" \t@A1", "' \t@A1"),
+        ("\n+1", "'\n+1"),
+        ("  Rent", "  Rent"),
         ("-12.50", "-12.50"),
         ("-7", "-7"),
         ("Rent", "Rent"),
@@ -237,6 +245,59 @@ def test_storage_failures_are_retried_then_fail_the_export(
 def test_other_errors_fail_the_export_without_a_retry(monkeypatch: pytest.MonkeyPatch) -> None:
     async def broken(job: ExportJob) -> None:
         raise ValueError("bug")
+
+    failed: list[str] = []
+
+    async def fail(job: ExportJob, code: str) -> None:
+        failed.append(code)
+
+    monkeypatch.setattr(worker, "_export", broken)
+    monkeypatch.setattr(worker, "_export_failed", fail)
+    task = celery_app.tasks["qrza.build_export"]
+    asked: list[dict[str, Any]] = []
+    monkeypatch.setattr(task, "retry", lambda **options: asked.append(options))
+    assert task.apply(kwargs=KWARGS).state == "FAILURE"
+    assert (asked, failed) == ([], ["build_failed"])
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OperationalError("SELECT 1", {}, ConnectionResetError("closed")),
+        OperationalError("SELECT 1", {}, Exception("server closed the connection")),
+    ],
+)
+def test_transient_database_errors_are_retried_then_fail_the_export(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    async def failing(job: ExportJob) -> None:
+        raise error
+
+    failed: list[str] = []
+
+    async def fail(job: ExportJob, code: str) -> None:
+        failed.append(code)
+
+    monkeypatch.setattr(worker, "_export", failing)
+    monkeypatch.setattr(worker, "_export_failed", fail)
+    task = celery_app.tasks["qrza.build_export"]
+    asked: list[dict[str, Any]] = []
+
+    def retry(**options: Any) -> Retry:
+        asked.append(options)
+        return Retry(exc=options["exc"], when=options["countdown"])
+
+    monkeypatch.setattr(task, "retry", retry)
+    assert task.apply(kwargs=KWARGS, retries=4).state == "RETRY"
+    assert failed == []
+    assert task.apply(kwargs=KWARGS, retries=5).state == "SUCCESS"  # gave up
+    assert len(asked) == 1
+    assert failed == ["build_failed"]
+
+
+def test_other_database_errors_are_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def broken(job: ExportJob) -> None:
+        raise IntegrityError("INSERT", {}, Exception("duplicate key"))
 
     failed: list[str] = []
 

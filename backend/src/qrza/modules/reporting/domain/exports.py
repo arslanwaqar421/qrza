@@ -6,10 +6,14 @@ by the report's own tables: totals, by month and by category, then the people
 (workspace). Amounts are decimal text in the workspace currency, as the API
 writes them.
 
-CSV is UTF-8 with a header row per table and a blank line between tables. A
-cell a spreadsheet could take as a formula (starting with ``=``, ``+``, ``-``,
-``@``, a tab or a carriage return) gets a leading ``'``; amounts the server
-wrote (``-5.00``) are numbers, never formulas, and stay as they are.
+CSV is UTF-8, keeping every character (Urdu included), and starts with a byte
+order mark so Excel reads it as UTF-8; a header row per table and a blank line
+between tables. A cell a spreadsheet could take as a formula (starting, before
+or after any leading whitespace, with ``=``, ``+``, ``-``, ``@``, a tab, a
+carriage return or a line feed) gets a leading ``'``; amounts the server wrote
+(``-5.00``) are numbers, never formulas, and stay as they are.
+
+PDF is Latin-1 only (see ``pdf``): Urdu and other non-Latin text prints as ``?``.
 """
 
 import csv
@@ -34,8 +38,9 @@ from qrza.modules.reporting.domain.reports import (
 SCOPES = ("personal", "group", "workspace")
 CONTENT_TYPES = {"csv": "text/csv; charset=utf-8", "pdf": "application/pdf"}
 MAX_EXPORT_BYTES = 5 * 1024 * 1024
-# Exports one person may have queued or running in a workspace. One stuck for
-# longer than OPEN_EXPORT_MINUTES (a worker that died) no longer counts.
+# Exports one person may have queued or running in a workspace. One queued or
+# running for longer than OPEN_EXPORT_MINUTES (a worker that died) no longer
+# counts, is shown as failed with BUILD_TIMED_OUT and is never built.
 MAX_OPEN_EXPORTS = 3
 OPEN_EXPORT_MINUTES = 60
 DOWNLOAD_URL_SECONDS = 300
@@ -44,10 +49,11 @@ ACCESS_LOST = "access_lost"
 TOO_LARGE = "export_too_large"
 STORAGE_UNAVAILABLE = "storage_unavailable"
 BUILD_FAILED = "build_failed"
+BUILD_TIMED_OUT = "build_timed_out"
 
 Report = PersonalReport | GroupReport | WorkspaceReport
 
-_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\n")
 _NUMBER = re.compile(r"-?\d+(\.\d+)?")
 _PDF_COLUMN = 40  # widest PDF column, in characters
 
@@ -162,7 +168,8 @@ def report_tables(scope: str, report: Report) -> list[Table]:
 
 def safe_cell(value: str) -> str:
     """The cell, with a leading ``'`` if a spreadsheet could run it as a formula."""
-    if value.startswith(_FORMULA_START) and not _NUMBER.fullmatch(value):
+    starts = value.startswith(_FORMULA_START) or value.lstrip().startswith(_FORMULA_START)
+    if starts and not _NUMBER.fullmatch(value):
         return f"'{value}"
     return value
 
@@ -175,7 +182,7 @@ def to_csv(tables: list[Table]) -> bytes:
             writer.writerow([])
         for row in ((table.title,), table.header, *table.rows):
             writer.writerow([safe_cell(cell) for cell in row])
-    return out.getvalue().encode("utf-8")
+    return out.getvalue().encode("utf-8-sig")
 
 
 def _cell(value: str) -> str:

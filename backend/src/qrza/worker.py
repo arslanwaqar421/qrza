@@ -229,7 +229,18 @@ def check_uploaded_file(
         ) from None
 
 
-# Retries of an export build after object storage failed (same backoff as mail).
+# Serialization failure and deadlock: the transaction may pass when run again.
+_RETRYABLE_STATES = frozenset({"40001", "40P01"})
+
+
+def transient(error: BaseException) -> bool:
+    if isinstance(error, (OperationalError, InterfaceError, OSError)):
+        return True
+    return isinstance(error, DBAPIError) and sqlstate(error) in _RETRYABLE_STATES
+
+
+# Retries of an export build after object storage or the database failed in a
+# way that may pass (same backoff as mail).
 EXPORT_MAX_RETRIES = 5
 
 
@@ -256,19 +267,26 @@ def build_report_export(
     self: Task[..., None], export_id: str, user_id: str, workspace_id: str
 ) -> None:
     """Build one report export as its requester (queued by the API once the
-    request committed). Storage errors are retried with backoff; after the last
-    one, or any other error, the export is marked failed. Only ids travel,
-    hidden all the same."""
+    request committed). Storage errors and transient database errors (a lost
+    connection, a serialization failure or deadlock) are retried with backoff;
+    after the last one, or any other error, the export is marked failed. Only
+    ids travel, hidden all the same."""
     job = ExportJob(uuid.UUID(export_id), uuid.UUID(user_id), uuid.UUID(workspace_id))
     retries: int = self.request.retries
     try:
         asyncio.run(_export(job))
-    except StorageError as error:
+    except Exception as error:
+        storage = isinstance(error, StorageError)
+        if not (storage or transient(error)):
+            asyncio.run(_export_failed(job, BUILD_FAILED))
+            raise
+        # A database error's text can hold SQL and values: only its type is logged.
+        detail = str(error) if storage else type(error).__name__
         if retries >= EXPORT_MAX_RETRIES:
-            log.error("export_gave_up", error=str(error), attempts=retries + 1)
-            asyncio.run(_export_failed(job, STORAGE_UNAVAILABLE))
+            log.error("export_gave_up", error=detail, attempts=retries + 1)
+            asyncio.run(_export_failed(job, STORAGE_UNAVAILABLE if storage else BUILD_FAILED))
             return
-        log.warning("export_retrying", error=str(error), attempt=retries + 1)
+        log.warning("export_retrying", error=detail, attempt=retries + 1)
         hidden: dict[str, Any] = {"argsrepr": "()", "kwargsrepr": "{...}"}
         raise self.retry(
             exc=error,
@@ -276,22 +294,11 @@ def build_report_export(
             max_retries=EXPORT_MAX_RETRIES,
             **hidden,
         ) from None
-    except Exception:
-        asyncio.run(_export_failed(job, BUILD_FAILED))
-        raise
 
 
 # Retries of a recurring occurrence after a database or connection error (same
 # backoff as mail); a business refusal is counted by ``post_due`` instead.
 RECURRING_MAX_RETRIES = 5
-# Serialization failure and deadlock: the transaction may pass when run again.
-_RETRYABLE_STATES = frozenset({"40001", "40P01"})
-
-
-def transient(error: BaseException) -> bool:
-    if isinstance(error, (OperationalError, InterfaceError, OSError)):
-        return True
-    return isinstance(error, DBAPIError) and sqlstate(error) in _RETRYABLE_STATES
 
 
 def _recurring_sessions(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:

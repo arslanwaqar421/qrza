@@ -5,6 +5,10 @@ so nothing is embedded. It is Latin-1 (WinAnsi): any other character prints as
 ``?`` and control characters as spaces; lines longer than a page is wide are
 cut. Strings are escaped, and the cross-reference table gives each object's
 exact byte offset.
+
+Known limitation: with no embedded font, Urdu (and any other non-Latin-1) text,
+such as a person's or category's name, prints as ``?`` in a PDF export. The
+CSV export keeps full Unicode.
 """
 
 PAGE_WIDTH, PAGE_HEIGHT = 595, 842  # A4, in points

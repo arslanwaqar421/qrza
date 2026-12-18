@@ -1,6 +1,8 @@
 """Report exports through the API and the worker's build, against the real database,
 with object storage and the build queue faked; and the table's row-level security."""
 
+import asyncio
+import codecs
 import csv
 import io
 import uuid
@@ -21,9 +23,9 @@ from qrza.modules.reporting.public import ExportJob, build_export, fail_export
 from qrza.modules.reporting.service import exports as exports_service
 
 from ..unit.test_report_exports import check_pdf
-from .helpers import Sessions, run
-from .test_groups_api import Api, Person, Team, api, codes, create_group, team
-from .test_reports_api import EARLIER, TODAY, month, scenario
+from .helpers import FOOD, Sessions, run
+from .test_groups_api import Api, Person, Team, add, api, codes, create_group, team
+from .test_reports_api import EARLIER, TODAY, created, expense, month, scenario
 from .test_uploads_api import FakeStorage
 
 pytestmark = pytest.mark.integration
@@ -64,7 +66,15 @@ def fakes(api: Api) -> Fakes:
     return found
 
 
-async def ask(api: Api, team: Team, who: Person, **body: Any) -> httpx2.Response:
+FILTERS = ("group_id", "from", "to", "oversight")
+
+
+async def ask(api: Api, team: Team, who: Person, **given: Any) -> httpx2.Response:
+    """Ask for an export: group_id, from, to and oversight go in ``filters``."""
+    body = {k: v for k, v in given.items() if k not in FILTERS}
+    filters = {k: v for k, v in given.items() if k in FILTERS}
+    if filters:
+        body["filters"] = filters
     return await api.call("POST", f"{team.path}/exports", who, body)
 
 
@@ -88,6 +98,11 @@ async def status(api: Api, team: Team, who: Person, job: ExportJob) -> dict[str,
 
 def key(team: Team, job: ExportJob, ext: str) -> str:
     return f"exports/ws/{team.ws}/{job.export_id}.{ext}"
+
+
+def csv_rows(data: bytes) -> list[list[str]]:
+    assert data.startswith(codecs.BOM_UTF8)
+    return list(csv.reader(io.StringIO(data.decode("utf-8-sig"), newline="")))
 
 
 def table(rows: list[list[str]], title: str) -> list[list[str]]:
@@ -119,7 +134,7 @@ async def test_a_csv_export_is_requested_built_and_downloaded(
     stored = fakes.storage.objects[key(team, job, "csv")]
     assert set(fakes.storage.objects) == {key(team, job, "csv")}
     assert stored.content_type == CSV_TYPE
-    rows = list(csv.reader(io.StringIO(stored.data.decode("utf-8"), newline="")))
+    rows = csv_rows(stored.data)
     assert table(rows, "Report") == [
         ["field", "value"],
         ["scope", "personal"],
@@ -230,7 +245,7 @@ async def test_exports_are_refused_as_the_reports_are(api: Api, team: Team, fake
         "POST",
         f"/workspaces/{elsewhere}/exports",
         team.outsider,
-        {"scope": "group", "group_id": group, "format": "csv", "oversight": True},
+        {"scope": "group", "format": "csv", "filters": {"group_id": group, "oversight": True}},
     )
     assert codes(crossed) == [(404, "not_found")]
     assert len(fakes.queue.queued) == 3
@@ -238,23 +253,29 @@ async def test_exports_are_refused_as_the_reports_are(api: Api, team: Team, fake
 
 PERSONAL = {"scope": "personal", "format": "csv"}
 INVALID, BAD_PERIOD = (422, "validation_failed"), (422, "invalid_period")
+GROUP_ID = str(uuid.uuid4())
 
 
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
         ({"scope": "group", "format": "csv"}, INVALID),
-        ({**PERSONAL, "group_id": str(uuid.uuid4())}, INVALID),
-        ({**PERSONAL, "oversight": True}, INVALID),
-        ({**PERSONAL, "oversight": "yes"}, INVALID),
+        ({"scope": "group", "format": "csv", "group_id": GROUP_ID}, INVALID),  # not in filters
+        ({**PERSONAL, "filters": {"group_id": GROUP_ID}}, INVALID),
+        ({**PERSONAL, "filters": {"oversight": True}}, INVALID),
+        ({**PERSONAL, "filters": {"oversight": "yes"}}, INVALID),
+        ({**PERSONAL, "filters": {"currency": "USD"}}, INVALID),
+        ({**PERSONAL, "filters": "all"}, INVALID),
+        ({**PERSONAL, "filters": None}, INVALID),
+        ({**PERSONAL, "from": "2026-03-01"}, INVALID),  # not in filters
         ({**PERSONAL, "format": "xlsx"}, INVALID),
         ({**PERSONAL, "scope": "everything"}, INVALID),
         ({**PERSONAL, "object_key": "x"}, INVALID),
-        ({**PERSONAL, "from": "yesterday"}, INVALID),
+        ({**PERSONAL, "filters": {"from": "yesterday"}}, INVALID),
         ({"format": "csv"}, INVALID),
-        ({**PERSONAL, "from": "2026-03-02", "to": "2026-03-01"}, BAD_PERIOD),
-        ({**PERSONAL, "from": "2024-12-31", "to": "2026-01-01"}, BAD_PERIOD),
-        ({"scope": "workspace", "format": "pdf", "to": "9999-12-31"}, BAD_PERIOD),
+        ({**PERSONAL, "filters": {"from": "2026-03-02", "to": "2026-03-01"}}, BAD_PERIOD),
+        ({**PERSONAL, "filters": {"from": "2024-12-31", "to": "2026-01-01"}}, BAD_PERIOD),
+        ({"scope": "workspace", "format": "pdf", "filters": {"to": "9999-12-31"}}, BAD_PERIOD),
     ],
 )
 async def test_bad_requests_are_refused(
@@ -313,6 +334,37 @@ async def test_an_export_fails_when_access_was_lost_before_the_build(
     assert tuple(row) == ("failed", "access_lost")
 
 
+async def test_an_export_fails_when_the_requester_left_the_group(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    group = await create_group(api, team, team.member, "Weekend")
+    await add(api, team, group, team.member, team.other)
+    job = await requested(api, team, fakes, team.other, scope="group", group_id=group, format="csv")
+    left = await api.call("POST", f"{team.path}/groups/{group}/leave", team.other)
+    assert left.status_code == 204, left.text
+
+    assert await build_export(app_sessions, fakes.storage, job) == "failed"
+    assert fakes.storage.objects == {}
+    found = await status(api, team, team.other, job)  # still in the workspace
+    assert (found["status"], found["error_code"]) == ("failed", "access_lost")
+
+
+async def test_a_csv_export_quotes_a_name_a_spreadsheet_could_run(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    sneaky = await api.person("=HYPERLINK(1)")
+    await api.join(team.ws, team.owner, sneaky, "member")
+    group = await create_group(api, team, team.member, "Flat")
+    await add(api, team, group, team.member, sneaky)
+    m = team.member
+    await created(api, team, group, m, expense({m: "100.00"}, [m, sneaky], "100.00", TODAY, FOOD))
+    job = await requested(api, team, fakes, m, scope="group", group_id=group, format="csv")
+    assert await build_export(app_sessions, fakes.storage, job) == "ready"
+    people = table(csv_rows(fakes.storage.objects[key(team, job, "csv")].data), "People")
+    assert ["'=HYPERLINK(1)", "0.00", "50.00", "-50.00"] in people
+    assert "=HYPERLINK(1)" not in [row[0] for row in people]
+
+
 async def test_an_export_over_the_size_cap_fails(
     api: Api, team: Team, fakes: Fakes, app_sessions: Sessions, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -361,6 +413,83 @@ async def test_an_expired_export_has_no_link(
         )
     found = await status(api, team, team.member, job)
     assert (found["status"], found["download_url"]) == ("expired", None)
+
+
+async def backdate(seed: AsyncEngine, job: ExportJob, minutes: int) -> None:
+    async with seed.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(
+            text(
+                "UPDATE qrza.report_exports"
+                " SET created_at = now() - make_interval(mins => :minutes) WHERE id = :id"
+            ),
+            {"id": job.export_id, "minutes": minutes},
+        )
+
+
+async def test_an_export_open_for_over_an_hour_shows_failed_and_is_never_built(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    queued = await requested(api, team, fakes, team.member, scope="personal", format="csv")
+    running = await requested(api, team, fakes, team.member, scope="personal", format="pdf")
+    fakes.storage.failing = True
+    with pytest.raises(StorageError):
+        await build_export(app_sessions, fakes.storage, running)
+    fakes.storage.failing = False
+    recent = await requested(api, team, fakes, team.member, scope="personal", format="csv")
+    for job in (queued, running):
+        await backdate(seed, job, 61)
+    await backdate(seed, recent, 59)
+
+    for job in (queued, running):
+        found = await status(api, team, team.member, job)
+        assert (found["status"], found["error_code"]) == ("failed", "build_timed_out")
+        assert found["download_url"] is None
+    assert (await status(api, team, team.member, recent))["status"] == "queued"
+    # They no longer count toward the cap either.
+    await requested(api, team, fakes, team.member, scope="personal", format="pdf")
+
+    for job in (queued, running):
+        assert await build_export(app_sessions, fakes.storage, job) == "failed"
+        assert await build_export(app_sessions, fakes.storage, job) is None
+    assert fakes.storage.objects == {}
+    stored = await run(
+        app_sessions,
+        "SELECT status, error_code, finished_at IS NOT NULL AS finished FROM report_exports"
+        " WHERE id IN (:a, :b)",
+        user=team.member.id,
+        workspace=team.id,
+        a=queued.export_id,
+        b=running.export_id,
+    )
+    assert [tuple(row) for row in stored] == [("failed", "build_timed_out", True)] * 2
+    assert await build_export(app_sessions, fakes.storage, recent) == "ready"
+
+
+async def test_a_duplicate_delivery_of_a_running_export_is_harmless(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    job = await requested(api, team, fakes, team.member, scope="personal", format="csv")
+    fakes.storage.failing = True
+    with pytest.raises(StorageError):
+        await build_export(app_sessions, fakes.storage, job)
+    fakes.storage.failing = False
+    assert (await status(api, team, team.member, job))["status"] == "running"
+
+    results = await asyncio.gather(
+        build_export(app_sessions, fakes.storage, job),
+        build_export(app_sessions, fakes.storage, job),
+    )
+    assert sorted(map(str, results)) == ["None", "ready"]
+    assert set(fakes.storage.objects) == {key(team, job, "csv")}
+    stored = await run(
+        app_sessions,
+        "SELECT id, status FROM report_exports",
+        user=team.member.id,
+        workspace=team.id,
+    )
+    assert [tuple(row) for row in stored] == [(job.export_id, "ready")]
+    assert (await status(api, team, team.member, job))["status"] == "ready"
 
 
 async def test_open_exports_are_capped_per_person(

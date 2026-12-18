@@ -2,15 +2,16 @@
 (active workspace members only; anyone else gets the same 404 as for a
 workspace that does not exist):
 
-- ``POST /exports`` {scope, format, group_id?, from?, to?, oversight?} -> 202
+- ``POST /exports`` {scope, format, filters?: {group_id?, from?, to?, oversight?}} -> 202
   {export_id}: a CSV or PDF of the personal, group or workspace report,
   refused exactly as that report would be (422 invalid_period, 404 not_found
   for a group the caller cannot open, 403 forbidden for the workspace report
   or oversight of anyone but an Owner or Admin) and 429 too_many_exports with
   3 queued or running already. The worker then builds it as the caller.
 - ``GET /exports/{export_id}`` -> 200: where it is (queued, running, ready,
-  failed with an error_code, or expired a day after it was ready) and, while
-  ready, a 5-minute download link served as an attachment named
+  failed with an error_code, build_timed_out for one queued or running over an
+  hour, or expired a day after it was ready) and, while ready, a 5-minute
+  download link served as an attachment named
   ``qrza-report-{scope}-{from}-{to}.{csv|pdf}``. Only the requester finds it;
   anyone else gets 404.
 
@@ -72,15 +73,16 @@ async def request_export(
     user = str(scope.user_id)
     await _limit(request, RateRule("export:user", user, EXPORTS_PER_HOUR, HOUR_SECONDS))
     try:
-        period = report_period(body.date_from, body.date_to, today())
+        filters = body.filters
+        period = report_period(filters.date_from, filters.date_to, today())
         job = await exports.request_export(
             scope,
             exports.ExportAsk(
                 scope=body.scope,
                 file_format=body.format,
-                group_id=body.group_id,
+                group_id=filters.group_id,
                 period=period,
-                oversight=body.oversight,
+                oversight=filters.oversight,
             ),
         )
     except (ReportError, GroupsError) as error:
