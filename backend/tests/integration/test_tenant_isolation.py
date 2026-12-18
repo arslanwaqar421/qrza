@@ -437,6 +437,8 @@ OWNER_ROWS = (
     "UPDATE qrza.ownership_transfers SET status = 'cancelled' WHERE workspace_id = :ws",
     "INSERT INTO qrza.files (workspace_id, purpose, content_type, size_bytes)"
     " VALUES (:ws, 'expense_receipt', 'image/jpeg', 1024)",
+    "INSERT INTO qrza.report_exports (workspace_id, scope, format, filters)"
+    " VALUES (:ws, 'workspace', 'pdf', '{\"oversight\": false}')",
 )
 
 
@@ -583,6 +585,7 @@ async def test_every_table_has_rows_for_each_tenant(
         "expense_comments",
         "recurring_expenses",
         "recurring_occurrences",
+        "report_exports",
     }
     for t in world.values():
         async with seed.connect() as conn:
@@ -1014,6 +1017,13 @@ INSERTS = {
         COMMENT,
         {"actor": P0002, "workspace": P0002, "parent": P0002},
         lambda t: {"p": t.expense},
+    ),
+    # The guard sets the requester to the caller; only active members of the
+    # current workspace ask for exports, in it.
+    "report_exports": InsertCase(
+        "INSERT INTO qrza.report_exports (workspace_id, scope, format, filters)"
+        " VALUES (:ws, 'personal', 'csv', '{}')",
+        {"actor": DENIED, "workspace": DENIED},
     ),
 }
 NOT_INSERTED = {

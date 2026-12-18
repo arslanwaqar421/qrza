@@ -69,8 +69,9 @@ defaults to `local`. Staging and production also need, among others:
   reverse proxy in front of RustFS should add `X-Content-Type-Options: nosniff`
   to every response, so browsers never guess a download's type. Clients
   upload under `uploads/` and the worker copies each file out of there before
-  checking it; `python -m qrza.cli bootstrap-storage` sets a lifecycle rule
-  that expires `uploads/` after a day (if the storage does not support
+  checking it; the worker writes report exports under `exports/`.
+  `python -m qrza.cli bootstrap-storage` sets lifecycle rules that expire
+  `uploads/` and `exports/` after a day (if the storage does not support
   lifecycle rules it logs a warning, and leftovers must be cleaned by hand).
   Known follow-up: expired or never-completed upload rows in `qrza.files` are
   not deleted yet; no maintenance job removes them.

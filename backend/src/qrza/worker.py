@@ -1,6 +1,7 @@
 """Celery application shared by the worker and beat containers (SAD section 7.1).
 
-Start a worker with ``celery -A qrza.worker worker -Q critical,notifications,files,scheduled``
+Start a worker with
+``celery -A qrza.worker worker -Q critical,notifications,files,reports,scheduled``
 and the scheduler with ``celery -A qrza.worker beat``.
 """
 
@@ -45,6 +46,15 @@ from qrza.modules.recurring.public import (
     post_due,
 )
 from qrza.modules.recurring.public import QUEUE as RECURRING_QUEUE
+from qrza.modules.reporting.public import (
+    BUILD_FAILED,
+    BUILD_TASK,
+    EXPORT_QUEUE,
+    STORAGE_UNAVAILABLE,
+    ExportJob,
+    build_export,
+    fail_export,
+)
 
 QUEUES = ("critical", "notifications", "files", "reports", "scheduled")
 
@@ -69,6 +79,7 @@ celery_app.conf.update(
         CHECK_TASK: {"queue": CHECK_QUEUE},
         RUN_TASK: {"queue": RECURRING_QUEUE},
         OCCURRENCE_TASK: {"queue": RECURRING_QUEUE},
+        BUILD_TASK: {"queue": EXPORT_QUEUE},
     },
     beat_schedule={
         "recurring-expenses": {
@@ -216,6 +227,58 @@ def check_uploaded_file(
             max_retries=CHECK_MAX_RETRIES,
             **hidden,
         ) from None
+
+
+# Retries of an export build after object storage failed (same backoff as mail).
+EXPORT_MAX_RETRIES = 5
+
+
+async def _export(job: ExportJob) -> None:
+    engine = create_engine(settings)
+    try:
+        await build_export(
+            create_session_factory(engine), S3ObjectStorage.from_settings(settings), job
+        )
+    finally:
+        await engine.dispose()
+
+
+async def _export_failed(job: ExportJob, code: str) -> None:
+    engine = create_engine(settings)
+    try:
+        await fail_export(create_session_factory(engine), job, code)
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(name=BUILD_TASK, bind=True, max_retries=EXPORT_MAX_RETRIES, ignore_result=True)
+def build_report_export(
+    self: Task[..., None], export_id: str, user_id: str, workspace_id: str
+) -> None:
+    """Build one report export as its requester (queued by the API once the
+    request committed). Storage errors are retried with backoff; after the last
+    one, or any other error, the export is marked failed. Only ids travel,
+    hidden all the same."""
+    job = ExportJob(uuid.UUID(export_id), uuid.UUID(user_id), uuid.UUID(workspace_id))
+    retries: int = self.request.retries
+    try:
+        asyncio.run(_export(job))
+    except StorageError as error:
+        if retries >= EXPORT_MAX_RETRIES:
+            log.error("export_gave_up", error=str(error), attempts=retries + 1)
+            asyncio.run(_export_failed(job, STORAGE_UNAVAILABLE))
+            return
+        log.warning("export_retrying", error=str(error), attempt=retries + 1)
+        hidden: dict[str, Any] = {"argsrepr": "()", "kwargsrepr": "{...}"}
+        raise self.retry(
+            exc=error,
+            countdown=mail_retry_countdown(retries),
+            max_retries=EXPORT_MAX_RETRIES,
+            **hidden,
+        ) from None
+    except Exception:
+        asyncio.run(_export_failed(job, BUILD_FAILED))
+        raise
 
 
 # Retries of a recurring occurrence after a database or connection error (same

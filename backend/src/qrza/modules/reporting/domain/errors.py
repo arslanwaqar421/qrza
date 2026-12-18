@@ -21,3 +21,15 @@ class ReportForbiddenError(ReportError):
     status = 403
     code = "forbidden"
     message = "Only the workspace owner and admins can read the workspace report."
+
+
+class ExportNotFoundError(ReportError):
+    status = 404
+    code = "not_found"
+    message = "Not found."
+
+
+class TooManyExportsError(ReportError):
+    status = 429
+    code = "too_many_exports"
+    message = "Wait for your other exports to finish first."

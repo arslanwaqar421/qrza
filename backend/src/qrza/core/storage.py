@@ -27,6 +27,9 @@ _NOT_FOUND = (404, "404", "NoSuchKey", "NotFound")
 # so anything left there is expired by the bucket's lifecycle rule.
 UPLOADS_PREFIX = "uploads/"
 UPLOADS_EXPIRE_DAYS = 1
+# Report exports are written here by the worker and served for a day.
+EXPORTS_PREFIX = "exports/"
+EXPORTS_EXPIRE_DAYS = 1
 _UNSUPPORTED = ("NotImplemented", "NotSupported", "MethodNotAllowed")
 
 log = get_logger(__name__)
@@ -56,6 +59,9 @@ class ObjectStorage(Protocol):
 
     def presign_get(self, key: str, content_type: str, filename: str, expires_seconds: int) -> str:
         """A download of ``key`` served as ``content_type``, as an attachment."""
+
+    def put(self, key: str, data: bytes, content_type: str) -> None:
+        """Store ``data`` at ``key`` as ``content_type``, replacing what is there."""
 
     def head(self, key: str) -> StoredObject | None:
         """The stored object's size and type; None if there is none."""
@@ -101,13 +107,14 @@ def ensure_bucket(settings: Settings, client: "S3Client | None" = None) -> bool:
             raise
         client.create_bucket(Bucket=settings.s3_bucket)
         created = True
-    _expire_uploads(client, settings.s3_bucket)
+    _set_lifecycle(client, settings.s3_bucket)
     return created
 
 
-def _expire_uploads(client: "S3Client", bucket: str) -> None:
-    """Expire what is left under ``uploads/`` after a day: uploads never
-    completed, refused, or whose cleanup failed. Setting it again replaces it."""
+def _set_lifecycle(client: "S3Client", bucket: str) -> None:
+    """Expire what is left under ``uploads/`` after a day (uploads never
+    completed, refused, or whose cleanup failed) and report exports under
+    ``exports/`` after a day. Setting it again replaces it."""
     try:
         client.put_bucket_lifecycle_configuration(
             Bucket=bucket,
@@ -118,7 +125,13 @@ def _expire_uploads(client: "S3Client", bucket: str) -> None:
                         "Filter": {"Prefix": UPLOADS_PREFIX},
                         "Status": "Enabled",
                         "Expiration": {"Days": UPLOADS_EXPIRE_DAYS},
-                    }
+                    },
+                    {
+                        "ID": "expire-exports",
+                        "Filter": {"Prefix": EXPORTS_PREFIX},
+                        "Status": "Enabled",
+                        "Expiration": {"Days": EXPORTS_EXPIRE_DAYS},
+                    },
                 ]
             },
         )
@@ -181,6 +194,16 @@ class S3ObjectStorage:
             },
             ExpiresIn=expires_seconds,
         )
+
+    def put(self, key: str, data: bytes, content_type: str) -> None:
+        try:
+            self._internal.put_object(
+                Bucket=self._bucket, Key=key, Body=data, ContentType=content_type
+            )
+        except ClientError as error:
+            raise StorageError(_code(error)) from None
+        except BotoCoreError as error:
+            raise StorageError(type(error).__name__) from None
 
     def head(self, key: str) -> StoredObject | None:
         try:

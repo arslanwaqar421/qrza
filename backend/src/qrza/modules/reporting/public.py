@@ -2,9 +2,36 @@
 
 Other modules may import only from this file, never from reporting.api, .service,
 .domain or .repo. ``router`` serves the reports under
-/api/v1/workspaces/{workspace_id}/reports.
+/api/v1/workspaces/{workspace_id}/reports and ``exports_router`` their CSV and
+PDF exports under .../exports. The app puts an ``ExportQueue`` on
+``app.state.export_builds``; the worker runs ``build_export`` for each
+``qrza.build_export`` task (on the ``reports`` queue) and ``fail_export`` once
+it gives up on one.
 """
 
+from qrza.modules.reporting.api.exports import router as exports_router
 from qrza.modules.reporting.api.routes import router
+from qrza.modules.reporting.domain.exports import BUILD_FAILED, STORAGE_UNAVAILABLE
+from qrza.modules.reporting.service.exports import (
+    BUILD_TASK,
+    EXPORT_QUEUE,
+    CeleryExportQueue,
+    ExportJob,
+    ExportQueue,
+    build_export,
+    fail_export,
+)
 
-__all__ = ["router"]
+__all__ = [
+    "BUILD_FAILED",
+    "BUILD_TASK",
+    "EXPORT_QUEUE",
+    "STORAGE_UNAVAILABLE",
+    "CeleryExportQueue",
+    "ExportJob",
+    "ExportQueue",
+    "build_export",
+    "exports_router",
+    "fail_export",
+    "router",
+]
