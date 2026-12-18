@@ -455,6 +455,39 @@ async def test_idempotency_key_posts_once(app_sessions: Sessions, team: Team) ->
         await settle(app_sessions, team, team.bilal, debt, "100.00", key="k1")
 
 
+async def test_viewers_neither_record_nor_answer_settlements(
+    app_sessions: Sessions, team: Team
+) -> None:
+    """A Viewer on a debt, as debtor or as recipient, cannot record or move a payment."""
+    await set_policy(app_sessions, team, "recipient_confirmation")
+    owes = Draft(
+        amount="200.00",
+        payers={team.ali: "200.00"},
+        shares={team.ali: "100.00", team.viewer: "100.00"},
+        debts=[(team.viewer, team.ali, "100.00")],
+    )
+    [viewer_owes] = await debts_of(
+        app_sessions, team, team.ali, await post_expense(app_sessions, team, team.ali, owes)
+    )
+    with pytest.raises(DBAPIError, match="row-level security"):
+        await settle(app_sessions, team, team.viewer, viewer_owes, "10.00")
+
+    owed = Draft(
+        amount="200.00",
+        payers={team.viewer: "200.00"},
+        shares={team.viewer: "100.00", team.bilal: "100.00"},
+        debts=[(team.bilal, team.viewer, "100.00")],
+    )
+    [viewer_owed] = await debts_of(
+        app_sessions, team, team.ali, await post_expense(app_sessions, team, team.ali, owed)
+    )
+    pending = await settle(app_sessions, team, team.bilal, viewer_owed, "10.00")
+    assert pending.status == "pending"
+    for to in ("completed", "rejected"):
+        with pytest.raises(DBAPIError, match="row-level security"):
+            await respond(app_sessions, team, team.viewer, pending.id, to)
+
+
 async def test_confirmation_policy_state_machine(app_sessions: Sessions, team: Team) -> None:
     await set_policy(app_sessions, team, "recipient_confirmation")
     expense = await post_expense(app_sessions, team, team.ali, dinner(team))
