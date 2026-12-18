@@ -7,10 +7,11 @@ they vanish at COMMIT or ROLLBACK, before PgBouncer hands the server connection 
 another client. Row-level security policies read them through ``app.*`` functions.
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Protocol
 from uuid import UUID, uuid4
 
 from sqlalchemy import MetaData, text
@@ -66,8 +67,25 @@ def _statement_name() -> str:
     return f"__asyncpg_{uuid4()}__"
 
 
-def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
-    return async_sessionmaker(engine, expire_on_commit=False)
+_COMMIT_HOOKS = "qrza.commit_hooks"
+
+AfterCommit = Callable[[], Awaitable[None]]
+
+
+class CommitHook(Protocol):
+    async def __call__(self, session: AsyncSession, context: "TenantContext") -> AfterCommit | None:
+        """Runs last inside a ``tenant_session`` transaction that is about to commit;
+        returns what to run once it has committed, if anything. What it returns must
+        not raise: the transaction is already committed by then."""
+
+
+def create_session_factory(
+    engine: AsyncEngine, commit_hooks: Sequence[CommitHook] = ()
+) -> async_sessionmaker[AsyncSession]:
+    """Sessions whose ``tenant_session`` runs ``commit_hooks`` around each commit."""
+    return async_sessionmaker(
+        engine, expire_on_commit=False, info={_COMMIT_HOOKS: tuple(commit_hooks)}
+    )
 
 
 class AccessMode(StrEnum):
@@ -115,10 +133,21 @@ async def tenant_session(
     Do not call ``session.commit()`` inside the block: it ends the transaction, and the
     tenant context with it, so the rest of the block runs with no identity and RLS
     returns nothing (fails closed).
+
+    The factory's commit hooks run after the block, still inside the transaction,
+    and what they return runs once it has committed (never after a rollback).
     """
+    after: list[AfterCommit] = []
     async with factory() as session, session.begin():
         await apply_tenant_context(session, context)
         yield session
+        hooks: tuple[CommitHook, ...] = session.info.get(_COMMIT_HOOKS, ())
+        for hook in hooks:
+            then = await hook(session, context)
+            if then is not None:
+                after.append(then)
+    for then in after:
+        await then()
 
 
 class UnsafeDatabaseRoleError(RuntimeError):
