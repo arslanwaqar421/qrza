@@ -128,12 +128,16 @@ export function describeError(error: unknown): string {
     validation_failed: "Some of the details aren't valid.",
     version_conflict: "Someone changed this since you opened it. Reload and try again.",
     settlements_exist: "Money has already been settled against this expense, so it can't be changed.",
-    group_archived: "The group is archived, so its expenses can't be changed.",
+    group_archived: "The group is archived, so nothing in it can be changed.",
     expense_reversed: "This expense has already been reversed.",
     settlement_exceeds_outstanding: "That's more than is still owed, counting payments waiting for confirmation.",
     settlement_not_pending: "This payment has already been answered or cancelled.",
     debt_not_open: "This debt is already settled.",
-    idempotency_key_reused: "That payment was already recorded. Reload the page to see it.",
+    debt_not_found: "That debt doesn't exist or you can't see it.",
+    invalid_settlement: "That payment isn't valid for this debt.",
+    not_settlement_recipient: "Only the person receiving this payment can answer it.",
+    not_settlement_payer: "Only the person who recorded this payment can cancel it.",
+    idempotency_key_reused: "An earlier try was already recorded with other details. Check the payments first.",
   };
   return messages[error.code] ?? error.detail ?? "Something went wrong. Try again.";
 }

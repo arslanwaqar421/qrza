@@ -24,3 +24,22 @@ export function trimDecimal(text: string): string {
   if (!text.includes(".")) return text;
   return text.replace(/0+$/, "").replace(/\.$/, "");
 }
+
+/**
+ * An amount with at most two decimals (e.g. "1200.5") as a count of minor units
+ * (120050), for exact sums; null when it is not such an amount.
+ */
+export function toMinor(decimal: string): bigint | null {
+  const match = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(decimal.trim());
+  if (!match) return null;
+  const [, minus, whole, fraction = ""] = match;
+  const minor = BigInt(whole + fraction.padEnd(2, "0"));
+  return minus ? -minor : minor;
+}
+
+/** Minor units back to a decimal with two places, e.g. 120050 -> "1200.50". */
+export function fromMinor(minor: bigint): string {
+  const negative = minor < BigInt(0);
+  const digits = (negative ? -minor : minor).toString().padStart(3, "0");
+  return `${negative ? "-" : ""}${digits.slice(0, -2)}.${digits.slice(-2)}`;
+}

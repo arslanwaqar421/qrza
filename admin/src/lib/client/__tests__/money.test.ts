@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatAmount, trimDecimal } from "../money";
+import { formatAmount, fromMinor, toMinor, trimDecimal } from "../money";
 
 describe("formatAmount", () => {
   it.each([
@@ -32,5 +32,30 @@ describe("trimDecimal", () => {
     ["33.3333", "33.3333"],
   ])("%s -> %s", (input, output) => {
     expect(trimDecimal(input)).toBe(output);
+  });
+});
+
+describe("toMinor and fromMinor", () => {
+  it.each([
+    ["1200.00", "120000"],
+    ["1200.5", "120050"],
+    ["12", "1200"],
+    ["-0.07", "-7"],
+    ["9999999999999999.99", "999999999999999999"],
+  ])("%s", (input, minor) => {
+    expect(toMinor(input)?.toString()).toBe(minor);
+  });
+
+  it.each(["1.234", "1e5", "", "1,500"])("is null for %j", (input) => {
+    expect(toMinor(input)).toBeNull();
+  });
+
+  it.each([
+    ["120000", "1200.00"],
+    ["7", "0.07"],
+    ["-150", "-1.50"],
+    ["0", "0.00"],
+  ])("%s back to %s", (minor, text) => {
+    expect(fromMinor(BigInt(minor))).toBe(text);
   });
 });

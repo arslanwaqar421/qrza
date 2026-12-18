@@ -326,6 +326,22 @@ describe("/api/bff proxy", () => {
     ]);
   });
 
+  it("forwards no Idempotency-Key for a POST without one or with a character outside its form", async () => {
+    const api = mockApi(() => json(201, {}));
+    const cookies = { qrza_at: "a" };
+    const post = (headers: Record<string, string>) =>
+      proxyPost(
+        request("/api/bff/settlements", { method: "POST", cookies, headers: { ...WRITE, ...headers }, body: "{}" }),
+        params(["settlements"]),
+      );
+    await post({});
+    await post({ "idempotency-key": "0b6f3c2e8d1a4f5b9c7e2a4d6f8b1c3%" });
+    expect(api.requests.map((call) => [call.method, new Headers(call.init.headers).get("idempotency-key")])).toEqual([
+      ["POST", null],
+      ["POST", null],
+    ]);
+  });
+
   it("refuses an auth path, a traversal and a cross-site write", async () => {
     const api = mockApi(() => json(200, {}));
     const cookies = { qrza_at: "a", qrza_rt: "r" };

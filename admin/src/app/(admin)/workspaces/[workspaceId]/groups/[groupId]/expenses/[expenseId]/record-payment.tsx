@@ -3,12 +3,14 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
-import { api } from "@/lib/client/api";
+import { api, ApiError } from "@/lib/client/api";
 import { useCanRecordExpense, useParticipantNames } from "@/lib/client/group";
+import { newIdempotencyKey } from "@/lib/client/ids";
 import { SETTLEMENT_METHOD_LABEL } from "@/lib/client/labels";
-import { formatAmount } from "@/lib/client/money";
+import { formatAmount, fromMinor, toMinor } from "@/lib/client/money";
 import { useAccount } from "@/lib/client/session";
-import type { Expense, ExpenseDebt, Settlement, SettlementMethod } from "@/lib/client/types";
+import type { Expense, ExpenseDebt, Page, Settlement, SettlementMethod } from "@/lib/client/types";
+import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
 const PAYABLE = new Set(["open", "partially_settled"]);
@@ -41,6 +43,7 @@ export function RecordPayment({ expense, onRecorded }: { expense: Expense; onRec
           currency={expense.amount.currency}
           name={name}
           onStart={() => setDone(null)}
+          onStale={onRecorded}
           onRecorded={(message) => {
             setDone(message);
             onRecorded();
@@ -56,12 +59,14 @@ function PaymentForm({
   currency,
   name,
   onStart,
+  onStale,
   onRecorded,
 }: {
   debts: ExpenseDebt[];
   currency: string;
   name: (id: string) => string;
   onStart: () => void;
+  onStale: () => void;
   onRecorded: (message: string) => void;
 }) {
   const { workspace } = useWorkspace();
@@ -71,12 +76,19 @@ function PaymentForm({
   const [method, setMethod] = useState("");
   const [note, setNote] = useState("");
   // One key per payment: a retry of the same request is replayed, never recorded twice.
-  const [key, setKey] = useState(() => crypto.randomUUID());
+  const [key, setKey] = useState(newIdempotencyKey);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
 
   const debt = debts.find((d) => d.id === debtId) ?? debts[0];
-  const value = amount ?? debt.outstanding;
+  // Payments waiting for confirmation already count against the debt (backend
+  // settlements service), so the default is what is left after them.
+  const pending = useLoad<Page<Settlement>>(
+    `/workspaces/${workspace.id}/settlements?debt_id=${debt.id}&status=pending&limit=200`,
+  );
+  const left = pending.load.state === "ready" ? unclaimed(debt.outstanding, pending.load.data.items) : debt.outstanding;
+  const waiting = (toMinor(left) ?? BigInt(1)) <= BigInt(0);
+  const value = amount ?? left;
   const describe = (d: ExpenseDebt) =>
     `${capitalise(name(d.debtor_id))} paying ${name(d.creditor_id)} (${currency} ${formatAmount(d.outstanding)?.text ?? "?"} owed)`;
 
@@ -98,7 +110,8 @@ function PaymentForm({
         },
         idempotencyKey: key,
       });
-      setKey(crypto.randomUUID());
+      setKey(newIdempotencyKey());
+      pending.reload();
       setAmount(null);
       setMethod("");
       setNote("");
@@ -109,6 +122,14 @@ function PaymentForm({
       );
     } catch (caught) {
       setError(caught);
+      // The key went with other details (an earlier try that did get through):
+      // show what is recorded now and start a new payment. Any other failure
+      // keeps the key, so a retry is replayed instead of recorded twice.
+      if (caught instanceof ApiError && caught.code === "idempotency_key_reused") {
+        setKey(newIdempotencyKey());
+        pending.reload();
+        onStale();
+      }
     } finally {
       setBusy(false);
     }
@@ -137,42 +158,65 @@ function PaymentForm({
       ) : (
         <p>{describe(debt)}</p>
       )}
-      <label>
-        Amount ({currency})
-        <input
-          name="amount"
-          value={value}
-          onChange={(event) => setAmount(event.target.value)}
-          required
-          inputMode="decimal"
-          pattern="[0-9]{1,16}(\.[0-9]{1,2})?"
-        />
-      </label>
-      <label>
-        Paid by
-        <select name="method" value={method} onChange={(event) => setMethod(event.target.value)} required>
-          <option value="" disabled>
-            Choose how it was paid
-          </option>
-          {METHODS.map((m) => (
-            <option key={m} value={m}>
-              {SETTLEMENT_METHOD_LABEL[m]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Note (optional)
-        <textarea name="note" value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} rows={2} />
-      </label>
+      {waiting ? (
+        <p className="muted">The rest of this debt is waiting for confirmation.</p>
+      ) : (
+        <>
+          <label>
+            Amount ({currency})
+            <input
+              name="amount"
+              value={value}
+              onChange={(event) => setAmount(event.target.value)}
+              required
+              inputMode="decimal"
+              pattern="[0-9]{1,16}(\.[0-9]{1,2})?"
+            />
+          </label>
+          <label>
+            Paid by
+            <select name="method" value={method} onChange={(event) => setMethod(event.target.value)} required>
+              <option value="" disabled>
+                Choose how it was paid
+              </option>
+              {METHODS.map((m) => (
+                <option key={m} value={m}>
+                  {SETTLEMENT_METHOD_LABEL[m]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Note (optional)
+            <textarea
+              name="note"
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              maxLength={500}
+              rows={2}
+            />
+          </label>
+          <div className="row">
+            <button type="submit" disabled={busy}>
+              Record payment
+            </button>
+          </div>
+        </>
+      )}
       {error !== null && <ErrorText error={error} />}
-      <div className="row">
-        <button type="submit" disabled={busy}>
-          Record payment
-        </button>
-      </div>
     </form>
   );
+}
+
+/** ``outstanding`` less the pending payments, exactly in minor units. */
+function unclaimed(outstanding: string, payments: Settlement[]): string {
+  let left = toMinor(outstanding);
+  for (const payment of payments) {
+    const paid = toMinor(payment.amount.amount);
+    if (left === null || paid === null) return outstanding;
+    left -= paid;
+  }
+  return left === null ? outstanding : fromMinor(left);
 }
 
 function capitalise(text: string): string {

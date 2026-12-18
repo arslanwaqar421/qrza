@@ -110,6 +110,27 @@ describe("group payments", () => {
     expect(await screen.findByText("This payment has already been answered or cancelled.")).toBeTruthy();
   });
 
+  it("reloads the list after a refused action, so stale buttons go away", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    let lists = 0;
+    const onChanged = vi.fn();
+    stubFetch({
+      [LIST]: () => {
+        lists += 1;
+        // Meanwhile Sana cancelled it.
+        return page([settlement({ status: lists === 1 ? "pending" : "cancelled" })])();
+      },
+      [`POST ${API}/s1/confirm`]: () => Response.json({ code: "settlement_not_pending" }, { status: 409 }),
+    });
+    render(wrap(<Settlements onChanged={onChanged} />));
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Confirm" }));
+    expect(await screen.findByText("This payment has already been answered or cancelled.")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull());
+    expect(lists).toBe(2);
+    expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
   it("offers no actions to a Viewer, through oversight, or on an answered payment", async () => {
     stubFetch({ [LIST]: page([settlement()]) });
     render(wrap(<Settlements onChanged={vi.fn()} />, workspace({ role: "viewer" })));

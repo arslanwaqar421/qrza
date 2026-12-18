@@ -90,7 +90,26 @@ function wrap(children: ReactNode, ws: Workspace = workspace(), oversight = fals
   );
 }
 
-const people = { [`GET ${API}/groups/${GROUP_ID}/participants?limit=200`]: () => Response.json(PEOPLE) };
+/** The pending payments on a debt, as the form loads them for its default amount. */
+function pendingOn(debtId: string, amounts: () => string[]) {
+  return {
+    [`GET ${API}/settlements?debt_id=${debtId}&status=pending&limit=200`]: () =>
+      Response.json({
+        items: amounts().map((amount) => ({
+          ...settlement("pending"),
+          debt_id: debtId,
+          amount: { amount, currency: "PKR" },
+        })),
+        next_offset: null,
+      }),
+  };
+}
+
+const people = {
+  [`GET ${API}/groups/${GROUP_ID}/participants?limit=200`]: () => Response.json(PEOPLE),
+  ...pendingOn("d1", () => []),
+  ...pendingOn("d2", () => []),
+};
 
 describe("record a payment", () => {
   it("records a payment with the amount still owed, a method and one Idempotency-Key", async () => {
@@ -122,7 +141,7 @@ describe("record a payment", () => {
     await user.click(screen.getByRole("button", { name: "Record payment" }));
     expect(await screen.findByText("Payment recorded. It counts once Sana confirms it.")).toBeTruthy();
     expect(onRecorded).toHaveBeenCalledTimes(1);
-    expect(keys[0]).toMatch(/^[A-Za-z0-9_-]{16,128}$/);
+    expect(keys[0]).toMatch(/^[0-9a-f]{32}$/);
     expect(keys[1]).toBe(keys[0]);
     expect(calls.filter((c) => c.key.startsWith("POST")).map((c) => c.body)).toEqual([
       { debt_id: "d1", amount: { amount: "500", currency: "PKR" }, method: "jazzcash" },
@@ -160,6 +179,92 @@ describe("record a payment", () => {
       method: "cash",
       note: "Handed over at lunch",
     });
+  });
+
+  it("starts a new key and reloads when the key was already used with other details", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const keys: (string | null)[] = [];
+    const calls = stubFetch({
+      ...people,
+      [`POST ${API}/settlements`]: (init) => {
+        keys.push(new Headers(init.headers).get("Idempotency-Key"));
+        return keys.length === 1
+          ? Response.json({ code: "idempotency_key_reused" }, { status: 409 })
+          : Response.json(settlement("completed"), { status: 201 });
+      },
+    });
+    const onRecorded = vi.fn();
+    render(wrap(<RecordPayment expense={expense()} onRecorded={onRecorded} />));
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByLabelText("Paid by"), "cash");
+    await user.click(screen.getByRole("button", { name: "Record payment" }));
+    expect(
+      await screen.findByText("An earlier try was already recorded with other details. Check the payments first."),
+    ).toBeTruthy();
+    expect(onRecorded).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/^Payment recorded/)).toBeNull();
+    await waitFor(() => expect(calls.filter((c) => c.key.includes("status=pending")).length).toBe(2));
+    await user.click(screen.getByRole("button", { name: "Record payment" }));
+    expect(await screen.findByText("Payment recorded.")).toBeTruthy();
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toMatch(/^[0-9a-f]{32}$/);
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
+  it("keeps the key when the debt or amount changes after a failed try", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const keys: (string | null)[] = [];
+    stubFetch({
+      ...people,
+      [`POST ${API}/settlements`]: (init) => {
+        keys.push(new Headers(init.headers).get("Idempotency-Key"));
+        return Response.json({ code: "internal" }, { status: 503 });
+      },
+    });
+    const debts = [
+      debt({ id: "d1", debtor_id: "u2", creditor_id: "me", outstanding: "1000.00" }),
+      debt({ id: "d2", debtor_id: "u3", creditor_id: "me", outstanding: "800.00" }),
+    ];
+    const onRecorded = vi.fn();
+    render(wrap(<RecordPayment expense={expense(debts)} onRecorded={onRecorded} />));
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByLabelText("Paid by"), "cash");
+    await user.click(screen.getByRole("button", { name: "Record payment" }));
+    await waitFor(() => expect(keys).toHaveLength(1));
+    const amount = screen.getByLabelText("Amount (PKR)");
+    await user.clear(amount);
+    await user.type(amount, "300");
+    await user.click(screen.getByRole("button", { name: "Record payment" }));
+    await waitFor(() => expect(keys).toHaveLength(2));
+    await user.selectOptions(screen.getByLabelText("Debt"), "d2");
+    await user.click(await screen.findByRole("button", { name: "Record payment" }));
+    await waitFor(() => expect(keys).toHaveLength(3));
+    expect(new Set(keys).size).toBe(1);
+    expect(onRecorded).not.toHaveBeenCalled();
+  });
+
+  it("defaults to what is owed less pending payments, and says when the rest is waiting", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    let pending = ["500.00", "199.99"];
+    const calls = stubFetch({
+      ...people,
+      ...pendingOn("d1", () => pending),
+      [`POST ${API}/settlements`]: (init) => {
+        pending = [...pending, JSON.parse(String(init.body)).amount.amount];
+        return Response.json(settlement("pending"), { status: 201 });
+      },
+    });
+    render(wrap(<RecordPayment expense={expense()} onRecorded={vi.fn()} />));
+    await waitFor(() => expect((screen.getByLabelText("Amount (PKR)") as HTMLInputElement).value).toBe("500.01"));
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByLabelText("Paid by"), "cash");
+    await user.click(screen.getByRole("button", { name: "Record payment" }));
+    expect(await screen.findByText("Payment recorded. It counts once Sana confirms it.")).toBeTruthy();
+    expect(calls.find((c) => c.key.startsWith("POST"))?.body).toMatchObject({ amount: { amount: "500.01" } });
+    // The pending list is loaded again, and now covers all that is owed.
+    expect(await screen.findByText("The rest of this debt is waiting for confirmation.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Record payment" })).toBeNull();
+    expect(screen.queryByLabelText("Amount (PKR)")).toBeNull();
   });
 
   it("sends nothing when the confirmation is dismissed", async () => {

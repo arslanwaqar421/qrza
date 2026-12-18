@@ -59,6 +59,9 @@ export function Settlements({ onChanged }: { onChanged: () => void }) {
       onChanged();
     } catch (caught) {
       setError(caught);
+      // The payment may have changed meanwhile (e.g. settlement_not_pending):
+      // show it as it is now, so its stale buttons go away.
+      reload();
     } finally {
       setBusy(null);
     }
