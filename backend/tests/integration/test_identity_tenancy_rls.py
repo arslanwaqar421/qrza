@@ -11,6 +11,8 @@ from sqlalchemy import Row, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from qrza.core.db import TenantContext, tenant_session
+
 from .helpers import Sessions, add_member, make_user, make_workspace, run
 
 pytestmark = pytest.mark.integration
