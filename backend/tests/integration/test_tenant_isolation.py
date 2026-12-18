@@ -104,8 +104,8 @@ DEFINER_EXECUTE = {
         " the presented invitation to that group."
     ),
     "app.workspace_member_email": (
-        "Inviting, for members of the current workspace: an email belongs to one of its"
-        " active members."
+        "Inviting, from the invitation guard only, for Owners and Admins of the current"
+        " workspace: an email belongs to one of its active members."
     ),
     "app.group_roster": (
         "Names and derived roles of a visible group's active participants, so an external"

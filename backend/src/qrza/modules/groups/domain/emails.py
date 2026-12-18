@@ -2,7 +2,9 @@
 
 Plain text in the product's own words, plus the inviter's display name in the
 body only, cleaned first: NFKC-folded, control and format characters made spaces,
-runs of space collapsed and cut to a short length. Nothing a user typed goes
+every word that looks like a link (it holds ``://`` or ``www.``) dropped, so a
+name cannot carry a clickable address into the mail, runs of space collapsed and
+cut to a short length. Nothing a user typed goes
 into a header, and the group's name stays out of the mail (the invitee sees it
 on the invitation's own page).
 """
@@ -13,13 +15,15 @@ from qrza.core.mail import EmailMessage
 
 PRODUCT = "QRZA"
 NAME_MAX = 60
+_LINK_MARKS = ("://", "www.")
 
 
 def clean_name(value: str) -> str:
     """A display name safe to quote on one line of a plain-text mail."""
     folded = unicodedata.normalize("NFKC", value)
     kept = "".join(" " if unicodedata.category(ch).startswith("C") else ch for ch in folded)
-    name = " ".join(kept.split())
+    words = [w for w in kept.split() if not any(mark in w.lower() for mark in _LINK_MARKS)]
+    name = " ".join(words)
     if len(name) > NAME_MAX:
         name = name[: NAME_MAX - 3].rstrip() + "..."
     return name or "Someone"

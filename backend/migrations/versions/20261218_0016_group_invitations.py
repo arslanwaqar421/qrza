@@ -11,8 +11,11 @@ participant, ``app.member_role`` is NULL for them). This adds the way in.
 
 Managers of a group (``app.is_group_manager``) create, list and revoke its
 invitations. ``guard_group_invitation_write`` (runs as the caller) refuses
-invitations to a personal workspace, an archived group or workspace, and to the
-email of an active member of the workspace, and owns created_by, created_at,
+invitations to a personal workspace, an archived group or workspace, and, when
+the caller is an Owner or Admin, to the email of an active member of the
+workspace (a Member who manages a group as its creator is not told whose email
+that is: the invitation is made, and accepting it refuses members), and owns
+created_by, created_at,
 status, responded_* and the expiry: 7 days from now(), whatever was sent. A
 manager may only revoke a pending invitation, or mark one past its expiry as
 expired. One pending invitation per email and group
@@ -34,8 +37,9 @@ Accepting (or rejecting) runs in one transaction, as the invitee:
    'accepted' (never by an active member of the workspace) or 'rejected'.
 4. The invitee inserts their own participation as participant_type 'external',
    joined_via 'invitation', added_by the inviter, or reactivates an earlier
-   external participation of theirs. ``participants_insert`` and
-   ``guard_participant_write`` allow that only with
+   participation of theirs: an external one as it was, or one that ended with
+   their workspace membership, which becomes external (they are no member now).
+   ``participants_insert`` and ``guard_participant_write`` allow that only with
    ``app.group_invitation_accepted_now``: this transaction recorded the caller's
    acceptance of the presented invitation to that group (responded_at = now(),
    which only this transaction can match).
@@ -48,8 +52,9 @@ Also:
 - ``app.group_roster`` gives a visible group's active participants with their
   name and derived role, so an external participant, who reads no
   workspace_members row, sees the same list as members do.
-- ``app.workspace_member_email`` answers, to members of the current workspace,
-  whether an email belongs to one of its active members.
+- ``app.workspace_member_email`` answers, only to Owners and Admins of the
+  current workspace and only from a trigger (the invitation guard), whether an
+  email belongs to one of its active members.
 """
 
 from collections.abc import Sequence
@@ -204,12 +209,13 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     )
 $$;
 
--- For members of the current workspace: the email belongs to one of its active
--- members (who join a group directly, never by invitation).
+-- For Owners and Admins of the current workspace, from a trigger only (the
+-- invitation guard): the email belongs to one of its active members (who join a
+-- group directly, never by invitation). Anyone else learns nothing: false.
 CREATE FUNCTION app.workspace_member_email(p_email public.citext) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT coalesce(app.member_role(app.current_workspace()) IN ('owner', 'admin', 'member'),
-                    false)
+    SELECT pg_trigger_depth() > 0
+       AND coalesce(app.member_role(app.current_workspace()) IN ('owner', 'admin'), false)
        AND EXISTS (
         SELECT 1 FROM qrza.workspace_members m
         JOIN qrza.users u ON u.id = m.user_id
@@ -276,6 +282,8 @@ BEGIN
             RAISE EXCEPTION 'a group invitation is addressed to an email'
                 USING ERRCODE = 'check_violation';
         END IF;
+        -- Answers only an Owner or Admin: anyone else would learn whose email
+        -- belongs to a member. Accepting refuses members either way.
         IF app.workspace_member_email(NEW.invitee_email) THEN
             RAISE EXCEPTION 'already_workspace_member: add workspace members directly'
                 USING ERRCODE = 'check_violation';
@@ -325,8 +333,10 @@ BEGIN
 END $$;
 """
 
-# 0010's guard, plus one way back for an ended external participation: its own
-# participant rejoining through an invitation accepted in this transaction.
+# 0010's guard, plus two ways back for the caller's own ended participation,
+# through an invitation they accepted in this transaction: an external one is
+# reactivated, and one that ended with their workspace membership becomes
+# external (accepted_now holds only while the caller is no member of it).
 GUARD_PARTICIPANT_WRITE_SQL = """
 CREATE OR REPLACE FUNCTION app.guard_participant_write() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
@@ -338,6 +348,23 @@ BEGIN
             RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
         END IF;
         NEW.joined_at := now();
+        NEW.removed_at := NULL;
+        RETURN NEW;
+    END IF;
+    -- A former member's ended participation becomes external, nothing else
+    -- changing, in the transaction that accepted their invitation to the group.
+    IF OLD.participant_type = 'member' AND NEW.participant_type = 'external'
+       AND OLD.status <> 'active' AND NEW.status = 'active'
+       AND (NEW.workspace_id, NEW.group_id, NEW.user_id, NEW.joined_via, NEW.added_by,
+            NEW.joined_at)
+           IS NOT DISTINCT FROM
+           (OLD.workspace_id, OLD.group_id, OLD.user_id, OLD.joined_via, OLD.added_by,
+            OLD.joined_at)
+       AND OLD.user_id = app.current_user_id()
+       AND app.group_invitation_accepted_now(OLD.group_id, NULL) THEN
+        IF NOT app.group_is_writable(OLD.group_id) THEN
+            RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
+        END IF;
         NEW.removed_at := NULL;
         RETURN NEW;
     END IF;
@@ -506,14 +533,14 @@ CREATE POLICY participants_insert ON qrza.group_participants FOR INSERT
         )
     );
 
--- The invitee's own ended external participation, while rejoining it in the
--- transaction that accepted an invitation to that group.
+-- The invitee's own earlier participation (external, or ended with their
+-- workspace membership), while rejoining it in the transaction that accepted an
+-- invitation to that group.
 CREATE POLICY participants_select_rejoining ON qrza.group_participants FOR SELECT
     TO qrza_app
     USING (
         workspace_id = app.current_workspace()
         AND user_id = app.current_user_id()
-        AND participant_type = 'external'
         AND app.group_invitation_accepted_now(group_id, NULL)
     );
 """

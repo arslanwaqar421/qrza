@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from qrza.core.config import Settings
 from qrza.core.mail import EmailMessage
 from qrza.main import create_app
+from qrza.modules.groups.api import invitations as invitations_api
 from qrza.modules.groups.api.invitations import ANSWER_PER_USER, INVITE_PER_USER
 
 from .test_email_password_api import CapturingMailer, link_token
@@ -64,7 +65,7 @@ async def answer(api: Api, action: str, who: Person, token: str) -> httpx2.Respo
 
 
 async def preview(api: Api, token: str) -> httpx2.Response:
-    return await api.http.get(f"{API}/group-invitations/preview", params={"token": token})
+    return await api.http.post(f"{API}/group-invitations/preview", json={"token": token})
 
 
 @pytest.fixture
@@ -101,6 +102,9 @@ async def test_an_outsider_is_invited_by_mail_and_joins_one_group(
     assert "Trip" not in mail.body
     token = link_token(mail, "/group-invite")
 
+    # The token never travels in a query string (access logs keep those).
+    in_query = await api.http.get(f"{API}/group-invitations/preview", params={"token": token})
+    assert in_query.status_code == 405
     shown = await preview(api, token)
     assert shown.status_code == 200, shown.text
     assert shown.headers["cache-control"] == PRIVATE_NO_STORE
@@ -215,8 +219,10 @@ async def test_only_the_groups_managers_invite(api: Api, team: Team, trip: str) 
 async def test_invitations_to_members_twice_or_to_bad_places_are_refused(
     api: Api, team: Team, trip: str, seed: AsyncEngine
 ) -> None:
+    # An Owner or Admin who manages the group is told the email is a member's.
     member_email = team.viewer.email.upper()
-    assert codes(await invite(api, team, trip, team.member, member_email)) == [
+    await add(api, team, trip, team.member, team.owner)
+    assert codes(await invite(api, team, trip, team.owner, member_email)) == [
         (409, "already_workspace_member")
     ]
     assert (await invite(api, team, trip, team.member, team.outsider.email)).status_code == 201
@@ -231,9 +237,19 @@ async def test_invitations_to_members_twice_or_to_bad_places_are_refused(
         g=uuid.UUID(trip),
     )
     assert (await invite(api, team, trip, team.member, team.outsider.email)).status_code == 201
-    assert codes(await invite(api, team, trip, team.member, "not-an-email")) == [
-        (422, "validation_failed")
-    ]
+    # Nothing the mailer would refuse to deliver to is stored.
+    for bad in (
+        "not-an-email",
+        "a,b@example.test",
+        "a;b@example.test",
+        "a<b@example.test",
+        "a>b@example.test",
+        '"a"@example.test',
+        "a(b)@example.test",
+    ):
+        assert codes(await invite(api, team, trip, team.member, bad)) == [
+            (422, "validation_failed")
+        ], bad
     assert (await api.call("POST", invitations_path(team, trip), team.member, {})).is_client_error
 
     mine = await api.ok("GET", "/workspaces", team.member)
@@ -355,3 +371,78 @@ async def test_inviting_and_answering_are_rate_limited(api: Api, team: Team, tri
         refused = await answer(api, "accept", team.outsider, "A" * 43)
         assert refused.status_code == 410
     assert codes(await answer(api, "accept", team.outsider, "A" * 43)) == [(429, "rate_limited")]
+
+
+async def test_a_member_manager_learns_nothing_about_members_emails(
+    api: Api, team: Team, trip: str, seed: AsyncEngine
+) -> None:
+    # The Member who made the group invites a co-member's email: it is made and
+    # mailed like any other, so it says nothing about whose email it is.
+    created = await invite(api, team, trip, team.member, team.viewer.email)
+    assert created.status_code == 201, created.text
+    (mail,) = mails(api, team.viewer)
+    token = link_token(mail, "/group-invite")
+    # Accepting still refuses a member of the workspace; the invitation stays pending.
+    await verify(seed, team.viewer)
+    assert codes(await answer(api, "accept", team.viewer, token)) == [
+        (409, "already_workspace_member")
+    ]
+    statuses = await api.ok("GET", invitations_path(team, trip), team.member)
+    assert [i["status"] for i in statuses["items"]] == ["pending"]
+
+
+@pytest.mark.usefixtures("one_window")
+async def test_each_user_has_a_daily_invitation_cap(
+    api: Api, team: Team, trip: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(invitations_api, "INVITE_PER_USER_DAY", 2)
+    assert (await invite(api, team, trip, team.member, "a@example.test")).status_code == 201
+    # A refusal gives its hit back.
+    assert codes(await invite(api, team, trip, team.member, "a@example.test")) == [
+        (409, "invitation_already_pending")
+    ]
+    assert (await invite(api, team, trip, team.member, "b@example.test")).status_code == 201
+    assert codes(await invite(api, team, trip, team.member, "c@example.test")) == [
+        (429, "rate_limited")
+    ]
+    # Another manager of the same workspace still invites.
+    await add(api, team, trip, team.member, team.owner)
+    assert (await invite(api, team, trip, team.owner, "c@example.test")).status_code == 201
+
+
+async def test_a_former_member_rejoins_their_group_as_external(
+    api: Api, team: Team, trip: str, seed: AsyncEngine
+) -> None:
+    # team.other took part as a member, then left the workspace.
+    assert (await api.call("POST", f"{team.path}/leave", team.other)).status_code == 204
+    await verify(seed, team.other)
+    token = await invited_token(api, team, trip, team.member, team.other)
+    accepted = await answer(api, "accept", team.other, token)
+    assert accepted.status_code == 200, accepted.text
+    participants = f"{team.path}/groups/{trip}/participants"
+    roles = {
+        p["user_id"]: p["role"] for p in (await api.ok("GET", participants, team.member))["items"]
+    }
+    assert roles[str(team.other.id)] == "external"
+    assert (await api.call("GET", f"{team.path}/groups/{trip}", team.other)).is_success
+    # Only that group: the workspace itself stays closed to them.
+    assert codes(await api.call("GET", f"{team.path}/members", team.other)) == [(404, "not_found")]
+    statuses = await api.ok("GET", invitations_path(team, trip), team.member)
+    assert [i["status"] for i in statuses["items"]] == ["accepted"]
+
+
+async def test_an_external_with_open_balances_cannot_leave_or_be_removed(
+    api: Api, team: Team, trip: str
+) -> None:
+    await joined(api, team, trip)
+    expenses = f"{team.path}/groups/{trip}/expenses"
+    recorded = await api.call(
+        "POST", expenses, team.outsider, body(team.outsider, team.outsider, team.member)
+    )
+    assert recorded.status_code == 201, recorded.text
+    leave = f"{team.path}/groups/{trip}/leave"
+    assert codes(await api.call("POST", leave, team.outsider)) == [(409, "open_balances")]
+    remove = f"{team.path}/groups/{trip}/participants/{team.outsider.id}"
+    assert codes(await api.call("DELETE", remove, team.member)) == [(409, "open_balances")]
+    # Still taking part.
+    assert (await api.call("GET", f"{team.path}/groups/{trip}", team.outsider)).is_success

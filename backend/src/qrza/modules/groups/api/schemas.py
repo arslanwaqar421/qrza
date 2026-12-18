@@ -8,6 +8,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from qrza.core.mail import plain_address
 from qrza.modules.membership.public import TOKEN_LENGTH
 
 GROUP_NAME_MAX = 80
@@ -185,6 +186,12 @@ class CreateGroupInvitationRequest(_Body):
     @field_validator("email")
     @classmethod
     def _valid_email(cls, value: str) -> str:
+        # The mailer's own rule too, so an invitation it could never deliver is
+        # refused here instead of stored.
+        try:
+            plain_address(value)
+        except ValueError:
+            raise ValueError("must be a valid email address") from None
         if not _EMAIL.match(value):
             raise ValueError("must be a valid email address")
         return value

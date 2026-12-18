@@ -45,7 +45,10 @@ from qrza.modules.tenancy.public import WorkspaceScope, get_workspace
 
 # Roles that may record expenses (a Viewer only reads). An external participant
 # records them in the one group they take part in.
-_WRITER_ROLES = ("owner", "admin", "member", "external")
+_CREATOR_ROLES = ("owner", "admin", "member", "external")
+# Roles that may edit or reverse an expense (their own, or anyone's as an editor);
+# an external participant never does.
+_WRITER_ROLES = ("owner", "admin", "member")
 # Roles that may edit or reverse anyone's expense in a group they take part in.
 _EDITOR_ROLES = ("owner", "admin")
 # An expense may be dated at most a day after today in the furthest-ahead time
@@ -100,8 +103,8 @@ def _check_date(draft: ExpenseDraft) -> None:
         raise InvalidExpenseError("an expense cannot be dated before 2000-01-01")
 
 
-def _require_writer(scope: WorkspaceScope) -> None:
-    if scope.role not in _WRITER_ROLES:
+def _require_role(scope: WorkspaceScope, roles: tuple[str, ...]) -> None:
+    if scope.role not in roles:
         raise ExpensePermissionError
 
 
@@ -249,7 +252,7 @@ async def preview_split(
 async def create_expense(
     scope: WorkspaceScope, group_id: uuid.UUID, draft: ExpenseDraft
 ) -> ExpenseDetail:
-    _require_writer(scope)
+    _require_role(scope, _CREATOR_ROLES)
     await writable_group(scope, group_id)
     _check_date(draft)
     expense_id = await posting.post_expense(scope.session, scope.workspace_id, group_id, draft)
@@ -261,7 +264,7 @@ async def _editable(scope: WorkspaceScope, expense_id: uuid.UUID) -> reads.Summa
     row = await reads.get_summary(scope.session, expense_id)
     if row is None:
         raise ExpenseNotFoundError
-    _require_writer(scope)
+    _require_role(scope, _WRITER_ROLES)
     if row.created_by != scope.user_id and scope.role not in _EDITOR_ROLES:
         raise ExpensePermissionError
     await writable_group(scope, row.group_id)

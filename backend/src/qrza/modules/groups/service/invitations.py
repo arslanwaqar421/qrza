@@ -3,20 +3,23 @@
 A group's managers invite an email that is not an active member's: the token is
 mailed (see the API layer) and only its SHA-256 is stored; the database sets the
 7-day expiry and refuses personal workspaces, archived groups and workspaces,
-members' emails and a second pending invitation for the same email and group.
+a second pending invitation for the same email and group and, to an Owner or
+Admin only, a member's email (a Member managing their own group is not told whose
+email it is: the invitation is made, and accepting it refuses members).
 
 Answering runs in one transaction, as the invitee: find the invitation by its
 token (which locks the token, so concurrent answers run one after another),
 switch the context to its workspace, present the token and check it can still be
 taken up, then that it is addressed to the caller's verified email. Accepting
 records the answer and adds the caller to the group as an external participant
-(or brings back their earlier external participation); the database allows that
+(or brings back their earlier participation: an external one as it was, one that
+ended with their workspace membership as external); the database allows that
 only in the transaction that accepted the invitation. Every unusable token gets
 the same ``InvalidGroupInvitationError``.
 """
 
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -61,7 +64,7 @@ class IssuedInvitation:
     """A new invitation, its token (for the mail only) and the inviter's name."""
 
     invitation: GroupInvitation
-    token: str
+    token: str = field(repr=False)
     inviter_name: str
 
 
@@ -214,6 +217,10 @@ async def _record(
         status = await participants_repo.status_of(session, terms.group_id, user_id)
         if status is None:
             await participants_repo.add_external(session, terms.group_id, terms.created_by)
+        elif await participants_repo.kind_of(session, terms.group_id, user_id) == "member":
+            # It ended with their workspace membership: they come back as external.
+            if not await participants_repo.rejoin_as_external(session, terms.group_id):
+                raise InvalidGroupInvitationError
         elif status != "active" and not await participants_repo.reactivate(
             session, terms.group_id, user_id
         ):

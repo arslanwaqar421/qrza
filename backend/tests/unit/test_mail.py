@@ -115,6 +115,8 @@ def test_a_line_break_in_the_subject_adds_no_header() -> None:
         "ayesha@example.test\nBcc: thief@evil.example",
         "ayesha@example.test, thief@evil.example",
         "Ayesha <ayesha@example.test>",
+        "ayesha(comment)@example.test",
+        '"ayesha"@example.test',
         "not-an-address",
         "",
     ],

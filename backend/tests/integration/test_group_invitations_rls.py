@@ -224,3 +224,123 @@ async def test_an_invitation_is_never_rewritten(app_sessions: Sessions, invited:
         )
     with pytest.raises(DBAPIError, match="row-level security"):
         await try_join(app_sessions, t, t.invitee, present_hash=True, accept=True)
+
+
+async def test_the_member_email_check_answers_nobody_outside_the_guard(
+    app_sessions: Sessions, seed: AsyncEngine, invited: Invited
+) -> None:
+    t = invited
+    owner = (
+        await run(
+            app_sessions,
+            "SELECT created_by FROM workspaces WHERE id = :ws",
+            user=t.creator,
+            workspace=t.ws,
+            ws=t.ws,
+        )
+    )[0].created_by
+    member_email = f"{t.creator}@example.test"
+    # Called directly, it answers false even to the Owner, for a member's email.
+    for who in (owner, t.creator):
+        rows = await run(
+            app_sessions,
+            "SELECT app.workspace_member_email(:e) AS found",
+            user=who,
+            workspace=t.ws,
+            e=member_email,
+        )
+        assert rows[0].found is False
+    # Inside the guard: the Owner is refused a member's email, a Member manager is not.
+    async with seed.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(
+            text(
+                "INSERT INTO qrza.group_participants (workspace_id, group_id, user_id,"
+                " participant_type, added_by, joined_via)"
+                " VALUES (:ws, :g, :o, 'member', :c, 'direct')"
+            ),
+            {"ws": t.ws, "g": t.group, "o": owner, "c": t.creator},
+        )
+    invite = (
+        "INSERT INTO group_invitations (id, workspace_id, group_id, invitee_email, token_hash,"
+        " expires_at, created_by) VALUES (gen_random_uuid(), :ws, :g, :email, :hash, now(), :me)"
+    )
+    with pytest.raises(DBAPIError, match="already_workspace_member"):
+        await run(
+            app_sessions,
+            invite,
+            user=owner,
+            workspace=t.ws,
+            ws=t.ws,
+            g=t.group,
+            email=f"{owner}@example.test",
+            hash=secrets.token_bytes(32),
+            me=owner,
+        )
+    await run(
+        app_sessions,
+        invite,
+        user=t.creator,
+        workspace=t.ws,
+        ws=t.ws,
+        g=t.group,
+        email=f"{owner}@example.test",
+        hash=secrets.token_bytes(32),
+        me=t.creator,
+    )
+
+
+async def test_a_former_members_participation_turns_external_only_on_acceptance(
+    app_sessions: Sessions, seed: AsyncEngine, invited: Invited
+) -> None:
+    t = invited
+    # The invitee once took part as a member, and their participation ended with
+    # their membership (seeded as it ends then).
+    async with seed.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(
+            text(
+                "INSERT INTO qrza.group_participants (workspace_id, group_id, user_id,"
+                " participant_type, added_by, joined_via, status, removed_at)"
+                " VALUES (:ws, :g, :u, 'member', :c, 'direct', 'left', now())"
+            ),
+            {"ws": t.ws, "g": t.group, "u": t.invitee, "c": t.creator},
+        )
+    convert = (
+        "UPDATE group_participants SET status = 'active', participant_type = 'external'"
+        " WHERE group_id = :g AND user_id = app.current_user_id()"
+    )
+    # Without accepting in the same transaction, nothing changes; a manager cannot
+    # do it either.
+    async with tenant_session(
+        app_sessions, TenantContext(user_id=t.invitee, workspace_id=t.ws)
+    ) as s:
+        await present(s, t.token_hash)
+        assert getattr(await s.execute(text(convert), {"g": t.group}), "rowcount", 0) == 0
+    with pytest.raises(DBAPIError, match="participant history cannot be changed"):
+        await run(
+            app_sessions,
+            "UPDATE group_participants SET status = 'active', participant_type = 'external'"
+            " WHERE group_id = :g AND user_id = :u",
+            user=t.creator,
+            workspace=t.ws,
+            g=t.group,
+            u=t.invitee,
+        )
+    # Nothing else of the row may change on the way.
+    rewrite = convert.replace(" SET ", " SET joined_via = 'invitation', ")
+    with pytest.raises(DBAPIError, match="participant history cannot be changed"):
+        async with tenant_session(
+            app_sessions, TenantContext(user_id=t.invitee, workspace_id=t.ws)
+        ) as s:
+            await present(s, t.token_hash)
+            await s.execute(text(ACCEPT), {"id": t.invitation})
+            await s.execute(text(rewrite), {"g": t.group})
+    # Accepting and converting in one transaction works.
+    async with tenant_session(
+        app_sessions, TenantContext(user_id=t.invitee, workspace_id=t.ws)
+    ) as s:
+        await present(s, t.token_hash)
+        assert getattr(await s.execute(text(ACCEPT), {"id": t.invitation}), "rowcount", 0) == 1
+        assert getattr(await s.execute(text(convert), {"g": t.group}), "rowcount", 0) == 1
+    assert (await participants(app_sessions, t))[t.invitee] == "external"

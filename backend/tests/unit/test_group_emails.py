@@ -20,3 +20,15 @@ def test_the_mail_keeps_names_out_of_its_headers() -> None:
     assert "Ali" not in message.subject
     assert '"Ali B" invited you' in message.body
     assert "https://x/group-invite#token=t" in message.body
+
+
+def test_link_like_words_never_reach_the_mail() -> None:
+    assert clean_name("Ali https://evil.example/pay now") == "Ali now"
+    assert clean_name("Visit WWW.evil.example today") == "Visit today"
+    # Full-width look-alikes fold to ASCII first, then the word is dropped.
+    assert clean_name("Ali \uff48ttps\uff1a//evil.example") == "Ali"
+    assert clean_name("www.evil.example") == "Someone"
+    message = group_invitation_email(
+        "friend@example.test", "https://x/group-invite#token=t", "Ali http://evil.example"
+    )
+    assert "evil" not in message.body
