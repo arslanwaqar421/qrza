@@ -166,3 +166,30 @@ def test_redirects_are_not_followed() -> None:
     request = urllib.request.Request(URL, data=b"[]", method="POST")
     handler = push._NoRedirects()
     assert handler.redirect_request(request, None, 302, "Found", {}, "https://evil.example") is None
+
+
+async def test_an_oversized_answer_is_refused_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[int | None] = []
+
+    class Answer(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            reads.append(size)
+            return super().read(size)
+
+    too_big = b" " * push.EXPO_MAX_RESPONSE_BYTES + b"{}"
+    install(monkeypatch, FakeOpener(lambda _: too_big))
+    monkeypatch.setattr(FakeOpener, "open", lambda self, request, timeout: Answer(too_big))
+    with capture_logs() as logs, pytest.raises(PushError) as caught:
+        await ExpoPushClient(URL).send([message()])
+    assert not isinstance(caught.value, PushTransientError)  # Expo may have sent them
+    assert reads == [1_048_577]
+    assert logs == [
+        {"event": "push_send_failed", "error": "response_too_large", "log_level": "warning"}
+    ]
+
+
+async def test_an_answer_of_exactly_the_limit_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    answer = json.dumps({"data": [{"status": "ok", "id": "x"}]}).encode()
+    padded = answer + b" " * (push.EXPO_MAX_RESPONSE_BYTES - len(answer))
+    install(monkeypatch, FakeOpener(padded))
+    assert await ExpoPushClient(URL).send([message()]) == [PushTicket()]

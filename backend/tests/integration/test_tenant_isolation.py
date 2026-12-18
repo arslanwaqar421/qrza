@@ -917,10 +917,11 @@ INSERTS = {
         lambda t: {"uid": t.owner},
     ),
     "push_devices": InsertCase(
-        "INSERT INTO qrza.push_devices (user_id, expo_push_token, platform, app_version)"
-        " VALUES (:uid, 'ExpoPushToken[' || md5(random()::text) || ']', 'android', '2.0')",
+        "INSERT INTO qrza.push_devices (user_id, session_id, expo_push_token, platform,"
+        " app_version) VALUES (:uid, :sid, 'ExpoPushToken[' || md5(random()::text) || ']',"
+        " 'android', '2.0')",
         {"actor": DENIED, "parent": DENIED},
-        lambda t: {"uid": t.owner},
+        lambda t: {"uid": t.owner, "sid": t.session},
     ),
 }
 NOT_INSERTED = {

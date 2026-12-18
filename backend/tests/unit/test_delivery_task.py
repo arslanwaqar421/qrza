@@ -8,7 +8,7 @@ from celery.exceptions import Retry
 from structlog.testing import capture_logs
 
 from qrza import worker
-from qrza.core.push import PushTransientError
+from qrza.core.push import PushError, PushTransientError
 from qrza.worker import celery_app
 
 NOTE, USER = uuid.uuid4(), uuid.uuid4()
@@ -66,3 +66,18 @@ def test_a_transient_push_failure_is_retried_with_hidden_arguments(
     assert options["max_retries"] == 5
     assert 1 <= options["countdown"] <= 30
     assert [entry["event"] for entry in logs] == ["push_send_retrying", "push_send_gave_up"]
+
+
+def test_a_refusal_fails_without_a_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def refused(notification_id: uuid.UUID, user_id: uuid.UUID, *, email: bool) -> None:
+        raise PushError("HTTP 400")
+
+    monkeypatch.setattr(worker, "_deliver", refused)
+    task = celery_app.tasks["qrza.deliver_notification"]
+    asked: list[dict[str, Any]] = []
+    monkeypatch.setattr(task, "retry", lambda **options: asked.append(options))
+    result = task.apply(kwargs=KWARGS)
+    assert result.state == "FAILURE"
+    assert isinstance(result.result, PushError)
+    assert str(result.result) == "HTTP 400"
+    assert asked == []

@@ -9,8 +9,10 @@ task per notification with just those two ids.
 
 The worker runs ``deliver`` as the recipient: it reads the notification, their
 preferences, devices and, for email, their own profile, all through the same
-row-level security as the API. Mandatory categories always go out; email only
-to a verified address. A device Expo reports as no longer registered is removed.
+row-level security as the API. An account that is not active gets nothing;
+otherwise mandatory categories always go out, push only to devices whose
+sign-in is live, email only to a verified address. A device Expo reports as no
+longer registered is removed.
 Tokens and message text are never logged.
 """
 
@@ -25,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from qrza.core.db import AfterCommit, TenantContext, tenant_session
 from qrza.core.logging import get_logger
 from qrza.core.mail import AppLinks, EmailMessage, Mailer
-from qrza.core.push import DEVICE_NOT_REGISTERED, PushMessage, PushSender
+from qrza.core.push import DEVICE_NOT_REGISTERED, PushError, PushMessage, PushSender
 from qrza.modules.auth.public import get_own_profile
 from qrza.modules.notifications.domain.model import MAX_PUSH_DEVICES, enabled
 from qrza.modules.notifications.repo import devices
@@ -109,13 +111,6 @@ def _email(note: NotificationRow, to: str, links: AppLinks) -> EmailMessage:
     return EmailMessage(to=to, subject=f"QRZA: {note.title}", body=body)
 
 
-async def _verified_email(sessions: Sessions, user_id: uuid.UUID) -> str | None:
-    profile = await get_own_profile(sessions, user_id)
-    if profile is None or profile.status != "active" or profile.email_verified_at is None:
-        return None
-    return profile.email
-
-
 async def deliver(
     sessions: Sessions,
     notification_id: uuid.UUID,
@@ -127,9 +122,15 @@ async def deliver(
     email: bool = True,
 ) -> None:
     """Send one notification to its recipient ``user_id`` by push and email, as
-    their preferences say. ``push`` or ``mailer`` None: that channel is off.
-    ``email`` False skips mail (a retry of the push part). A transient push
-    failure (``PushTransientError``) is raised for the caller to retry."""
+    their preferences say; nothing at all unless their account is active.
+    ``push`` or ``mailer`` None: that channel is off. ``email`` False skips mail
+    (a retry of the push part). Push goes first; a failure to queue the mail is
+    logged and does not undo it. A push failure (``PushError``) is raised once
+    the mail is queued, a transient one (``PushTransientError``) for the caller
+    to retry."""
+    profile = await get_own_profile(sessions, user_id)
+    if profile is None or profile.status != "active":
+        return
     async with tenant_session(sessions, TenantContext(user_id=user_id)) as session:
         note = await repo.own(session, notification_id)
         if note is None:
@@ -140,12 +141,38 @@ async def deliver(
             if push is not None and enabled(stored, note.category, "push")
             else []
         )
-    if email and mailer is not None and enabled(stored, note.category, "email"):
-        to = await _verified_email(sessions, user_id)
-        if to is not None:
-            await mailer.send(_email(note, to, links))
-    if push is None or not targets:
-        return
+    failed: PushError | None = None
+    if push is not None and targets:
+        try:
+            await _send_push(sessions, user_id, push, note, targets)
+        except PushError as error:
+            failed = error
+    if (
+        email
+        and mailer is not None
+        and profile.email is not None
+        and profile.email_verified_at is not None
+        and enabled(stored, note.category, "email")
+    ):
+        try:
+            await mailer.send(_email(note, profile.email, links))
+        except Exception as error:  # the push stands; addresses and text stay out of logs
+            log.error(
+                "notification_mail_enqueue_failed",
+                error=type(error).__name__,
+                notification_id=str(note.id),
+            )
+    if failed is not None:
+        raise failed
+
+
+async def _send_push(
+    sessions: Sessions,
+    user_id: uuid.UUID,
+    push: PushSender,
+    note: NotificationRow,
+    targets: Sequence[devices.Target],
+) -> None:
     tickets = await push.send([_push(note, t.token) for t in targets])
     gone = [
         t

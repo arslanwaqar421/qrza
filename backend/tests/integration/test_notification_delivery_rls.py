@@ -146,8 +146,8 @@ async def test_the_hook_queues_what_a_commit_caused_and_nothing_else(
 # ---------------------------------------------------------------- push devices
 
 REGISTER = (
-    "INSERT INTO push_devices (user_id, expo_push_token, platform, app_version)"
-    " VALUES (:who, :token, 'android', '1.0.0') RETURNING id"
+    "INSERT INTO push_devices (user_id, session_id, expo_push_token, platform, app_version)"
+    " VALUES (:who, :sid, :token, 'android', '1.0.0') RETURNING id"
 )
 
 
@@ -155,15 +155,32 @@ def token() -> str:
     return f"ExponentPushToken[{uuid.uuid4().hex}]"
 
 
+async def sign_in(app_sessions: Sessions, who: uuid.UUID) -> uuid.UUID:
+    """A live sign-in of ``who``, made as them."""
+    sid = uuid.uuid4()
+    await run(
+        app_sessions,
+        "INSERT INTO auth_sessions (id, user_id, family_id, refresh_token_hash, expires_at)"
+        " VALUES (:sid, :me, :sid, :hash, now() + interval '1 day')",
+        user=who,
+        sid=sid,
+        me=who,
+        hash=uuid.uuid4().bytes * 2,
+    )
+    return sid
+
+
 def refused(error: pytest.ExceptionInfo[DBAPIError]) -> str | None:
     return getattr(error.value.orig, "sqlstate", None)
 
 
 async def test_devices_are_each_users_own(app_sessions: Sessions, world: World) -> None:
-    theirs = token()
-    [device] = await run(app_sessions, REGISTER, user=world.ali, who=world.ali, token=theirs)
+    theirs, sid = token(), await sign_in(app_sessions, world.ali)
+    [device] = await run(
+        app_sessions, REGISTER, user=world.ali, who=world.ali, sid=sid, token=theirs
+    )
     with pytest.raises(DBAPIError) as error:
-        await run(app_sessions, REGISTER, user=world.sara, who=world.ali, token=token())
+        await run(app_sessions, REGISTER, user=world.sara, who=world.ali, sid=sid, token=token())
     assert refused(error) == "42501"
     for ws in (None, world.ws):
         others = await run(
@@ -206,17 +223,8 @@ async def test_devices_are_each_users_own(app_sessions: Sessions, world: World) 
 
 
 async def test_revoking_a_sign_in_removes_its_devices(app_sessions: Sessions, world: World) -> None:
-    sid = uuid.uuid4()
-    await run(
-        app_sessions,
-        "INSERT INTO auth_sessions (id, user_id, family_id, refresh_token_hash, expires_at)"
-        " VALUES (:sid, :me, :sid, :hash, now() + interval '1 day')",
-        user=world.ali,
-        sid=sid,
-        me=world.ali,
-        hash=uuid.uuid4().bytes * 2,
-    )
-    for session_id in (sid, None):
+    sid, other = await sign_in(app_sessions, world.ali), await sign_in(app_sessions, world.ali)
+    for session_id in (sid, other):
         await run(
             app_sessions,
             "INSERT INTO push_devices (user_id, session_id, expo_push_token, platform,"
@@ -234,11 +242,33 @@ async def test_revoking_a_sign_in_removes_its_devices(app_sessions: Sessions, wo
     )
     rows = await run(
         app_sessions,
-        "SELECT session_id, expo_push_token IS NULL AS gone, removed_at IS NOT NULL AS removed"
-        " FROM push_devices ORDER BY session_id NULLS LAST",
+        "SELECT expo_push_token IS NULL AS gone, removed_at IS NOT NULL AS removed"
+        " FROM push_devices WHERE session_id = :sid",
         user=world.ali,
+        sid=sid,
     )
-    assert [(r.session_id, r.gone, r.removed) for r in rows] == [
-        (sid, True, True),
-        (None, False, False),
-    ]
+    assert [(r.gone, r.removed) for r in rows] == [(True, True)]
+    rows = await run(
+        app_sessions,
+        "SELECT removed_at IS NULL AS live FROM push_devices WHERE session_id = :sid",
+        user=world.ali,
+        sid=other,
+    )
+    assert [r.live for r in rows] == [True]
+
+
+async def test_a_device_needs_a_sign_in_of_its_own_user(
+    app_sessions: Sessions, world: World
+) -> None:
+    sid = await sign_in(app_sessions, world.sara)
+    for session_id, sqlstate in ((None, "23502"), (sid, "23503")):
+        with pytest.raises(DBAPIError) as error:
+            await run(
+                app_sessions,
+                REGISTER,
+                user=world.ali,
+                who=world.ali,
+                sid=session_id,
+                token=token(),
+            )
+        assert refused(error) == sqlstate

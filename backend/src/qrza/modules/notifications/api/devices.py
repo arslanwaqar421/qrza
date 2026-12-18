@@ -5,8 +5,9 @@
   moves to the caller; past 10 devices the least recently registered goes.
 - ``DELETE /me/push-devices/{id}`` removes one (404 for anyone else's).
 
-Signing out removes the devices that sign-in registered. Answers are never
-cached; both writes are rate limited per user.
+Signing out removes the devices that sign-in registered, and a device gets no
+pushes once its sign-in has expired. Answers are never cached; both writes are
+rate limited per user, and registering also to 10 an hour.
 """
 
 import uuid
@@ -24,15 +25,28 @@ from qrza.modules.tenancy.public import Sessions
 
 router = APIRouter(tags=["notifications"])  # mounted under /me by routes.py
 
-# Per minute, per user.
+# Per minute, per user (registering and removing).
 DEVICE_WRITES_PER_USER = 30
+# Per hour, per user: registrations only.
+DEVICE_REGISTRATIONS_PER_USER_HOURLY = 10
+HOUR_SECONDS = 3600
 
 _NO_STORE = "private, no-store"
 
 
-async def _limit(request: Request, user_id: uuid.UUID) -> None:
+async def _limit(request: Request, user_id: uuid.UUID, *, registering: bool = False) -> None:
     redis: Redis = request.app.state.redis
-    await enforce(redis, [RateRule("push_device_write:user", str(user_id), DEVICE_WRITES_PER_USER)])
+    rules = [RateRule("push_device_write:user", str(user_id), DEVICE_WRITES_PER_USER)]
+    if registering:
+        rules.append(
+            RateRule(
+                "push_device_register:user:hour",
+                str(user_id),
+                DEVICE_REGISTRATIONS_PER_USER_HOURLY,
+                window_seconds=HOUR_SECONDS,
+            )
+        )
+    await enforce(redis, rules)
 
 
 @router.post(
@@ -45,7 +59,7 @@ async def register_device(
     request: Request,
     response: Response,
 ) -> PushDeviceResponse:
-    await _limit(request, user.user_id)
+    await _limit(request, user.user_id, registering=True)
     device = await devices.register(
         sessions,
         user.user_id,

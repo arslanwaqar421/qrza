@@ -1,17 +1,19 @@
 """The caller's push devices (migration 0018).
 
 qrza_app deletes nothing: removing a device clears its token and sets
-removed_at. Row-level security shows each user only their own devices, and
-the one row holding a token the caller presents (``app.push_token``) while it
-registers that token.
+removed_at, and registering a new token reuses such a row first. Row-level
+security shows each user only their own devices, and the one row holding a
+token the caller presents (``app.push_token``) while it registers that token.
 """
 
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import Row, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 _REMOVE = "SET expo_push_token = NULL, removed_at = now(), updated_at = now()"
@@ -42,25 +44,66 @@ async def register(
 ) -> DeviceRow:
     """Add the token as the caller's device, or update it if it is already theirs.
     A token another account registered moves to the caller (the device signed in
-    to this account since)."""
+    to this account since). A new token takes over one of the caller's removed
+    rows, under a new id, when they have one, so their rows stay bounded."""
+    values = {"sid": session_id, "token": token, "platform": platform, "version": app_version}
     await session.execute(_PRESENT, {"token": token})
     row = (
         await session.execute(
             text(
-                "INSERT INTO push_devices (user_id, session_id, expo_push_token, platform,"
-                " app_version) VALUES (app.current_user_id(), :sid, :token, :platform, :version)"
-                " ON CONFLICT (expo_push_token) DO UPDATE SET user_id = EXCLUDED.user_id,"
-                " session_id = EXCLUDED.session_id, platform = EXCLUDED.platform,"
-                " app_version = EXCLUDED.app_version, updated_at = now(),"
-                " created_at = CASE WHEN push_devices.user_id = EXCLUDED.user_id"
-                " THEN push_devices.created_at ELSE now() END"
+                "UPDATE push_devices SET created_at = CASE WHEN user_id = app.current_user_id()"
+                " THEN created_at ELSE now() END, user_id = app.current_user_id(),"
+                " session_id = :sid, platform = :platform, app_version = :version,"
+                " updated_at = now() WHERE expo_push_token = :token"
                 " RETURNING id, platform, app_version, created_at"
             ),
-            {"sid": session_id, "token": token, "platform": platform, "version": app_version},
+            values,
         )
-    ).one()
+    ).first()
+    if row is None:
+        row = await _reuse_removed(session, values)
+    if row is None:
+        # Also covers a concurrent registration of the same token.
+        row = (
+            await session.execute(
+                text(
+                    "INSERT INTO push_devices (user_id, session_id, expo_push_token, platform,"
+                    " app_version) VALUES (app.current_user_id(), :sid, :token, :platform,"
+                    " :version) ON CONFLICT (expo_push_token) DO UPDATE SET"
+                    " user_id = EXCLUDED.user_id, session_id = EXCLUDED.session_id,"
+                    " platform = EXCLUDED.platform, app_version = EXCLUDED.app_version,"
+                    " updated_at = now(),"
+                    " created_at = CASE WHEN push_devices.user_id = EXCLUDED.user_id"
+                    " THEN push_devices.created_at ELSE now() END"
+                    " RETURNING id, platform, app_version, created_at"
+                ),
+                values,
+            )
+        ).one()
     await session.execute(_PRESENT, {"token": ""})
     return DeviceRow(row.id, row.platform, row.app_version, row.created_at)
+
+
+async def _reuse_removed(session: AsyncSession, values: dict[str, object]) -> Row[Any] | None:
+    """Put the token on one of the caller's removed rows; None if they have none
+    free (or the token was registered meanwhile, which the insert then handles)."""
+    try:
+        async with session.begin_nested():
+            result = await session.execute(
+                text(
+                    "UPDATE push_devices SET id = gen_random_uuid(), session_id = :sid,"
+                    " expo_push_token = :token, platform = :platform, app_version = :version,"
+                    " created_at = now(), updated_at = now(), removed_at = NULL"
+                    " WHERE id = (SELECT id FROM push_devices"
+                    " WHERE user_id = app.current_user_id() AND removed_at IS NOT NULL"
+                    " ORDER BY removed_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)"
+                    " RETURNING id, platform, app_version, created_at"
+                ),
+                values,
+            )
+            return result.first()
+    except IntegrityError:
+        return None
 
 
 async def keep_newest(session: AsyncSession, keep: int) -> None:
@@ -89,12 +132,15 @@ async def remove(session: AsyncSession, device_id: uuid.UUID) -> bool:
 
 
 async def targets(session: AsyncSession, limit: int) -> list[Target]:
-    """The caller's live devices, most recently registered first."""
+    """The caller's live devices whose sign-in is still live (not revoked, not
+    expired), most recently registered first."""
     result = await session.execute(
         text(
-            "SELECT id, expo_push_token FROM push_devices"
-            " WHERE user_id = app.current_user_id() AND removed_at IS NULL"
-            " ORDER BY updated_at DESC, id DESC LIMIT :limit"
+            "SELECT d.id, d.expo_push_token FROM push_devices d"
+            " JOIN auth_sessions s ON s.id = d.session_id AND s.user_id = d.user_id"
+            " AND s.revoked_at IS NULL AND s.expires_at > now()"
+            " WHERE d.user_id = app.current_user_id() AND d.removed_at IS NULL"
+            " ORDER BY d.updated_at DESC, d.id DESC LIMIT :limit"
         ),
         {"limit": limit},
     )

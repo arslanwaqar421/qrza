@@ -1,5 +1,13 @@
 """The signed-in user's push devices (API spec 11.1), each change in one
-transaction with only the user in context."""
+transaction with only the user in context.
+
+Known limit: anyone who knows an Expo push token can register it to their own
+account, which moves the device off the account that had it. That is how a
+device that signs in to another account moves, and the token is not treated as
+a secret that proves the device is the caller's; the app registers its token
+again on every launch, so a device taken this way returns to its own account
+the next time it is opened.
+"""
 
 import uuid
 

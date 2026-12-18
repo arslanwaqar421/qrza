@@ -10,6 +10,7 @@ from typing import Any
 import httpx2
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
+from structlog.testing import capture_logs
 
 from qrza.core.config import Settings
 from qrza.core.mail import AppLinks, EmailMessage
@@ -22,7 +23,7 @@ from .test_expenses_api import body, post, trip
 from .test_groups_api import Api, Person, Team, team
 from .test_notifications_api import inbox, matrix
 from .test_ownership_transfers_api import offer
-from .test_workspaces_api import random_ip, verify
+from .test_workspaces_api import execute, random_ip, verify
 
 pytestmark = pytest.mark.integration
 
@@ -221,3 +222,56 @@ async def test_a_device_expo_no_longer_knows_is_removed(
     assert [r.expo_push_token for r in rows] == [kept]
     push, _ = await send(app_sessions, note, team.other)
     assert [m.to for m in push.sent] == [kept]
+
+
+async def test_no_push_to_a_device_whose_sign_in_expired(
+    api: Api, team: Team, queue: Queue, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    await devices(api, team.other)
+    note = await expense_for(api, team, queue)
+    await execute(
+        seed,
+        "UPDATE qrza.auth_sessions SET expires_at = created_at WHERE user_id = :u",
+        u=team.other.id,
+    )
+    push, _ = await send(app_sessions, note, team.other)
+    assert push.sent == []
+
+
+async def test_an_account_that_is_not_active_gets_nothing(
+    api: Api, team: Team, queue: Queue, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    await devices(api, team.admin, count=1)
+    await verify(seed, team.admin)
+    queue.queued.clear()
+    await offer(api, team, team.admin)  # a mandatory category
+    [(note, _)] = queue.queued
+    await execute(
+        seed, "UPDATE qrza.users SET status = 'deactivated' WHERE id = :u", u=team.admin.id
+    )
+    push, mail = await send(app_sessions, note, team.admin)
+    assert (push.sent, mail.sent) == ([], [])
+
+
+class BrokenMail:
+    async def send(self, message: EmailMessage) -> None:
+        raise ConnectionError(message.to)
+
+
+async def test_push_goes_out_when_the_mail_cannot_be_queued(
+    api: Api, team: Team, queue: Queue, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    tokens = await devices(api, team.admin, count=1)
+    await verify(seed, team.admin)
+    queue.queued.clear()
+    await offer(api, team, team.admin)
+    [(note, _)] = queue.queued
+    push = Push()
+    with capture_logs() as logs:
+        await deliver(
+            app_sessions, note, team.admin.id, push=push, mailer=BrokenMail(), links=LINKS
+        )
+    assert [m.to for m in push.sent] == tokens
+    [entry] = [e for e in logs if e["event"] == "notification_mail_enqueue_failed"]
+    assert entry["error"] == "ConnectionError"
+    assert team.admin.email not in str(logs)

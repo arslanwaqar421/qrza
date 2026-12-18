@@ -12,7 +12,10 @@ registering transaction presents the token in ``app.push_token`` (transaction
 local); only then do the policies show and let it take over the one row with
 that exact token. Nothing else about other users' devices is visible.
 Revoking a sign-in (``auth_sessions.revoked_at``) removes the devices it
-registered, in the same transaction, as the caller.
+registered, in the same transaction, as the caller, and a device gets pushes
+only while that sign-in is live (not revoked, not expired). A user's removed
+rows are reused when they register a new token, so their row count stays
+bounded.
 
 Delivery: a notification records who caused it (``actor_user_id``, from the
 tenant context). ``notifications_select_caused`` lets the actor see the rows
@@ -38,7 +41,7 @@ TABLE_SQL = r"""
 CREATE TABLE qrza.push_devices (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id uuid NOT NULL REFERENCES qrza.users (id),
-    session_id uuid REFERENCES qrza.auth_sessions (id),
+    session_id uuid NOT NULL,
     expo_push_token text UNIQUE
         CHECK (expo_push_token ~ '^Expo(nent)?PushToken\[[A-Za-z0-9_-]{1,128}\]$'),
     platform text NOT NULL CHECK (platform IN ('ios', 'android')),
@@ -46,7 +49,10 @@ CREATE TABLE qrza.push_devices (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     removed_at timestamptz,
-    CONSTRAINT ck_push_devices_removed CHECK ((removed_at IS NULL) = (expo_push_token IS NOT NULL))
+    CONSTRAINT ck_push_devices_removed CHECK ((removed_at IS NULL) = (expo_push_token IS NOT NULL)),
+    -- The sign-in that registered the device, always one of the same user's.
+    CONSTRAINT fk_push_devices_session FOREIGN KEY (session_id, user_id)
+        REFERENCES qrza.auth_sessions (id, user_id)
 );
 CREATE INDEX ix_push_devices_user ON qrza.push_devices (user_id, updated_at DESC)
     WHERE removed_at IS NULL;
@@ -144,7 +150,7 @@ def upgrade() -> None:
     _run(POLICIES_SQL)
     op.execute("GRANT SELECT, INSERT ON qrza.push_devices TO qrza_app")
     op.execute(
-        "GRANT UPDATE (user_id, session_id, expo_push_token, platform, app_version, created_at,"
+        "GRANT UPDATE (id, user_id, session_id, expo_push_token, platform, app_version, created_at,"
         " updated_at, removed_at) ON qrza.push_devices TO qrza_app"
     )
 

@@ -24,6 +24,8 @@ from qrza.core.logging import get_logger
 
 EXPO_BATCH_SIZE = 100
 EXPO_TIMEOUT_SECONDS = 10.0
+# The most of Expo's answer that is read; 100 tickets are a few kilobytes.
+EXPO_MAX_RESPONSE_BYTES = 1_048_576
 # Expo's ticket error for a token whose app was uninstalled or that expired.
 DEVICE_NOT_REGISTERED = "DeviceNotRegistered"
 _TOO_MANY_REQUESTS = 429
@@ -121,7 +123,7 @@ class ExpoPushClient:
         )
         try:
             with _OPENER.open(request, timeout=self.timeout) as response:
-                answer = json.loads(response.read())
+                raw = response.read(EXPO_MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as error:
             status = error.code
             error.close()
@@ -130,6 +132,15 @@ class ExpoPushClient:
                 raise PushTransientError(f"HTTP {status}") from None
             raise PushError(f"HTTP {status}") from None
         except (OSError, http.client.HTTPException, ValueError) as error:
+            log.warning("push_send_failed", error=type(error).__name__)
+            raise PushTransientError(type(error).__name__) from None
+        if len(raw) > EXPO_MAX_RESPONSE_BYTES:
+            # Not an answer Expo gives; sending again would get the same.
+            log.warning("push_send_failed", error="response_too_large")
+            raise PushError("response too large")
+        try:
+            answer = json.loads(raw)
+        except ValueError as error:
             log.warning("push_send_failed", error=type(error).__name__)
             raise PushTransientError(type(error).__name__) from None
         data = answer.get("data") if isinstance(answer, dict) else None

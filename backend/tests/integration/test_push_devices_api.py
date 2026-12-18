@@ -5,6 +5,9 @@ from typing import Any
 
 import pytest
 
+from qrza.modules.notifications.api import devices as routes
+from qrza.modules.notifications.domain.model import MAX_PUSH_DEVICES
+
 from .helpers import Sessions, run
 from .test_groups_api import Api, Person, api
 
@@ -105,7 +108,15 @@ async def test_both_token_forms_are_accepted(api: Api) -> None:
         await register(api, ali, device(form))
 
 
-async def test_an_eleventh_device_replaces_the_oldest(api: Api, app_sessions: Sessions) -> None:
+@pytest.fixture
+def unhurried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lifts the hourly registration limit, for tests that register many."""
+    monkeypatch.setattr(routes, "DEVICE_REGISTRATIONS_PER_USER_HOURLY", 1000)
+
+
+async def test_an_eleventh_device_replaces_the_oldest(
+    api: Api, app_sessions: Sessions, unhurried: None
+) -> None:
     ali = await api.person("Ali")
     first = await register(api, ali, device(token()))
     for _ in range(10):
@@ -115,6 +126,33 @@ async def test_an_eleventh_device_replaces_the_oldest(api: Api, app_sessions: Se
     assert uuid.UUID(first["id"]) not in devices
     response = await api.call("DELETE", f"{DEVICES}/{first['id']}", ali)
     assert response.status_code == 404
+
+
+async def test_a_users_rows_stay_bounded(api: Api, app_sessions: Sessions, unhurried: None) -> None:
+    ali = await api.person("Ali")
+    for _ in range(2 * MAX_PUSH_DEVICES):  # within the per-minute limit
+        await register(api, ali, device(token()))
+    newest = await register(api, ali, device(token()))
+    rows = await run(app_sessions, "SELECT count(*) AS n FROM push_devices", user=ali.id)
+    assert rows[0].n <= MAX_PUSH_DEVICES + 1
+    assert len(await live(app_sessions, ali)) == MAX_PUSH_DEVICES
+    # A removed row taken over by a new token answers to a new id only.
+    removed = await api.call("DELETE", f"{DEVICES}/{newest['id']}", ali)
+    assert removed.status_code == 204
+    again = await register(api, ali, device(token()))
+    assert again["id"] != newest["id"]
+    gone = await api.call("DELETE", f"{DEVICES}/{newest['id']}", ali)
+    assert gone.status_code == 404
+    rows = await run(app_sessions, "SELECT count(*) AS n FROM push_devices", user=ali.id)
+    assert rows[0].n <= MAX_PUSH_DEVICES + 1
+
+
+async def test_registering_is_limited_to_ten_an_hour(api: Api) -> None:
+    ali = await api.person("Ali")
+    for _ in range(10):
+        await register(api, ali, device(token()))
+    response = await api.call("POST", DEVICES, ali, device(token()))
+    assert response.status_code == 429
 
 
 async def test_a_token_moves_to_the_account_that_registers_it_last(
