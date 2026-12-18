@@ -56,7 +56,10 @@ defaults to `local`. Staging and production also need, among others:
 
 - `QRZA_JWT_PRIVATE_KEY`, `QRZA_JWT_PUBLIC_KEY`; during a key rotation also
   `QRZA_JWT_PREVIOUS_PUBLIC_KEY` with `QRZA_JWT_PREVIOUS_PUBLIC_KEY_EXPIRES_AT`
-  (ISO 8601 with a time zone; the old key stops verifying then).
+  (ISO 8601 with a time zone; the old key stops verifying then). An expiry
+  more than an hour ahead is refused at startup.
+- `QRZA_REDIS_URL` with a password (`redis://:password@host:6379/0`).
+- `QRZA_S3_ACCESS_KEY`, `QRZA_S3_SECRET_KEY`: the local defaults are refused.
 - `QRZA_TRUSTED_PROXY_IPS`: the reverse proxies (addresses or networks, comma
   separated) whose `X-Forwarded-For` gunicorn trusts. Empty trusts none; `*` is
   refused.
