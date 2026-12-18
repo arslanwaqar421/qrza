@@ -32,14 +32,14 @@ export function useQuery<T>(load: (signal: AbortSignal) => Promise<T>): Query<T>
           if (controller.signal.aborted) return;
           setData(value);
           setError(null);
+          setLoading(false);
         })
         .catch((reason: unknown) => {
           if (controller.signal.aborted || reason instanceof AbortedError) return;
+          // Stay loading: the router is about to leave, so show no empty state.
           if (reason instanceof SignedOutError) return;
           setError(reason);
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) setLoading(false);
+          setLoading(false);
         });
       return () => controller.abort();
       // `version` is listed so reload() runs the effect again.

@@ -7,6 +7,8 @@ import {
   createWorkspace,
   CURRENCIES,
   type SettlementPolicy,
+  WORKSPACE_DESCRIPTION_MAX,
+  WORKSPACE_NAME_MAX,
 } from "../../../api/workspaces";
 import {
   POLICY_OPTIONS,
@@ -71,19 +73,35 @@ export default function NewWorkspace() {
         A workspace holds the groups and people you share expenses with, like a family or a flat.
       </Text>
       <Notice message={notice} />
-      <TextField label="Name" value={name} onChangeText={setName} error={errors.name} />
+      <TextField
+        label="Name"
+        value={name}
+        onChangeText={setName}
+        error={errors.name}
+        maxLength={WORKSPACE_NAME_MAX}
+        editable={!busy}
+      />
       <TextField
         label="Description (optional)"
         value={description}
         onChangeText={setDescription}
         error={errors.description}
+        maxLength={WORKSPACE_DESCRIPTION_MAX}
+        editable={!busy}
       />
-      <Choice label="Currency" options={CURRENCY_OPTIONS} value={currency} onChange={setCurrency} />
+      <Choice
+        label="Currency"
+        options={CURRENCY_OPTIONS}
+        value={currency}
+        onChange={setCurrency}
+        disabled={busy}
+      />
       <Choice
         label="When someone records a payment"
         options={POLICY_OPTIONS}
         value={policy}
         onChange={setPolicy}
+        disabled={busy}
       />
       <Button title="Create workspace" onPress={submit} busy={busy} />
     </Screen>

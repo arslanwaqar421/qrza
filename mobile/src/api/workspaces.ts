@@ -50,28 +50,15 @@ export type NewWorkspace = {
 
 export type WorkspaceChanges = Partial<NewWorkspace>;
 
-const PAGE_SIZE = 100;
-const MAX_PAGES = 10;
+/** The API's largest page; more workspaces than this per person is not expected. */
+const LIST_LIMIT = 200;
 
-/** Every page of a list, up to a sane cap. */
-export async function allPages<T>(load: (offset: number) => Promise<Page<T>>): Promise<T[]> {
-  const items: T[] = [];
-  let offset: number | null = 0;
-  for (let page = 0; offset !== null && page < MAX_PAGES; page += 1) {
-    const result: Page<T> = await load(offset);
-    items.push(...result.items);
-    offset = result.next_offset;
-  }
-  return items;
-}
-
-export function listWorkspaces(signal?: AbortSignal): Promise<Workspace[]> {
-  return allPages((offset) =>
-    session.authorized<Page<Workspace>>("/workspaces", {
-      query: { limit: PAGE_SIZE, offset },
-      signal,
-    }),
-  );
+export async function listWorkspaces(signal?: AbortSignal): Promise<Workspace[]> {
+  const page = await session.authorized<Page<Workspace>>("/workspaces", {
+    query: { limit: LIST_LIMIT },
+    signal,
+  });
+  return page.items;
 }
 
 export function getWorkspace(id: string, signal?: AbortSignal): Promise<Workspace> {

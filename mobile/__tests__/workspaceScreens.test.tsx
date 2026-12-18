@@ -1,3 +1,4 @@
+import { router } from "expo-router";
 import { act, fireEvent, renderRouter, screen, waitFor } from "expo-router/testing-library";
 import { Alert, type AlertButton } from "react-native";
 
@@ -93,6 +94,28 @@ describe("home", () => {
     expect(await screen.findByText("Flat 4B")).toBeTruthy();
   });
 
+  it("keeps the list and shows a notice when a refetch fails", async () => {
+    let fail = false;
+    serve([flat], (path) => {
+      if (path === "/workspaces" && fail) throw new ApiError(503, "service_unavailable", null);
+      return undefined;
+    });
+    await renderRouter("src/app", { initialUrl: "/" });
+    await fireEvent.press(await screen.findByRole("button", { name: /Flat 4B/ }));
+    expect(await screen.findByText("Rent and bills")).toBeTruthy();
+    fail = true;
+    await act(async () => router.back());
+    expect(await screen.findByText("QRZA is busy right now. Try again shortly.")).toBeTruthy();
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.getByText("Flat 4B")).toBeTruthy();
+    fail = false;
+    await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(screen.queryByText("QRZA is busy right now. Try again shortly.")).toBeNull(),
+    );
+    expect(screen.getByText("Flat 4B")).toBeTruthy();
+  });
+
   it("opens a workspace", async () => {
     serve([flat]);
     await renderRouter("src/app", { initialUrl: "/" });
@@ -119,6 +142,30 @@ describe("new workspace", () => {
       base_currency: "PKR",
       settlement_policy: "automatic",
     });
+  });
+
+  it("sends one request when Create is pressed twice", async () => {
+    let finish: (value: Workspace) => void = () => {};
+    serve([flat], (path, options) =>
+      path === "/workspaces" && options.method === "POST"
+        ? new Promise<Workspace>((resolve) => {
+            finish = resolve;
+          })
+        : undefined,
+    );
+    await renderRouter("src/app", { initialUrl: "/workspaces/new" });
+    await fireEvent.changeText(screen.getByLabelText("Name"), "Office lunch");
+    const create = screen.getByRole("button", { name: "Create workspace" });
+    // Both presses land before the screen re-renders or the request answers.
+    await act(async () => {
+      void fireEvent.press(create);
+      void fireEvent.press(create);
+      await Promise.resolve();
+      finish(flat);
+    });
+    const posts = mockSession.authorized.mock.calls.filter(([, o]) => o?.method === "POST");
+    expect(posts).toHaveLength(1);
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1"));
   });
 
   it("checks the name before sending", async () => {
@@ -173,6 +220,23 @@ describe("workspace settings", () => {
     );
   });
 
+  it("clears the description with null", async () => {
+    serve([flat], (path, options) =>
+      path === "/workspaces/w1" && options.method === "PATCH" ? flat : undefined,
+    );
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/settings" });
+    const description = await screen.findByLabelText("Description (optional)");
+    await waitFor(() => expect(description.props.value).toBe("Rent and bills"));
+    await fireEvent.changeText(description, "");
+    await fireEvent.press(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1", {
+        method: "PATCH",
+        body: { description: null },
+      }),
+    );
+  });
+
   it("explains a locked currency in plain words", async () => {
     serve([flat], (path, options) => {
       if (options.method === "PATCH") throw new ApiError(409, "currency_locked", "detail");
@@ -207,13 +271,47 @@ describe("workspace settings", () => {
     await waitFor(() => expect(screen).toHavePathname("/"));
   });
 
-  it("does not offer archiving to Admins or for personal workspaces", async () => {
-    serve([
-      { ...flat, role: "admin" },
-      { ...flat, id: "w2", type: "personal" },
-    ]);
+  it.each([
+    ["personal_workspace", "Your personal workspace can't be archived or shared."],
+    ["workspace_archived", "This workspace is archived, so it can't be changed."],
+  ])("explains a refused archive (%s) and stays put", async (code, message) => {
+    serve([flat], (path, options) => {
+      if (path === "/workspaces/w1/archive" && options.method === "POST") {
+        throw new ApiError(409, code, "detail");
+      }
+      return undefined;
+    });
+    const alert = jest.spyOn(Alert, "alert");
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/settings" });
+    await fireEvent.press(await screen.findByRole("button", { name: "Archive workspace" }));
+    const buttons = alert.mock.calls[0][2] as AlertButton[];
+    await act(async () => {
+      await buttons.find((b) => b.style === "destructive")?.onPress?.();
+    });
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen).toHavePathname("/workspaces/w1/settings");
+  });
+
+  it("does not offer archiving to Admins", async () => {
+    serve([{ ...flat, role: "admin" }]);
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/settings" });
     expect(await screen.findByRole("button", { name: "Save changes" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Archive workspace" })).toBeNull();
+  });
+
+  it("does not offer archiving a personal workspace, even to its Owner", async () => {
+    serve([flat, { ...flat, id: "w2", type: "personal", role: "owner" }]);
+    await renderRouter("src/app", { initialUrl: "/workspaces/w2/settings" });
+    expect(await screen.findByRole("button", { name: "Save changes" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Archive workspace" })).toBeNull();
+  });
+
+  it("says an archived workspace can't be changed", async () => {
+    serve([{ ...flat, status: "archived" }]);
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/settings" });
+    expect(
+      await screen.findByText("This workspace is archived, so it can't be changed."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
   });
 });

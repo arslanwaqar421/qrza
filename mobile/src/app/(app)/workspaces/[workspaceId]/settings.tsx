@@ -11,6 +11,8 @@ import {
   getWorkspace,
   type SettlementPolicy,
   updateWorkspace,
+  WORKSPACE_DESCRIPTION_MAX,
+  WORKSPACE_NAME_MAX,
 } from "../../../../api/workspaces";
 import { useQuery } from "../../../../data/useQuery";
 import {
@@ -70,7 +72,10 @@ export default function WorkspaceSettings() {
     };
     setErrors(found);
     setNotice(null);
-    if (found.name || found.description) return;
+    if (found.name || found.description) {
+      AccessibilityInfo.announceForAccessibility((found.name ?? found.description) as string);
+      return;
+    }
     const changes = changesFrom(workspace, { name, description, currency, policy });
     if (Object.keys(changes).length === 0) {
       router.back();
@@ -126,29 +131,44 @@ export default function WorkspaceSettings() {
         onRetry={query.reload}
       >
         {workspace && !canEditWorkspace(workspace) ? (
-          <Text style={styles.muted}>Only the workspace Owner and Admins can change it.</Text>
+          <Text style={styles.muted}>
+            {workspace.status === "archived"
+              ? "This workspace is archived, so it can't be changed."
+              : "Only the workspace Owner and Admins can change it."}
+          </Text>
         ) : null}
         {workspace && canEditWorkspace(workspace) ? (
           <>
             <Notice message={notice} />
-            <TextField label="Name" value={name} onChangeText={setName} error={errors.name} />
+            <TextField
+              label="Name"
+              value={name}
+              onChangeText={setName}
+              error={errors.name}
+              maxLength={WORKSPACE_NAME_MAX}
+              editable={busy === null}
+            />
             <TextField
               label="Description (optional)"
               value={description}
               onChangeText={setDescription}
               error={errors.description}
+              maxLength={WORKSPACE_DESCRIPTION_MAX}
+              editable={busy === null}
             />
             <Choice
               label="Currency"
               options={CURRENCY_OPTIONS}
               value={currency}
               onChange={setCurrency}
+              disabled={busy !== null}
             />
             <Choice
               label="When someone records a payment"
               options={POLICY_OPTIONS}
               value={policy}
               onChange={setPolicy}
+              disabled={busy !== null}
             />
             <Button
               title="Save changes"

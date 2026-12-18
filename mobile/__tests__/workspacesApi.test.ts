@@ -1,5 +1,4 @@
 import {
-  allPages,
   archiveWorkspace,
   listWorkspaces,
   updateWorkspace,
@@ -28,18 +27,13 @@ const workspace: Workspace = {
 };
 
 describe("workspaces API", () => {
-  it("reads every page of the list", async () => {
-    mockAuthorized
-      .mockResolvedValueOnce({ items: [workspace], next_offset: 100 })
-      .mockResolvedValueOnce({ items: [{ ...workspace, id: "w2" }], next_offset: null });
+  it("reads the list in one request of the largest page", async () => {
+    mockAuthorized.mockResolvedValueOnce({ items: [workspace], next_offset: null });
     const found = await listWorkspaces();
-    expect(found.map((w) => w.id)).toEqual(["w1", "w2"]);
-    expect(mockAuthorized.mock.calls[1][1].query).toEqual({ limit: 100, offset: 100 });
-  });
-
-  it("stops after a fixed number of pages", async () => {
-    const load = jest.fn(async (offset: number) => ({ items: [offset], next_offset: offset + 1 }));
-    expect(await allPages(load)).toHaveLength(10);
+    expect(found.map((w) => w.id)).toEqual(["w1"]);
+    expect(mockAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockAuthorized.mock.calls[0][0]).toBe("/workspaces");
+    expect(mockAuthorized.mock.calls[0][1].query).toEqual({ limit: 200 });
   });
 
   it("encodes ids in paths", async () => {

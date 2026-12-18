@@ -27,7 +27,7 @@ export function Choice<T extends string>({ label, options, value, onChange, disa
               key={option.value}
               accessibilityRole="radio"
               accessibilityLabel={option.label}
-              accessibilityState={{ selected, disabled: !!disabled }}
+              accessibilityState={{ checked: selected, disabled: !!disabled }}
               disabled={disabled}
               onPress={() => onChange(option.value)}
               style={[styles.chip, selected ? styles.selected : null, disabled ? styles.off : null]}
