@@ -1,0 +1,305 @@
+"""Reads of expenses, their revisions, payers, splits and debts.
+
+Every query runs on the caller's session, so row-level security alone decides
+which expenses are seen: those of groups the caller takes part in (or, with
+oversight on, every group of the workspace for Owners and Admins). Names come
+from ``users``, which shows a name only for co-members of the current workspace;
+anyone else's name reads as None. All values are bound parameters; the only SQL
+assembled here is from fixed fragments.
+"""
+
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryRow:
+    id: uuid.UUID
+    group_id: uuid.UUID
+    status: str
+    title: str
+    amount: Decimal
+    currency: str
+    category_id: uuid.UUID
+    category_name: str | None
+    expense_date: date
+    split_method: str
+    revision_no: int
+    version: int
+    created_by: uuid.UUID
+    created_by_name: str | None
+    my_share: Decimal
+    my_paid: Decimal
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PayerRow:
+    revision_id: uuid.UUID
+    user_id: uuid.UUID
+    amount: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class SplitLineRow:
+    revision_id: uuid.UUID
+    user_id: uuid.UUID
+    share_amount: Decimal
+    input_exact: Decimal | None
+    input_percent: Decimal | None
+    input_shares: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
+class DebtLineRow:
+    id: uuid.UUID
+    debtor_user_id: uuid.UUID
+    creditor_user_id: uuid.UUID
+    original_amount: Decimal
+    outstanding_amount: Decimal
+    status: str
+
+
+@dataclass(frozen=True, slots=True)
+class RevisionRow:
+    id: uuid.UUID
+    revision_no: int
+    kind: str
+    title: str
+    description: str | None
+    amount: Decimal
+    currency: str
+    category_id: uuid.UUID
+    expense_date: date
+    split_method: str
+    reason: str | None
+    created_by: uuid.UUID
+    created_by_name: str | None
+    created_at: datetime
+
+
+# The current revision's id for expense row ``e``.
+_CURRENT = (
+    "(SELECT r.id FROM expense_revisions r"
+    " WHERE r.expense_id = e.id AND r.revision_no = e.current_revision_no)"
+)
+
+_SUMMARY = (
+    "SELECT e.id, e.group_id, e.status, e.title, e.amount, e.currency, e.category_id,"  # noqa: S608
+    " c.name AS category_name, e.expense_date, e.split_method,"
+    " e.current_revision_no AS revision_no, e.version, e.created_by,"
+    " u.display_name AS created_by_name,"
+    " coalesce((SELECT s.share_amount FROM expense_splits s"
+    f"  WHERE s.revision_id = {_CURRENT} AND s.user_id = app.current_user_id()), 0)"
+    " AS my_share,"
+    " coalesce((SELECT p.amount FROM expense_payers p"
+    f"  WHERE p.revision_id = {_CURRENT} AND p.user_id = app.current_user_id()), 0)"
+    " AS my_paid,"
+    " e.created_at, e.updated_at"
+    " FROM expenses e"
+    " LEFT JOIN categories c ON c.id = e.category_id"
+    " LEFT JOIN users u ON u.id = e.created_by"
+    " WHERE e.workspace_id = app.current_workspace()"
+)
+
+# Each filter is a fixed fragment; only its value is bound.
+_FILTERS = {
+    "group_id": " AND e.group_id = :group_id",
+    "category_id": " AND e.category_id = :category_id",
+    "paid_by": (
+        f" AND EXISTS (SELECT 1 FROM expense_payers p WHERE p.revision_id = {_CURRENT}"  # noqa: S608
+        " AND p.user_id = :paid_by)"
+    ),
+    "involving_me": (
+        f" AND (EXISTS (SELECT 1 FROM expense_payers p WHERE p.revision_id = {_CURRENT}"  # noqa: S608
+        " AND p.user_id = app.current_user_id())"
+        f" OR EXISTS (SELECT 1 FROM expense_splits s WHERE s.revision_id = {_CURRENT}"
+        " AND s.user_id = app.current_user_id()))"
+    ),
+    "date_from": " AND e.expense_date >= :date_from",
+    "date_to": " AND e.expense_date <= :date_to",
+    "status": " AND e.status = :status",
+}
+_ORDER = " ORDER BY e.expense_date DESC, e.created_at DESC, e.id DESC"
+
+
+def _summary(row: Any) -> SummaryRow:
+    return SummaryRow(
+        id=row.id,
+        group_id=row.group_id,
+        status=row.status,
+        title=row.title,
+        amount=row.amount,
+        currency=str(row.currency),
+        category_id=row.category_id,
+        category_name=row.category_name,
+        expense_date=row.expense_date,
+        split_method=row.split_method,
+        revision_no=row.revision_no,
+        version=row.version,
+        created_by=row.created_by,
+        created_by_name=row.created_by_name,
+        my_share=row.my_share,
+        my_paid=row.my_paid,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+async def list_expenses(
+    session: AsyncSession, filters: Mapping[str, Any], limit: int, offset: int
+) -> list[SummaryRow]:
+    """Up to ``limit + 1`` expenses, newest expense date first.
+
+    ``filters`` maps names in ``_FILTERS`` to values; None or False means not filtered.
+    """
+    sql = _SUMMARY
+    params: dict[str, Any] = {"limit": limit + 1, "offset": offset}
+    for name, value in filters.items():
+        if value is None or value is False:
+            continue
+        sql += _FILTERS[name]
+        if name != "involving_me":
+            params[name] = value
+    sql += _ORDER + " LIMIT :limit OFFSET :offset"
+    rows = await session.execute(text(sql), params)
+    return [_summary(r) for r in rows]
+
+
+async def get_summary(session: AsyncSession, expense_id: uuid.UUID) -> SummaryRow | None:
+    rows = await session.execute(text(_SUMMARY + " AND e.id = :e"), {"e": expense_id})
+    row = rows.one_or_none()
+    return _summary(row) if row is not None else None
+
+
+async def description_of(session: AsyncSession, expense_id: uuid.UUID) -> str | None:
+    rows = await session.execute(
+        text(
+            f"SELECT (SELECT r.description FROM expense_revisions r WHERE r.id = {_CURRENT})"  # noqa: S608
+            " AS d FROM expenses e WHERE e.id = :e"
+        ),
+        {"e": expense_id},
+    )
+    return rows.scalar_one_or_none()
+
+
+async def current_revision_id(session: AsyncSession, expense_id: uuid.UUID) -> uuid.UUID | None:
+    rows = await session.execute(
+        text(f"SELECT {_CURRENT} AS r FROM expenses e WHERE e.id = :e"),  # noqa: S608
+        {"e": expense_id},
+    )
+    return rows.scalar_one_or_none()
+
+
+async def payers_of(session: AsyncSession, revision_ids: Sequence[uuid.UUID]) -> list[PayerRow]:
+    if not revision_ids:
+        return []
+    rows = await session.execute(
+        text(
+            "SELECT p.revision_id, p.user_id, p.amount FROM expense_payers p"
+            " WHERE p.revision_id = ANY(:ids) ORDER BY p.revision_id, p.amount DESC, p.user_id"
+        ),
+        {"ids": list(revision_ids)},
+    )
+    return [PayerRow(r.revision_id, r.user_id, r.amount) for r in rows]
+
+
+async def splits_of(session: AsyncSession, revision_ids: Sequence[uuid.UUID]) -> list[SplitLineRow]:
+    if not revision_ids:
+        return []
+    rows = await session.execute(
+        text(
+            "SELECT s.revision_id, s.user_id, s.share_amount, s.input_exact, s.input_percent,"
+            " s.input_shares FROM expense_splits s WHERE s.revision_id = ANY(:ids)"
+            " ORDER BY s.revision_id, s.position"
+        ),
+        {"ids": list(revision_ids)},
+    )
+    return [
+        SplitLineRow(
+            r.revision_id,
+            r.user_id,
+            r.share_amount,
+            r.input_exact,
+            r.input_percent,
+            r.input_shares,
+        )
+        for r in rows
+    ]
+
+
+async def live_debts_of(session: AsyncSession, expense_id: uuid.UUID) -> list[DebtLineRow]:
+    """Debts of the expense that are not superseded, oldest first."""
+    rows = await session.execute(
+        text(
+            "SELECT d.id, d.debtor_user_id, d.creditor_user_id, d.original_amount,"
+            " d.outstanding_amount, d.status FROM debts d"
+            " WHERE d.expense_id = :e AND d.status <> 'superseded'"
+            " ORDER BY d.created_at, d.id"
+        ),
+        {"e": expense_id},
+    )
+    return [
+        DebtLineRow(
+            r.id,
+            r.debtor_user_id,
+            r.creditor_user_id,
+            r.original_amount,
+            r.outstanding_amount,
+            r.status,
+        )
+        for r in rows
+    ]
+
+
+async def has_settlements(session: AsyncSession, expense_id: uuid.UUID) -> bool:
+    """Any completed or pending settlement, or write-off, against the expense."""
+    rows = await session.execute(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM debts d WHERE d.expense_id = :e"
+            " AND (d.status = 'written_off' OR EXISTS (SELECT 1 FROM settlements s"
+            " WHERE s.debt_id = d.id AND s.status IN ('completed', 'pending'))))"
+        ),
+        {"e": expense_id},
+    )
+    return bool(rows.scalar_one())
+
+
+async def revisions_of(session: AsyncSession, expense_id: uuid.UUID) -> list[RevisionRow]:
+    rows = await session.execute(
+        text(
+            "SELECT r.id, r.revision_no, r.kind, r.title, r.description, r.amount, r.currency,"
+            " r.category_id, r.expense_date, r.split_method, r.reason, r.created_by,"
+            " u.display_name AS created_by_name, r.created_at"
+            " FROM expense_revisions r LEFT JOIN users u ON u.id = r.created_by"
+            " WHERE r.expense_id = :e ORDER BY r.revision_no"
+        ),
+        {"e": expense_id},
+    )
+    return [
+        RevisionRow(
+            id=r.id,
+            revision_no=r.revision_no,
+            kind=r.kind,
+            title=r.title,
+            description=r.description,
+            amount=r.amount,
+            currency=str(r.currency),
+            category_id=r.category_id,
+            expense_date=r.expense_date,
+            split_method=r.split_method,
+            reason=r.reason,
+            created_by=r.created_by,
+            created_by_name=r.created_by_name,
+            created_at=r.created_at,
+        )
+        for r in rows
+    ]

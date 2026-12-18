@@ -1,0 +1,268 @@
+"""Expense use cases for the API: read, list, create, edit, reverse and preview.
+
+Authorisation follows the permission matrix (API spec 3.2): anyone who can see
+a group reads its expenses; participants who are not Viewers add expenses; the
+creator, an Owner or an Admin edits or reverses one. These checks give clear
+answers early; row-level security and the ledger triggers check every row again
+and stay the last word.
+"""
+
+import uuid
+from collections import defaultdict
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+from qrza.core.money import Money, MoneyError, currency_exponent, scaled_integer
+from qrza.core.paging import split_page
+from qrza.modules.debts.public import AllocationError, Debt, allocate_debts
+from qrza.modules.expenses.domain.drafts import ExpenseDraft
+from qrza.modules.expenses.domain.errors import (
+    ExpenseNotFoundError,
+    ExpensePermissionError,
+    InvalidExpenseError,
+)
+from qrza.modules.expenses.domain.splits import Share, SplitError, calculate_shares
+from qrza.modules.expenses.domain.views import (
+    DebtLine,
+    ExpenseDetail,
+    ExpenseFilter,
+    ExpenseSummary,
+    Payer,
+    Person,
+    RevisionView,
+    SplitLine,
+)
+from qrza.modules.expenses.repo import reads
+from qrza.modules.expenses.service import posting
+from qrza.modules.groups.public import oversight_reading, visible_group, writable_group
+from qrza.modules.tenancy.public import WorkspaceScope
+
+# Roles that may record expenses (a Viewer only reads).
+_WRITER_ROLES = ("owner", "admin", "member")
+# Roles that may edit or reverse anyone's expense in a group they take part in.
+_EDITOR_ROLES = ("owner", "admin")
+# An expense may be dated at most this far ahead of today (UTC), which covers
+# every time zone's "today".
+FUTURE_DATE_DAYS = 1
+
+
+@dataclass(frozen=True, slots=True)
+class SplitPreview:
+    shares: list[Share]
+    debts: list[Debt]
+
+
+def _money(value: Decimal, currency: str) -> Money:
+    units = scaled_integer(value, currency_exponent(currency))
+    if units is None:  # numeric(18, 2) in a supported currency is always whole
+        raise MoneyError("a stored amount has more decimals than its currency")
+    return Money(units, currency)
+
+
+def _summary(row: reads.SummaryRow) -> ExpenseSummary:
+    paid = _money(row.my_paid, row.currency)
+    share = _money(row.my_share, row.currency)
+    return ExpenseSummary(
+        id=row.id,
+        group_id=row.group_id,
+        status=row.status,
+        title=row.title,
+        amount=_money(row.amount, row.currency),
+        category_id=row.category_id,
+        category_name=row.category_name,
+        expense_date=row.expense_date,
+        split_method=row.split_method,
+        revision_no=row.revision_no,
+        version=row.version,
+        created_by=Person(row.created_by, row.created_by_name),
+        my_share=share,
+        my_net=paid.minor_units - share.minor_units,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+def _check_date(draft: ExpenseDraft) -> None:
+    latest = datetime.now(UTC).date() + timedelta(days=FUTURE_DATE_DAYS)
+    if draft.expense_date > latest:
+        raise InvalidExpenseError("an expense cannot be dated more than a day ahead")
+
+
+def _require_writer(scope: WorkspaceScope) -> None:
+    if scope.role not in _WRITER_ROLES:
+        raise ExpensePermissionError
+
+
+# ---------------------------------------------------------------- reads
+
+
+async def list_expenses(
+    scope: WorkspaceScope,
+    filters: ExpenseFilter,
+    limit: int,
+    offset: int,
+    *,
+    oversight: bool = False,
+) -> tuple[list[ExpenseSummary], int | None]:
+    """A page of expenses the caller can see, newest expense date first.
+
+    With a group filter, a group the caller cannot see is a 404 (raised by the
+    groups module), not an empty page.
+    """
+    async with oversight_reading(scope, oversight):
+        if filters.group_id is not None:
+            await visible_group(scope, filters.group_id)
+        rows = await reads.list_expenses(scope.session, asdict(filters), limit, offset)
+    page, following = split_page(rows, limit, offset)
+    return [_summary(r) for r in page], following
+
+
+async def get_expense(
+    scope: WorkspaceScope, expense_id: uuid.UUID, *, oversight: bool = False
+) -> ExpenseDetail:
+    async with oversight_reading(scope, oversight):
+        return await _detail(scope, expense_id)
+
+
+async def expense_history(
+    scope: WorkspaceScope, expense_id: uuid.UUID, *, oversight: bool = False
+) -> list[RevisionView]:
+    """Every revision of the expense, oldest first, with its payers and splits."""
+    async with oversight_reading(scope, oversight):
+        if await reads.get_summary(scope.session, expense_id) is None:
+            raise ExpenseNotFoundError
+        revisions = await reads.revisions_of(scope.session, expense_id)
+        ids = [r.id for r in revisions]
+        payers = _by_revision(await reads.payers_of(scope.session, ids))
+        splits = _by_revision(await reads.splits_of(scope.session, ids))
+    return [
+        RevisionView(
+            revision_no=r.revision_no,
+            kind=r.kind,
+            title=r.title,
+            description=r.description,
+            amount=_money(r.amount, r.currency),
+            category_id=r.category_id,
+            expense_date=r.expense_date,
+            split_method=r.split_method,
+            reason=r.reason,
+            created_by=Person(r.created_by, r.created_by_name),
+            created_at=r.created_at,
+            payers=[_payer(p, r.currency) for p in payers[r.id]],
+            splits=[_split(s, r.currency) for s in splits[r.id]],
+        )
+        for r in revisions
+    ]
+
+
+def _by_revision[T: (reads.PayerRow, reads.SplitLineRow)](
+    rows: list[T],
+) -> defaultdict[uuid.UUID, list[T]]:
+    grouped: defaultdict[uuid.UUID, list[T]] = defaultdict(list)
+    for row in rows:
+        grouped[row.revision_id].append(row)
+    return grouped
+
+
+def _payer(row: reads.PayerRow, currency: str) -> Payer:
+    return Payer(row.user_id, _money(row.amount, currency))
+
+
+def _split(row: reads.SplitLineRow, currency: str) -> SplitLine:
+    return SplitLine(
+        user_id=row.user_id,
+        share=_money(row.share_amount, currency),
+        exact=_money(row.input_exact, currency) if row.input_exact is not None else None,
+        percent=row.input_percent,
+        shares=row.input_shares,
+    )
+
+
+async def _detail(scope: WorkspaceScope, expense_id: uuid.UUID) -> ExpenseDetail:
+    session = scope.session
+    row = await reads.get_summary(session, expense_id)
+    revision_id = await reads.current_revision_id(session, expense_id)
+    if row is None or revision_id is None:
+        raise ExpenseNotFoundError
+    currency = row.currency
+    payers = await reads.payers_of(session, [revision_id])
+    splits = await reads.splits_of(session, [revision_id])
+    debts = await reads.live_debts_of(session, expense_id)
+    return ExpenseDetail(
+        summary=_summary(row),
+        description=await reads.description_of(session, expense_id),
+        payers=[_payer(p, currency) for p in payers],
+        splits=[_split(s, currency) for s in splits],
+        debts=[
+            DebtLine(
+                id=d.id,
+                debtor_id=d.debtor_user_id,
+                creditor_id=d.creditor_user_id,
+                original=_money(d.original_amount, currency),
+                outstanding=_money(d.outstanding_amount, currency),
+                status=d.status,
+            )
+            for d in debts
+        ],
+        has_settlements=await reads.has_settlements(session, expense_id),
+    )
+
+
+# ---------------------------------------------------------------- writes
+
+
+async def preview_split(
+    scope: WorkspaceScope, group_id: uuid.UUID, draft: ExpenseDraft
+) -> SplitPreview:
+    """Each share and the resulting debts for ``draft``, saving nothing."""
+    await visible_group(scope, group_id)
+    try:
+        shares = calculate_shares(draft.amount, draft.split_method, draft.participants)
+        debts = allocate_debts(draft.payers, {s.user_id: s.amount for s in shares})
+    except (SplitError, AllocationError, MoneyError) as exc:
+        raise InvalidExpenseError(str(exc)) from exc
+    return SplitPreview(shares, debts)
+
+
+async def create_expense(
+    scope: WorkspaceScope, group_id: uuid.UUID, draft: ExpenseDraft
+) -> ExpenseDetail:
+    _require_writer(scope)
+    await writable_group(scope, group_id)
+    _check_date(draft)
+    expense_id = await posting.post_expense(scope.session, scope.workspace_id, group_id, draft)
+    return await _detail(scope, expense_id)
+
+
+async def _editable(scope: WorkspaceScope, expense_id: uuid.UUID) -> reads.SummaryRow:
+    """The expense, if the caller may change it: 404 when unseen, 403 otherwise."""
+    row = await reads.get_summary(scope.session, expense_id)
+    if row is None:
+        raise ExpenseNotFoundError
+    _require_writer(scope)
+    if row.created_by != scope.user_id and scope.role not in _EDITOR_ROLES:
+        raise ExpensePermissionError
+    await writable_group(scope, row.group_id)
+    return row
+
+
+async def edit_expense(
+    scope: WorkspaceScope,
+    expense_id: uuid.UUID,
+    expected_revision: int,
+    draft: ExpenseDraft,
+    reason: str | None,
+) -> ExpenseDetail:
+    await _editable(scope, expense_id)
+    _check_date(draft)
+    await posting.edit_expense(scope.session, expense_id, expected_revision, draft, reason=reason)
+    return await _detail(scope, expense_id)
+
+
+async def reverse_expense(
+    scope: WorkspaceScope, expense_id: uuid.UUID, expected_revision: int, reason: str
+) -> ExpenseDetail:
+    await _editable(scope, expense_id)
+    await posting.reverse_expense(scope.session, expense_id, expected_revision, reason)
+    return await _detail(scope, expense_id)

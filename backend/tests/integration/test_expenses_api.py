@@ -1,0 +1,226 @@
+"""Expenses through the API, against the real database."""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx2
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from .helpers import FOOD
+from .test_groups_api import Api, Person, Team, add, api, codes, create_group, team
+
+pytestmark = pytest.mark.integration
+
+__all__ = ["api", "team"]  # fixtures used by name
+
+
+def body(payer: Person, *sharing: Person, amount: str = "300.00", **extra: Any) -> dict[str, Any]:
+    """``payer`` pays ``amount``, split equally among ``sharing``."""
+    return {
+        "title": "Groceries",
+        "amount": {"amount": amount, "currency": "PKR"},
+        "category_id": str(FOOD),
+        "expense_date": datetime.now(UTC).date().isoformat(),
+        "payers": [{"user_id": str(payer.id), "amount": amount}],
+        "split": {
+            "method": "equal",
+            "participants": [{"user_id": str(p.id)} for p in sharing],
+        },
+        **extra,
+    }
+
+
+async def trip(api: Api, team: Team) -> str:
+    """A group with the owner, member and other in it."""
+    group = await create_group(api, team, team.owner)
+    await add(api, team, group, team.owner, team.member, team.other)
+    return group
+
+
+async def post(api: Api, team: Team, group: str, who: Person, json: Any) -> httpx2.Response:
+    return await api.call("POST", f"{team.path}/groups/{group}/expenses", who, json)
+
+
+async def test_a_member_records_an_expense_and_everyone_in_the_group_sees_it(
+    api: Api, team: Team
+) -> None:
+    group = await trip(api, team)
+    created = await post(api, team, group, team.member, body(team.member, team.member, team.other))
+    assert created.status_code == 201, created.text
+    assert created.headers["etag"] == '"1"'
+    expense = created.json()
+    assert expense["amount"] == {"amount": "300.00", "currency": "PKR"}
+    assert expense["status"] == "active"
+    assert expense["revision_no"] == 1
+    assert expense["category"]["id"] == str(FOOD)
+    assert expense["created_by"] == {"id": str(team.member.id), "display_name": "Member"}
+    assert expense["my_share"] == "150.00"
+    assert expense["my_net"] == "150.00"
+    assert {s["user_id"]: s["share"] for s in expense["splits"]} == {
+        str(team.member.id): "150.00",
+        str(team.other.id): "150.00",
+    }
+    [debt] = expense["debts"]
+    assert (debt["debtor_id"], debt["creditor_id"]) == (str(team.other.id), str(team.member.id))
+    assert debt["outstanding"] == "150.00"
+    assert expense["has_completed_settlements"] is False
+
+    seen = await api.ok("GET", f"{team.path}/expenses/{expense['id']}", team.other)
+    assert seen["my_net"] == "-150.00"
+    listed = await api.ok("GET", f"{team.path}/groups/{group}/expenses", team.owner)
+    assert [e["id"] for e in listed["items"]] == [expense["id"]]
+    assert listed["items"][0]["my_share"] == "0.00"
+    mine = await api.ok("GET", f"{team.path}/expenses", team.other, involving_me="true")
+    assert [e["id"] for e in mine["items"]] == [expense["id"]]
+    paid = await api.ok("GET", f"{team.path}/expenses", team.owner, paid_by=str(team.owner.id))
+    assert paid["items"] == []
+
+
+async def test_people_outside_the_group_or_workspace_cannot_see_or_add_expenses(
+    api: Api, team: Team
+) -> None:
+    group = await trip(api, team)
+    expense = (await post(api, team, group, team.owner, body(team.owner, team.owner))).json()
+    path = f"{team.path}/expenses/{expense['id']}"
+
+    # The admin is in the workspace but not the group; without oversight it is hidden.
+    assert codes(await api.call("GET", path, team.admin))[0][0] == 404
+    assert (await api.ok("GET", f"{team.path}/expenses", team.admin))["items"] == []
+    overseen = await api.ok("GET", path, team.admin, oversight="true")
+    assert overseen["id"] == expense["id"]
+    assert codes(await api.call("GET", path, team.member, oversight="true")) == [(403, "forbidden")]
+
+    # An outsider gets the same 404 as for a workspace that does not exist.
+    assert (await api.call("GET", path, team.outsider)).status_code == 404
+    assert (
+        await post(api, team, group, team.outsider, body(team.owner, team.owner))
+    ).status_code == 404
+    other_ws = (await api.ok("POST", "/workspaces", team.outsider, {"name": "Elsewhere"}))["id"]
+    crossed = await api.call(
+        "GET", f"/workspaces/{other_ws}/expenses/{expense['id']}", team.outsider
+    )
+    assert codes(crossed) == [(404, "expense_not_found")]
+
+
+async def test_viewers_and_people_not_in_the_split_are_refused(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    await add(api, team, group, team.owner, team.viewer)
+    refused = await post(api, team, group, team.viewer, body(team.viewer, team.viewer))
+    assert refused.status_code == 403
+    # Someone who is not an active participant cannot pay or share.
+    stranger = await post(api, team, group, team.owner, body(team.owner, team.owner, team.admin))
+    assert codes(stranger) == [(422, "invalid_expense")]
+
+
+async def test_bad_bodies_are_refused_before_the_database(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    as_number = body(team.owner, team.owner)
+    as_number["amount"]["amount"] = 300
+    too_far = body(team.owner, team.owner)
+    too_far["expense_date"] = (datetime.now(UTC).date() + timedelta(days=3)).isoformat()
+    payers_off = body(team.owner, team.owner)
+    payers_off["payers"][0]["amount"] = "200.00"
+    extra = body(team.owner, team.owner, workspace_id=str(uuid.uuid4()))
+    duplicate = body(team.owner, team.owner, team.owner)
+    for bad in (as_number, too_far, payers_off, extra, duplicate):
+        response = await post(api, team, group, team.owner, bad)
+        assert response.status_code == 422, (bad, response.text)
+
+
+async def test_edits_need_the_current_revision_and_move_the_debts(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    created = await post(api, team, group, team.member, body(team.member, team.member, team.other))
+    path = f"{team.path}/expenses/{created.json()['id']}"
+    change = body(team.member, team.member, team.other, amount="500.00", reason="Wrong total")
+
+    assert codes(await api.call("PUT", path, team.member, change)) == [
+        (428, "precondition_required")
+    ]
+    stale = await api.http.put(
+        f"/api/v1{path}", json=change, headers={**team.member.headers, "If-Match": '"7"'}
+    )
+    assert codes(stale) == [(412, "version_conflict")]
+    # Only the creator (or an Owner/Admin) edits.
+    by_other = await api.http.put(
+        f"/api/v1{path}", json=change, headers={**team.other.headers, "If-Match": '"1"'}
+    )
+    assert by_other.status_code == 403
+
+    edited = await api.http.put(
+        f"/api/v1{path}", json=change, headers={**team.member.headers, "If-Match": '"1"'}
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.headers["etag"] == '"2"'
+    [debt] = edited.json()["debts"]
+    assert debt["outstanding"] == "250.00"
+
+    history = await api.ok("GET", f"{path}/history", team.other)
+    assert [r["revision_no"] for r in history["items"]] == [1, 2]
+    assert history["items"][-1]["reason"] == "Wrong total"
+
+
+async def test_reversing_clears_the_debts_and_freezes_the_expense(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    created = await post(api, team, group, team.owner, body(team.owner, team.owner, team.other))
+    path = f"{team.path}/expenses/{created.json()['id']}"
+    headers = {**team.owner.headers, "If-Match": '"1"'}
+
+    no_reason = await api.http.post(f"/api/v1{path}/reverse", json={}, headers=headers)
+    assert no_reason.status_code == 422
+    reversed_ = await api.http.post(
+        f"/api/v1{path}/reverse", json={"reason": "Duplicate"}, headers=headers
+    )
+    assert reversed_.status_code == 200, reversed_.text
+    assert reversed_.json()["status"] == "reversed"
+    assert reversed_.json()["debts"] == []
+
+    again = await api.http.put(
+        f"/api/v1{path}",
+        json=body(team.owner, team.owner, reason="x"),
+        headers={**team.owner.headers, "If-Match": '"2"'},
+    )
+    assert codes(again) == [(409, "expense_reversed")]
+    active = await api.ok("GET", f"{team.path}/expenses", team.owner, status="active")
+    assert active["items"] == []
+
+
+async def test_preview_matches_what_the_expense_would_record(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    preview = {
+        "group_id": group,
+        "amount": {"amount": "100.00", "currency": "PKR"},
+        "payers": [{"user_id": str(team.owner.id), "amount": "100.00"}],
+        "split": {
+            "method": "equal",
+            "participants": [{"user_id": str(p.id)} for p in (team.owner, team.member, team.other)],
+        },
+    }
+    shown = await api.ok("POST", f"{team.path}/expenses/preview-split", team.member, preview)
+    assert sorted(s["share"] for s in shown["shares"]) == ["33.33", "33.33", "33.34"]
+    assert len(shown["debts"]) == 2
+    hidden = await api.call("POST", f"{team.path}/expenses/preview-split", team.admin, preview)
+    assert hidden.status_code == 404
+
+
+async def test_the_list_is_paged_newest_first(api: Api, team: Team, seed: AsyncEngine) -> None:
+    group = await trip(api, team)
+    ids = []
+    for day in (3, 1, 2):
+        dated = body(team.owner, team.owner)
+        dated["expense_date"] = (datetime.now(UTC).date() - timedelta(days=day)).isoformat()
+        ids.append((day, (await post(api, team, group, team.owner, dated)).json()["id"]))
+    first = await api.ok("GET", f"{team.path}/expenses", team.owner, limit=2)
+    second = await api.ok("GET", f"{team.path}/expenses", team.owner, limit=2, offset=2)
+    newest = [i for _, i in sorted(ids)]
+    assert [e["id"] for e in first["items"]] == newest[:2]
+    assert first["next_offset"] == 2
+    assert [e["id"] for e in second["items"]] == newest[2:]
+    assert second["next_offset"] is None
+    async with seed.connect() as conn:
+        count = await conn.scalar(
+            text("SELECT count(*) FROM expenses WHERE group_id = :g"), {"g": uuid.UUID(group)}
+        )
+    assert count == 3
