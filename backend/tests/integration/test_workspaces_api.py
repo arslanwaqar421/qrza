@@ -745,41 +745,118 @@ async def test_someone_who_left_can_rejoin_by_invitation(api: Api, team: Team) -
     assert roles[str(team.member.id)] == "viewer"
 
 
+def garbage_token() -> str:
+    return base64.urlsafe_b64encode(token_bytes(32)).rstrip(b"=").decode()
+
+
+async def test_removing_someone_revokes_the_invitations_that_would_bring_them_back(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    guest = await api.person()
+    await verify(seed, guest)
+    joined = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    other = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    to_guest = (await api.invite(team.ws, team.owner, kind="email", email=guest.email)).json()
+    to_someone = (
+        await api.invite(team.ws, team.owner, kind="email", email="someone@example.test")
+    ).json()
+    assert (await api.accept(joined["token"], guest)).status_code == 200
+    recorded = await scalar(
+        seed,
+        "SELECT joined_via_invitation_id FROM qrza.workspace_members"
+        " WHERE workspace_id = :ws AND user_id = :u",
+        ws=team.id,
+        u=guest.id,
+    )
+    assert recorded == uuid.UUID(joined["id"])
+
+    path = f"/workspaces/{team.ws}/members/{guest.id}"
+    assert (await api.call("DELETE", path, team.owner)).status_code == 204
+    shown = await statuses(api, team)
+    assert [shown[i["id"]] for i in (joined, to_guest, other, to_someone)] == [
+        "revoked",
+        "revoked",
+        "pending",
+        "pending",
+    ]
+
+    # Neither brings them back, nor the link a second account of theirs, and the
+    # answer is the one every other unusable token gets.
+    garbage = await api.accept(garbage_token(), guest)
+    second_account = await api.person()
+    await verify(seed, second_account)
+    for token, who in (
+        (joined["token"], guest),
+        (to_guest["token"], guest),
+        (joined["token"], second_account),
+    ):
+        refused = await api.accept(token, who)
+        assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
+        assert problem(refused) == problem(garbage)
+    assert (await api.call("GET", f"/workspaces/{team.ws}", second_account)).status_code == 404
+    # Other links still work for everyone else.
+    assert (await api.accept(other["token"], second_account)).status_code == 200
+
+
+async def test_an_admin_removing_someone_revokes_their_admin_invitations_too(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    """By hand only the Owner revokes an Admin invitation; a removal by an Admin
+    still revokes the ones that would bring the removed person back."""
+    guest = await api.person()
+    await verify(seed, guest)
+    await api.join(team.ws, team.owner, guest, "member")
+    for_admin = (
+        await api.invite(team.ws, team.owner, kind="email", email=guest.email, role="admin")
+    ).json()
+    path = f"/workspaces/{team.ws}/members/{guest.id}"
+    assert (await api.call("DELETE", path, team.admin)).status_code == 204
+    assert (await statuses(api, team))[for_admin["id"]] == "revoked"
+    refused = await api.accept(for_admin["token"], guest)
+    assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
+
+
 async def test_a_removed_member_needs_an_invitation_made_after_the_removal(
     api: Api, team: Team, seed: AsyncEngine
 ) -> None:
     guest = await api.person()
     await verify(seed, guest)
-    link = (await api.invite(team.ws, team.owner, max_uses=5)).json()
-    email = (await api.invite(team.ws, team.owner, kind="email", email=guest.email)).json()
-    assert (await api.accept(link["token"], guest)).status_code == 200
+    older = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    joined = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    assert (await api.accept(joined["token"], guest)).status_code == 200
     path = f"/workspaces/{team.ws}/members/{guest.id}"
     assert (await api.call("DELETE", path, team.owner)).status_code == 204
 
-    # Neither invitation made before the removal lets them back, and the answer
-    # is the one every other unusable token gets.
-    garbage = await api.accept(
-        base64.urlsafe_b64encode(token_bytes(32)).rstrip(b"=").decode(), guest
-    )
-    for token in (link["token"], email["token"]):
-        refused = await api.accept(token, guest)
-        assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
-        assert problem(refused) == problem(garbage)
-    assert (await api.call("GET", f"/workspaces/{team.ws}", guest)).status_code == 404
-    shown = await statuses(api, team)
-    assert (shown[link["id"]], shown[email["id"]]) == ("pending", "pending")
-    # The link still works for everyone else.
-    assert (await api.accept(link["token"], await api.person())).status_code == 200
+    # A link made before the removal, that they never used, stays pending and
+    # works for everyone else, but not for them.
+    garbage = await api.accept(garbage_token(), guest)
+    refused = await api.accept(older["token"], guest)
+    assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
+    assert problem(refused) == problem(garbage)
+    assert (await statuses(api, team))[older["id"]] == "pending"
+    assert (await api.accept(older["token"], await api.person())).status_code == 200
 
     # An invitation made after the removal does.
-    fresh = (await api.invite(team.ws, team.owner, role="viewer")).json()
+    fresh = (await api.invite(team.ws, team.owner, role="viewer", max_uses=5)).json()
     back = await api.accept(fresh["token"], guest)
     assert (back.status_code, back.json()["role"]) == (200, "viewer")
 
-    # Removed again: the invitation they came back with is older than that removal.
-    assert (await api.call("DELETE", path, team.owner)).status_code == 204
+    # Leaving afterwards does not make the removal forgotten: the older link still
+    # does not let them back, while the one made after the removal does.
+    assert (await api.call("POST", f"/workspaces/{team.ws}/leave", guest)).status_code == 204
+    refused = await api.accept(older["token"], guest)
+    assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
     again = await api.accept(fresh["token"], guest)
-    assert (again.status_code, again.json()["code"]) == (404, "invitation_invalid")
+    assert (again.status_code, again.json()["role"]) == (200, "viewer")
+
+    # Removed again: the link they came back with is revoked, and older than that
+    # removal anyway.
+    assert (await api.call("DELETE", path, team.owner)).status_code == 204
+    assert (await statuses(api, team))[fresh["id"]] == "revoked"
+    latest = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    refused = await api.accept(fresh["token"], guest)
+    assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
+    assert (await api.accept(latest["token"], guest)).status_code == 200
 
 
 async def test_someone_who_left_can_rejoin_with_a_pending_link(
@@ -985,6 +1062,67 @@ async def test_an_invitee_sees_only_the_invitation_they_present(
     assert seen == [[(1,)]]
     other = await invitee_run(app_sessions, guest.id, team.id, hashed(for_someone["token"]), count)
     assert other == [[(0,)]]
+
+
+async def test_clients_cannot_set_the_invitation_joined_through_or_the_removal_time(
+    api: Api, team: Team, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    guest = await api.person()
+    link = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    decoy = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    history = (
+        "SELECT joined_via_invitation_id, removed_at FROM qrza.workspace_members"
+        " WHERE workspace_id = :ws AND user_id = :u"
+    )
+
+    async def recorded(who: Person) -> tuple[Any, Any]:
+        async with seed.begin() as conn:
+            row = (await conn.execute(text(history), {"ws": team.id, "u": who.id})).one()
+        return row.joined_via_invitation_id, row.removed_at
+
+    # Joining with made-up values: the database records the invitation accepted.
+    forged_join = JOIN.replace(
+        "joined_via, invited_by)", "joined_via, invited_by, joined_via_invitation_id, removed_at)"
+    ).replace("i.created_by", f"i.created_by, '{decoy['id']}'::uuid, now()")
+    await invitee_run(app_sessions, guest.id, team.id, hashed(link["token"]), RECORD, forged_join)
+    assert await recorded(guest) == (uuid.UUID(link["id"]), None)
+
+    # The Owner cannot rewrite them later (the change is ignored), nor can the
+    # member themselves (refused).
+    forge = text(
+        "UPDATE workspace_members SET joined_via_invitation_id = :decoy, removed_at = now()"
+        " WHERE workspace_id = :ws AND user_id = :u"
+    )
+    values = {"decoy": uuid.UUID(decoy["id"]), "ws": team.id, "u": guest.id}
+    async with tenant_session(
+        app_sessions, TenantContext(user_id=team.owner.id, workspace_id=team.id)
+    ) as s:
+        await s.execute(forge, values)
+    assert await recorded(guest) == (uuid.UUID(link["id"]), None)
+    with pytest.raises(DBAPIError) as caught:
+        async with tenant_session(
+            app_sessions, TenantContext(user_id=guest.id, workspace_id=team.id)
+        ) as s:
+            await s.execute(forge, values)
+    assert sqlstate(caught.value) == "42501"
+    assert await recorded(guest) == (uuid.UUID(link["id"]), None)
+
+    # Removal stamps removed_at; nobody can clear it.
+    path = f"/workspaces/{team.ws}/members/{guest.id}"
+    assert (await api.call("DELETE", path, team.owner)).status_code == 204
+    _, removed_at = await recorded(guest)
+    assert removed_at is not None
+    async with tenant_session(
+        app_sessions, TenantContext(user_id=team.owner.id, workspace_id=team.id)
+    ) as s:
+        await s.execute(
+            text(
+                "UPDATE workspace_members SET removed_at = NULL, joined_via_invitation_id = NULL"
+                " WHERE workspace_id = :ws AND user_id = :u"
+            ),
+            {"ws": team.id, "u": guest.id},
+        )
+    assert await recorded(guest) == (uuid.UUID(link["id"]), removed_at)
 
 
 async def test_joining_needs_an_acceptance_recorded_in_the_same_transaction(
