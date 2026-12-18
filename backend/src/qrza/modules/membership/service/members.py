@@ -96,7 +96,7 @@ async def remove_member(scope: WorkspaceScope, user_id: uuid.UUID) -> None:
 
 
 async def leave(scope: WorkspaceScope) -> None:
-    """Anyone but the Owner leaves; the Owner hands over ownership first (later)."""
+    """Anyone but the Owner leaves; the Owner hands over ownership first."""
     if not rules.can_leave(scope.role):
         raise OwnerCannotLeaveError
     await _writable(scope)
