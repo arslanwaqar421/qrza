@@ -395,10 +395,10 @@ describe("Session", () => {
     expect(session.getState().status).toBe("signedIn");
   });
 
-  it("retries as the new session when a sign-in replaced the old one", async () => {
+  it("never sends a waiting request as the session that replaced its own", async () => {
     const refreshGate = gate();
     let logins = 0;
-    const { session, advance } = setup(async ({ path, options }) => {
+    const { session, calls, advance } = setup(async ({ path, options }) => {
       if (path === "/auth/login") {
         logins += 1;
         return { ...tokens(logins), user };
@@ -412,11 +412,44 @@ describe("Session", () => {
     });
     await session.signIn("a@example.com", "pw");
     advance(900_000);
-    const pending = session.authorized("/me");
+    // A's write waits on a refresh; A signs out and B signs in meanwhile.
+    const pending = session.authorized("/groups/g1/expenses", { method: "POST", body: {} });
     await session.signOut();
-    await session.signIn("a@example.com", "pw");
+    await session.signIn("b@example.com", "pw");
     refreshGate.release();
-    await expect(pending).resolves.toEqual({ token: "access-2" });
+    await expect(pending).rejects.toBeInstanceOf(SignedOutError);
+    expect(calls.filter((c) => c.path === "/groups/g1/expenses")).toEqual([]);
+    expect(session.getState()).toEqual({ status: "signedIn", user });
+  });
+
+  it("does not retry a refused request as the session that replaced its own", async () => {
+    const answer = gate();
+    const sent = gate();
+    let logins = 0;
+    const { session, calls } = setup(async ({ path, options }) => {
+      if (path === "/auth/login") {
+        logins += 1;
+        return { ...tokens(logins), user };
+      }
+      if (path === "/auth/refresh") return tokens(9);
+      if (path === "/auth/logout") return undefined;
+      if (options.accessToken === "access-1") {
+        sent.release();
+        await answer.promise;
+        throw unauthenticated();
+      }
+      return { token: options.accessToken };
+    });
+    await session.signIn("a@example.com", "pw");
+    const pending = session.authorized("/groups/g1/expenses", { method: "POST", body: {} });
+    await sent.promise;
+    await session.signOut();
+    await session.signIn("b@example.com", "pw");
+    answer.release();
+    await expect(pending).rejects.toBeInstanceOf(SignedOutError);
+    const writes = calls.filter((c) => c.path === "/groups/g1/expenses");
+    expect(writes.map((c) => c.options.accessToken)).toEqual(["access-1"]);
+    expect(calls.filter((c) => c.path === "/auth/refresh")).toEqual([]);
     expect(session.getState()).toEqual({ status: "signedIn", user });
   });
 
