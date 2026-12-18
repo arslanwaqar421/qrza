@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
 from qrza.core.config import Settings, get_settings
-from qrza.core.db import create_engine, create_session_factory
+from qrza.core.db import assert_role_respects_rls, create_engine, create_session_factory
 from qrza.core.errors import register_error_handlers
 from qrza.core.logging import configure_logging, get_logger
 from qrza.core.request_id import RequestIdMiddleware
@@ -29,6 +29,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = create_engine(settings)
+        if settings.database_startup_check:
+            role = await assert_role_respects_rls(engine)
+            log.info("database_role_checked", role=role)
         redis = Redis.from_url(settings.redis_url)
         app.state.db_engine = engine
         app.state.session_factory = create_session_factory(engine)

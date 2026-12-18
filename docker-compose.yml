@@ -4,6 +4,7 @@
 #   docker compose up --build
 #
 # API:            http://localhost:8000  (docs at /docs)
+# PostgreSQL:     localhost:5432 directly, localhost:6432 through PgBouncer
 # RustFS console: http://localhost:9001
 # Mailpit inbox:  http://localhost:8025
 #
@@ -20,7 +21,8 @@ x-backend: &backend
       required: false
   environment: &backend-env
     QRZA_ENVIRONMENT: local
-    QRZA_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-qrza}:${POSTGRES_PASSWORD:-qrza-local}@postgres:5432/${POSTGRES_DB:-qrza}
+    # The API and workers are qrza_app through PgBouncer; RLS applies to them (SAD 4.3).
+    QRZA_DATABASE_URL: postgresql+asyncpg://qrza_app:${QRZA_DATABASE_APP_PASSWORD:-qrza-app-local}@pgbouncer:6432/${POSTGRES_DB:-qrza}
     QRZA_REDIS_URL: redis://redis:6379/0
     QRZA_S3_ENDPOINT_URL: http://rustfs:9000
     QRZA_S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-qrza-local}
@@ -57,6 +59,33 @@ services:
       timeout: 3s
       retries: 20
 
+  pgbouncer:
+    # Transaction pooling: tenant context is transaction-local, so it never leaks
+    # to the next client of a server connection (SAD section 4.2).
+    image: edoburu/pgbouncer:v1.24.1-p1
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: ${POSTGRES_DB:-qrza}
+      DB_USER: qrza_app
+      DB_PASSWORD: ${QRZA_DATABASE_APP_PASSWORD:-qrza-app-local}
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      MAX_PREPARED_STATEMENTS: "200"
+      DEFAULT_POOL_SIZE: "20"
+      MAX_CLIENT_CONN: "500"
+      LISTEN_PORT: "6432"
+    ports:
+      - "127.0.0.1:6432:6432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   rustfs:
     # Pinned: RustFS is young, so upgrades are deliberate (SAD section 7.3).
     image: rustfs/rustfs:1.0.7
@@ -87,7 +116,12 @@ services:
 
   migrate:
     <<: *backend
-    command: ["sh", "-c", "alembic upgrade head && python -m qrza.cli bootstrap-storage"]
+    # bootstrap-db (superuser) creates the roles; migrations then run as qrza_migrator.
+    command: ["sh", "-c", "python -m qrza.cli bootstrap-db && alembic upgrade head && python -m qrza.cli bootstrap-storage"]
+    environment:
+      <<: *backend-env
+      QRZA_DATABASE_ADMIN_URL: postgresql+asyncpg://${POSTGRES_USER:-qrza}:${POSTGRES_PASSWORD:-qrza-local}@postgres:5432/${POSTGRES_DB:-qrza}
+      QRZA_MIGRATOR_DATABASE_URL: postgresql+asyncpg://qrza_migrator:${QRZA_DATABASE_MIGRATOR_PASSWORD:-qrza-migrator-local}@postgres:5432/${POSTGRES_DB:-qrza}
     restart: "no"
     depends_on:
       postgres:
@@ -109,6 +143,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      pgbouncer:
+        condition: service_healthy
       redis:
         condition: service_healthy
 
@@ -123,6 +159,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      pgbouncer:
+        condition: service_healthy
       redis:
         condition: service_healthy
 

@@ -31,11 +31,12 @@ docker compose up --build
 | Liveness / readiness | http://localhost:8000/health, http://localhost:8000/health/ready |
 | RustFS console | http://localhost:9001 (credentials from `.env`) |
 | Mailpit inbox | http://localhost:8025 |
-| PostgreSQL | `localhost:5432` |
+| PostgreSQL | `localhost:5432` (direct), `localhost:6432` (PgBouncer, what the API uses) |
 | Redis | `localhost:6379` |
 
-On start, the one-off `migrate` service runs `alembic upgrade head` and creates
-the storage bucket; then `api`, `worker` and `beat` start. The API reloads when
+On start, the one-off `migrate` service creates the database roles
+(`qrza.cli bootstrap-db`), runs `alembic upgrade head` and creates the storage
+bucket; then `api`, `worker` and `beat` start. The API reloads when
 you edit files under `backend/src`.
 
 Stop with `docker compose down` (add `-v` to wipe the database and files).
@@ -74,12 +75,28 @@ uv run pytest            # unit tests
 QRZA_RUN_INTEGRATION=1 uv run pytest   # also integration tests; needs compose's postgres and redis
 ```
 
+### Database roles and tenant context
+
+| Role | Used by | Notes |
+| --- | --- | --- |
+| `qrza_owner` | Owns every table (no login) | `FORCE ROW LEVEL SECURITY` applies to it too |
+| `qrza_migrator` | Alembic | Logs in, then `SET ROLE qrza_owner` |
+| `qrza_app` | API and workers, through PgBouncer | `NOBYPASSRLS`; the API refuses to start as anything stronger |
+| `qrza_policy` | Owns the RLS helper functions (no login) | `BYPASSRLS`, read-only |
+| `qrza_readonly` | Reports and ledger checks | `NOBYPASSRLS` |
+
+`python -m qrza.cli bootstrap-db` creates them with a superuser URL
+(`QRZA_DATABASE_ADMIN_URL`); run it once per environment. Code gets a database
+session only through `qrza.core.db.tenant_session`, which writes `app.user_id`,
+`app.workspace_id`, `app.access_mode` and `app.oversight` with transaction-local
+`set_config`, so nothing leaks across PgBouncer's shared connections.
+
 ### Migrations
 
 ```bash
 cd backend
 uv run alembic revision --autogenerate -m "describe the change"
-uv run alembic upgrade head
+uv run alembic upgrade head      # needs QRZA_MIGRATOR_DATABASE_URL
 ```
 
 Migrations are expand-then-contract: add first, remove a release later.
@@ -126,6 +143,5 @@ module layout, tables and endpoints.
 
 ## Not built yet
 
-This is the foundation only. Next come the database roles, tenancy tables and
-Row-Level Security policies, then the domain endpoints. PgBouncer, Caddy and the
-production Compose file come with deployment.
+Next come the tenancy tables and Row-Level Security policies, then the domain
+endpoints. Caddy and the production Compose file come with deployment.

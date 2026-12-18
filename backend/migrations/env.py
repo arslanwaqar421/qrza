@@ -1,12 +1,12 @@
 """Alembic environment.
 
-Migrations connect with QRZA_MIGRATOR_DATABASE_URL when it is set (the
-qrza_migrator role in deployed environments, SAD section 4.3) and fall back to
-QRZA_DATABASE_URL for local development.
+Migrations connect as qrza_migrator (QRZA_MIGRATOR_DATABASE_URL) and immediately
+SET ROLE qrza_owner, so every table, function and the version table is owned by
+qrza_owner and FORCE ROW LEVEL SECURITY applies to it (SAD section 4.3). Run
+``python -m qrza.cli bootstrap-db`` once before the first migration.
 """
 
 import asyncio
-import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -15,7 +15,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from qrza.core.config import get_settings
-from qrza.core.db import Base
+from qrza.core.db import SCHEMA, Base
 
 config = context.config
 
@@ -26,8 +26,14 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
+OWNER_ROLE = "qrza_owner"
+
+
 def _database_url() -> str:
-    return os.environ.get("QRZA_MIGRATOR_DATABASE_URL") or get_settings().database_url
+    settings = get_settings()
+    if not settings.migrator_database_url:
+        raise RuntimeError("QRZA_MIGRATOR_DATABASE_URL must be set to run migrations")
+    return settings.migrator_database_url
 
 
 def run_migrations_offline() -> None:
@@ -38,13 +44,26 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
+        version_table_schema=SCHEMA,
+        include_schemas=True,
     )
     with context.begin_transaction():
+        context.execute(f"SET ROLE {OWNER_ROLE}")
         context.run_migrations()
 
 
 def do_run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
+    # Session-level on purpose: migrations use a direct connection, never PgBouncer.
+    connection.exec_driver_sql(f"SET ROLE {OWNER_ROLE}")
+    connection.exec_driver_sql(f"SET search_path = {SCHEMA}, public")
+    connection.commit()
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        compare_type=True,
+        version_table_schema=SCHEMA,
+        include_schemas=True,
+    )
     with context.begin_transaction():
         context.run_migrations()
 
