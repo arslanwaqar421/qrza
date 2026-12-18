@@ -1,0 +1,489 @@
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { useCallback, useRef, useState } from "react";
+import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+
+import { type DebtView, isPayable, listMyDebts, myBalances } from "../../../../../api/debts";
+import { messageFor } from "../../../../../api/errors";
+import type { PersonRef } from "../../../../../api/expenses";
+import { listGroups } from "../../../../../api/groups";
+import {
+  cancelSettlement,
+  confirmSettlement,
+  listSettlements,
+  METHOD_LABELS,
+  NOTE_MAX,
+  rejectSettlement,
+  type Settlement,
+} from "../../../../../api/settlements";
+import { getWorkspace } from "../../../../../api/workspaces";
+import { useSession } from "../../../../../auth/useSession";
+import { formatMoment } from "../../../../../data/dates";
+import { direction, formatAmount } from "../../../../../data/money";
+import { netsFromDebts, netWithText, rejectNoteError } from "../../../../../data/settleUp";
+import { cleanMultiline } from "../../../../../data/textRules";
+import { useQuery } from "../../../../../data/useQuery";
+import { Button } from "../../../../../ui/Button";
+import { Loadable } from "../../../../../ui/Loadable";
+import { Notice } from "../../../../../ui/Notice";
+import { Row } from "../../../../../ui/Row";
+import { Screen } from "../../../../../ui/Screen";
+import { TextField } from "../../../../../ui/TextField";
+import { colors, space } from "../../../../../ui/theme";
+
+const nameOf = (person: PersonRef) => person.display_name ?? "Former member";
+
+function announce(message: string) {
+  AccessibilityInfo.announceForAccessibility(message);
+}
+
+/** How a payment was made, when, and its note. */
+function paymentLine(settlement: Settlement): string {
+  const parts = [METHOD_LABELS[settlement.method] ?? "Other", formatMoment(settlement.created_at)];
+  if (settlement.note) parts.push(settlement.note);
+  return parts.join(" · ");
+}
+
+/** A debt still to pay: open or partly paid, with something outstanding. */
+function stillOwed(debt: DebtView): boolean {
+  return isPayable(debt) && direction(debt.outstanding.amount) === "owed";
+}
+
+/**
+ * Settle up in a workspace, or in one group when opened from it: who you owe
+ * and who owes you, the open debts with each person, and payments waiting for
+ * an answer.
+ */
+export default function SettleUp() {
+  const router = useRouter();
+  const state = useSession();
+  const myId = state.status === "signedIn" ? state.user.id : null;
+  const params = useLocalSearchParams<{ workspaceId: string; groupId?: string }>();
+  const workspaceId = params.workspaceId ?? "";
+  const groupId = params.groupId || undefined;
+
+  const loadWorkspace = useCallback(
+    (signal: AbortSignal) => getWorkspace(workspaceId, signal),
+    [workspaceId],
+  );
+  const query = useQuery(loadWorkspace);
+  const workspace = query.data;
+
+  // Each part loads on its own, so a failure in one keeps the others shown.
+  // In one group, nets come from that group's debts; otherwise from the
+  // balances across groups.
+  const loadBalances = useCallback(
+    async (signal: AbortSignal) => (groupId ? null : myBalances(workspaceId, signal)),
+    [workspaceId, groupId],
+  );
+  const balances = useQuery(loadBalances);
+  const loadDebts = useCallback(
+    async (signal: AbortSignal) => {
+      const [debts, groups] = await Promise.all([
+        listMyDebts(workspaceId, signal, groupId ? { group_id: groupId } : {}),
+        listGroups(workspaceId, signal),
+      ]);
+      return {
+        debts: debts.filter((debt) => stillOwed(debt) && (!groupId || debt.group_id === groupId)),
+        groups,
+      };
+    },
+    [workspaceId, groupId],
+  );
+  const debts = useQuery(loadDebts);
+  const loadPending = useCallback(
+    (signal: AbortSignal) =>
+      listSettlements(workspaceId, signal, { status: "pending", group_id: groupId }),
+    [workspaceId, groupId],
+  );
+  const pending = useQuery(loadPending);
+
+  const [selected, setSelected] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [rejecting, setRejecting] = useState<{ id: string; note: string; error?: string } | null>(
+    null,
+  );
+  const inFlight = useRef(false);
+  // A confirmation is open, so another press opens no second one.
+  const confirming = useRef(false);
+
+  const canAct = workspace?.status === "active" && workspace.role !== "viewer";
+  const group = groupId ? debts.data?.groups.find((item) => item.id === groupId) : undefined;
+  const groupNames = new Map((debts.data?.groups ?? []).map((item) => [item.id, item.name]));
+
+  const waiting = (pending.data ?? []).filter(
+    (settlement) =>
+      settlement.status === "pending" && (!groupId || settlement.group_id === groupId),
+  );
+  const forMe = waiting.filter((settlement) => settlement.recipient.id === myId);
+  const forThem = waiting.filter(
+    (settlement) => settlement.recorded_by === myId && settlement.recipient.id !== myId,
+  );
+
+  const people = groupId
+    ? myId && debts.data
+      ? netsFromDebts(debts.data.debts, myId)
+      : undefined
+    : balances.data?.people;
+  const peopleQuery = groupId ? debts : balances;
+  const currency = balances.data?.currency ?? workspace?.base_currency ?? "";
+
+  const selectedPerson = people?.find((item) => item.person.id === selected)?.person;
+  const withSelected = (debts.data?.debts ?? []).filter(
+    (debt) =>
+      selected !== null &&
+      ((debt.debtor.id === myId && debt.creditor.id === selected) ||
+        (debt.creditor.id === myId && debt.debtor.id === selected)),
+  );
+  const byGroup = new Map<string, DebtView[]>();
+  for (const debt of withSelected) {
+    byGroup.set(debt.group_id, [...(byGroup.get(debt.group_id) ?? []), debt]);
+  }
+
+  function reloadAll() {
+    balances.reload();
+    debts.reload();
+    pending.reload();
+  }
+
+  async function run(kind: string, action: () => Promise<unknown>, success: string) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(kind);
+    setNotice(null);
+    try {
+      await action();
+      setRejecting(null);
+      announce(success);
+    } catch (error) {
+      const message = messageFor(error);
+      setNotice(message);
+      announce(message);
+    } finally {
+      inFlight.current = false;
+      setBusy(null);
+      // Whatever happened, show the payments and debts as they are now.
+      reloadAll();
+    }
+  }
+
+  function ask(title: string, message: string, keep: string, act: string, onAct: () => void) {
+    if (confirming.current || inFlight.current) return;
+    confirming.current = true;
+    const closed = () => {
+      confirming.current = false;
+    };
+    Alert.alert(
+      title,
+      message,
+      [
+        { text: keep, style: "cancel", onPress: closed },
+        {
+          text: act,
+          style: "destructive",
+          onPress: () => {
+            closed();
+            onAct();
+          },
+        },
+      ],
+      { cancelable: true, onDismiss: closed },
+    );
+  }
+
+  function askConfirm(settlement: Settlement) {
+    const amount = formatAmount(settlement.amount.amount, settlement.amount.currency);
+    ask(
+      "Confirm this payment?",
+      `${nameOf(settlement.payer)} says they paid you ${amount}. Confirm only if the money arrived: the debt goes down.`,
+      "Not yet",
+      "Confirm",
+      () =>
+        void run(
+          settlement.id,
+          () => confirmSettlement(workspaceId, settlement.id),
+          "Payment confirmed",
+        ),
+    );
+  }
+
+  function askReject() {
+    if (!rejecting) return;
+    const problem = rejectNoteError(rejecting.note);
+    if (problem) {
+      setRejecting({ ...rejecting, error: problem });
+      announce(problem);
+      return;
+    }
+    const { id, note } = rejecting;
+    ask(
+      "Reject this payment?",
+      "Say the money didn't arrive. The debt stays as it was.",
+      "Back",
+      "Reject",
+      () =>
+        void run(
+          id,
+          () => rejectSettlement(workspaceId, id, cleanMultiline(note) || null),
+          "Payment rejected",
+        ),
+    );
+  }
+
+  function askCancel(settlement: Settlement) {
+    const amount = formatAmount(settlement.amount.amount, settlement.amount.currency);
+    ask(
+      "Cancel this payment?",
+      `Your payment of ${amount} to ${nameOf(settlement.recipient)} is withdrawn, and the debt stays as it was.`,
+      "Keep it",
+      "Cancel payment",
+      () =>
+        void run(
+          settlement.id,
+          () => cancelSettlement(workspaceId, settlement.id),
+          "Payment cancelled",
+        ),
+    );
+  }
+
+  function pay(debt: DebtView) {
+    router.push({
+      pathname: "/workspaces/[workspaceId]/settle/pay/[debtId]",
+      params: { workspaceId, debtId: debt.id },
+    });
+  }
+
+  return (
+    <Screen>
+      <Stack.Screen options={{ title: "Settle up" }} />
+      <Loadable
+        loading={query.loading}
+        error={query.error}
+        hasData={workspace !== undefined}
+        onRetry={query.reload}
+      >
+        {workspace ? (
+          <>
+            <View style={styles.header}>
+              <Text style={styles.title}>Settle up</Text>
+              <Text style={styles.muted}>
+                {groupId ? `In ${group?.name ?? "this group"}` : workspace.name}
+              </Text>
+              {workspace.role === "viewer" ? (
+                <Text style={styles.muted}>
+                  {"Viewers can see balances but can't record or answer payments."}
+                </Text>
+              ) : null}
+              {workspace.status === "archived" ? (
+                <Text style={styles.archived}>Archived: read only</Text>
+              ) : null}
+            </View>
+            <Notice message={notice} />
+
+            <Loadable
+              loading={pending.loading}
+              error={pending.error}
+              hasData={pending.data !== undefined}
+              onRetry={pending.reload}
+            >
+              {forMe.length > 0 ? (
+                <>
+                  <Text style={styles.heading} accessibilityRole="header">
+                    Waiting for you
+                  </Text>
+                  {forMe.map((settlement) => (
+                    <View key={settlement.id} style={styles.item}>
+                      <Row
+                        title={`${nameOf(settlement.payer)} paid you`}
+                        subtitle={paymentLine(settlement)}
+                        detail={formatAmount(
+                          settlement.amount.amount,
+                          settlement.amount.currency,
+                        )}
+                      />
+                      {canAct && rejecting?.id === settlement.id ? (
+                        <>
+                          <TextField
+                            label="Why reject it? (optional)"
+                            value={rejecting.note}
+                            onChangeText={(note) => setRejecting({ id: settlement.id, note })}
+                            error={rejecting.error}
+                            multiline
+                            // maxLength counts UTF-16 units; the check counts characters.
+                            maxLength={NOTE_MAX * 2}
+                            editable={busy === null}
+                            placeholder={`${nameOf(settlement.payer)} can read this.`}
+                          />
+                          <Button
+                            title="Reject payment"
+                            variant="danger"
+                            onPress={askReject}
+                            busy={busy === settlement.id}
+                            disabled={busy !== null}
+                          />
+                          <Button
+                            title="Back"
+                            variant="secondary"
+                            onPress={() => setRejecting(null)}
+                            disabled={busy !== null}
+                          />
+                        </>
+                      ) : null}
+                      {canAct && rejecting?.id !== settlement.id ? (
+                        <View style={styles.item}>
+                          <Button
+                            title="Confirm"
+                            onPress={() => askConfirm(settlement)}
+                            busy={busy === settlement.id}
+                            disabled={busy !== null}
+                          />
+                          <Button
+                            title="Reject"
+                            variant="danger"
+                            onPress={() => setRejecting({ id: settlement.id, note: "" })}
+                            disabled={busy !== null}
+                          />
+                        </View>
+                      ) : null}
+                    </View>
+                  ))}
+                </>
+              ) : null}
+              {forThem.length > 0 ? (
+                <>
+                  <Text style={styles.heading} accessibilityRole="header">
+                    Waiting for them
+                  </Text>
+                  {forThem.map((settlement) => (
+                    <View key={settlement.id} style={styles.item}>
+                      <Row
+                        title={`You paid ${nameOf(settlement.recipient)}`}
+                        subtitle={`Waiting for ${nameOf(settlement.recipient)} to confirm · ${paymentLine(settlement)}`}
+                        detail={formatAmount(
+                          settlement.amount.amount,
+                          settlement.amount.currency,
+                        )}
+                      />
+                      {canAct ? (
+                        <Button
+                          title="Cancel payment"
+                          variant="danger"
+                          onPress={() => askCancel(settlement)}
+                          busy={busy === settlement.id}
+                          disabled={busy !== null}
+                        />
+                      ) : null}
+                    </View>
+                  ))}
+                </>
+              ) : null}
+            </Loadable>
+
+            <Text style={styles.heading} accessibilityRole="header">
+              Balances
+            </Text>
+            <Loadable
+              loading={peopleQuery.loading}
+              error={peopleQuery.error}
+              hasData={people !== undefined}
+              onRetry={peopleQuery.reload}
+            >
+              {!groupId && balances.data ? (
+                <View style={styles.list}>
+                  <Row
+                    title="Owed to you"
+                    detail={formatAmount(balances.data.owed_to_me, currency)}
+                  />
+                  <Row title="You owe" detail={formatAmount(balances.data.i_owe, currency)} />
+                </View>
+              ) : null}
+              {people && people.length === 0 ? (
+                <Text style={styles.muted}>
+                  {"You're settled up: nobody owes you and you don't owe anyone."}
+                </Text>
+              ) : null}
+              {people && people.length > 0 ? (
+                <>
+                  <View style={styles.list}>
+                    {people.map((item) => (
+                      <Row
+                        key={item.person.id}
+                        title={nameOf(item.person)}
+                        detail={netWithText(item.net, currency)}
+                        onPress={() =>
+                          setSelected((current) =>
+                            current === item.person.id ? null : item.person.id,
+                          )
+                        }
+                        accessibilityHint="Shows the open debts with them"
+                      />
+                    ))}
+                  </View>
+                  <Text style={styles.muted}>Tap someone to see the debts with them.</Text>
+                </>
+              ) : null}
+            </Loadable>
+
+            {selectedPerson ? (
+              <>
+                <Text style={styles.heading} accessibilityRole="header">
+                  {`With ${nameOf(selectedPerson)}`}
+                </Text>
+                <Loadable
+                  loading={debts.loading}
+                  error={debts.error}
+                  hasData={debts.data !== undefined}
+                  onRetry={debts.reload}
+                >
+                  {debts.data && withSelected.length === 0 ? (
+                    <Text style={styles.muted}>No open debts with them.</Text>
+                  ) : null}
+                  {[...byGroup.entries()].map(([id, list]) => (
+                    <View key={id} style={styles.list}>
+                      <Text style={styles.subheading}>{groupNames.get(id) ?? "A group"}</Text>
+                      {list.map((debt) => (
+                        <View key={debt.id} style={styles.item}>
+                          <Row
+                            title={debt.expense_title ?? "Expense"}
+                            subtitle={
+                              debt.debtor.id === myId
+                                ? `You owe ${nameOf(debt.creditor)}`
+                                : `${nameOf(debt.debtor)} owes you`
+                            }
+                            detail={formatAmount(
+                              debt.outstanding.amount,
+                              debt.outstanding.currency,
+                            )}
+                          />
+                          {canAct ? (
+                            <Button
+                              title="Record payment"
+                              variant="secondary"
+                              onPress={() => pay(debt)}
+                              disabled={busy !== null}
+                            />
+                          ) : null}
+                        </View>
+                      ))}
+                    </View>
+                  ))}
+                </Loadable>
+              </>
+            ) : null}
+          </>
+        ) : null}
+      </Loadable>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  header: { gap: space.xs },
+  title: { fontSize: 24, fontWeight: "700", color: colors.text },
+  heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
+  subheading: { fontSize: 15, fontWeight: "600", color: colors.text },
+  muted: { fontSize: 15, color: colors.muted },
+  archived: { fontSize: 14, color: colors.danger },
+  list: { gap: space.xs },
+  item: { gap: space.xs },
+});

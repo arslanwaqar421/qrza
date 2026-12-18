@@ -86,6 +86,20 @@ const MESSAGES = new Map<string, string>(
     expense_reversed: "This expense has been reversed, so it can't be changed.",
     invalid_expense: "Some details of this expense aren't right. Check them and try again.",
     invalid_money: "An amount isn't right. Check the amounts and try again.",
+    debt_not_found:
+      "We couldn't find that debt. It may have been removed, or you no longer have access.",
+    debt_not_open: "This debt is already settled or closed.",
+    settlement_not_found:
+      "We couldn't find that payment. It may have been removed, or you no longer have access.",
+    settlement_not_pending: "This payment has already been answered or cancelled.",
+    settlement_exceeds_outstanding:
+      "That's more than is still owed on this debt, counting payments waiting to be confirmed.",
+    not_settlement_recipient:
+      "Only the person receiving the money can confirm or reject this payment.",
+    not_settlement_payer: "Only the person who recorded this payment can cancel it.",
+    invalid_settlement: "Some details of this payment aren't right. Check them and try again.",
+    idempotency_key_reused:
+      "This payment was already sent with different details. Check it and save again.",
   }),
 );
 

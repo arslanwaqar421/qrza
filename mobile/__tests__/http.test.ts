@@ -58,6 +58,21 @@ describe("request", () => {
     });
   });
 
+  it("sends an Idempotency-Key only when one is given", async () => {
+    respond(201, { id: "s1" });
+    await request("/workspaces/w1/settlements", {
+      method: "POST",
+      body: {},
+      idempotencyKey: "k_0123456789abcdef",
+    });
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({
+      "Idempotency-Key": "k_0123456789abcdef",
+    });
+    respond(200, { ok: true });
+    await request("/me");
+    expect(fetchMock.mock.calls[1][1].headers).not.toHaveProperty("Idempotency-Key");
+  });
+
   it("answers undefined for 204", async () => {
     respond(204);
     await expect(request("/auth/logout", { method: "POST" })).resolves.toBeUndefined();
