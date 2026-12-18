@@ -9,12 +9,12 @@ schedule; an Owner or an Admin who can write in the group may also pause, resume
 skip and end it.
 
 A ``once`` schedule is a scheduled one-off expense: it posts on its start date
-(today or later), then ends. It takes interval 1 and no end date, and has
-nothing to skip (end it instead); the creator may move its date. Resuming one
-whose date passed while it was paused ends it, as resuming never posts the
-paused days: move its date first to still post it. These checks give
-clear answers early; row-level security and the guard trigger check each row
-again and stay the last word. Dates are UTC days.
+(today or later, on create and on every change), then ends. It takes interval
+1 and no end date, and has nothing to skip (end it instead); the creator may
+move its date. Resuming one whose date passed while it was paused ends it, as
+resuming never posts the paused days: move its date first to still post it.
+These checks give clear answers early; row-level security and the guard
+trigger check each row again and stay the last word. Dates are UTC days.
 """
 
 import uuid
@@ -26,7 +26,7 @@ from http import HTTPStatus
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from qrza.core.db import db_message, sqlstate
+from qrza.core.db import db_constraint, db_message, sqlstate
 from qrza.core.paging import split_page
 from qrza.modules.expenses.public import ExpenseFields, expense_draft, validate_expense
 from qrza.modules.groups.public import GroupsError, visible_group, writable_group
@@ -68,6 +68,10 @@ _MESSAGES: dict[str, type[RecurringError]] = {
     "too many recurring expenses in this group": TemplateLimitError,
     "too many recurring expenses of yours in this group": CreatorLimitError,
 }
+# Check constraints (migration 0024), matched by name.
+_CONSTRAINTS: dict[str, type[RecurringError]] = {
+    "ck_recurring_expenses_once": InvalidScheduleError,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +97,8 @@ def _view(row: repo.TemplateRow) -> RecurringExpense:
 
 def _translate(error: DBAPIError) -> RecurringError | None:
     state = sqlstate(error)
+    if state == "23514" and (constraint := _CONSTRAINTS.get(db_constraint(error) or "")):
+        return constraint()
     if state in ("P0002", "23514"):
         found = _MESSAGES.get(db_message(error) or "")
         return found() if found is not None else None
@@ -114,6 +120,8 @@ async def _write[T](session: AsyncSession, call: Callable[[AsyncSession], Awaita
 
 def _check_schedule(schedule: Schedule, *, new_start: bool) -> None:
     now = datetime.now(UTC)
+    if schedule.rule == "once" and schedule.start < today():
+        raise InvalidScheduleError("the start date cannot be in the past")
     if new_start and schedule.start < (now - _FURTHEST_BEHIND).date():
         raise InvalidScheduleError("the start date cannot be in the past")
     if schedule.start > now.date() + timedelta(days=START_AHEAD_DAYS):
@@ -242,11 +250,11 @@ async def edit_template(
         await _check_template(scope, row.group_id, changes.template)
         values["template"] = changes.template.model_dump(mode="json")
     first = max(schedule.start, today())
-    skipped = [
-        d
-        for d in row.skipped_dates
-        if d >= first and schedule.is_occurrence(d) and schedule.rule != "once"
-    ]
+    skipped = (
+        []
+        if schedule.rule == "once"
+        else [d for d in row.skipped_dates if d >= first and schedule.is_occurrence(d)]
+    )
     following = schedule.next_unskipped(first, skipped)
     if not schedule.within_end(following):
         raise InvalidScheduleError("the schedule has no occurrence left")

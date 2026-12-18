@@ -5,8 +5,8 @@ months or years. Months and years count from ``start`` itself, so the day of
 the month is kept where the month has it and clamped to the month's last day
 where it does not: the 31st falls on Feb 28 (29 in a leap year), Apr 30, then
 May 31 again; Feb 29 falls on Feb 28 in common years. A ``once`` schedule has a
-single occurrence, ``start``: it counts days like ``daily`` every 1 day, with
-``start`` as its last day.
+single occurrence, ``start``: ``start`` is its last day, and the first occurrence
+on or after a later day is the day after ``start``, beyond its end.
 """
 
 import calendar
@@ -37,8 +37,12 @@ class Schedule:
 
     def occurrence(self, n: int) -> date:
         """Occurrence number ``n``, counted from 0 at ``start``."""
+        if self.rule == "once":
+            if n != 0:
+                raise ValueError("a one-off expense has a single occurrence")
+            return self.start
         steps = n * self.interval
-        if self.rule in ("once", "daily"):
+        if self.rule == "daily":
             return self.start + timedelta(days=steps)
         if self.rule == "weekly":
             return self.start + timedelta(weeks=steps)
@@ -48,7 +52,9 @@ class Schedule:
         """The first occurrence on or after ``day`` (the end date aside)."""
         if day <= self.start:
             return self.start
-        if self.rule in ("once", "daily", "weekly"):
+        if self.rule == "once":
+            return self.start + timedelta(days=1)
+        if self.rule in ("daily", "weekly"):
             step = self.interval * (7 if self.rule == "weekly" else 1)
             return self.occurrence(-(-(day - self.start).days // step))
         months = (day.year - self.start.year) * 12 + day.month - self.start.month

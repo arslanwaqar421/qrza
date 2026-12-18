@@ -126,3 +126,17 @@ def test_once_has_a_single_occurrence_on_its_start() -> None:
     # Catch-up stays bounded: a date more than 30 days back is not posted.
     late = start + timedelta(days=CATCH_UP_DAYS + 1)
     assert once.due(start, late, skipped=set()) == []
+
+
+def test_once_has_nothing_after_its_start() -> None:
+    start = date(2027, 3, 10)
+    once = Schedule("once", 1, start)
+    after = start + timedelta(days=1)
+    # Any later day lands on the day after start, past its end, however far on.
+    for day in (after, start + timedelta(days=40), date(2030, 1, 1)):
+        assert once.first_on_or_after(day) == after
+        assert not once.within_end(once.first_on_or_after(day))
+    assert once.occurrence(0) == start
+    for n in (1, 5):
+        with pytest.raises(ValueError, match="single occurrence"):
+            once.occurrence(n)

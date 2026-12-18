@@ -430,21 +430,25 @@ async def test_a_one_off_downgrades_to_a_daily_ending_on_its_date(
     api: Api, team: Team, seed: AsyncEngine
 ) -> None:
     job = await recurring(api, team, "once", start=today() + timedelta(days=2))
+    # A paused one whose date passed downgrades the same way, still paused.
+    stale = await recurring(api, team, "once")
+    passed = today() - timedelta(days=3)
+    await backdate(seed, stale, start_date=passed, next_occurrence=passed, status="paused")
     try:
         down = run_alembic("downgrade", "0023")
         assert down.returncode == 0, down.stderr
         async with seed.connect() as conn:
-            found = (
-                await conn.execute(
-                    text(
-                        "SELECT rule, interval_count, start_date, end_date"
-                        " FROM qrza.recurring_expenses WHERE id = :id"
-                    ),
-                    {"id": job.recurring_id},
-                )
-            ).one()
+            rows = await conn.execute(
+                text(
+                    "SELECT id, rule, interval_count, start_date, end_date, status"
+                    " FROM qrza.recurring_expenses WHERE id IN (:job, :stale)"
+                ),
+                {"job": job.recurring_id, "stale": stale.recurring_id},
+            )
+            found = {r[0]: tuple(r[1:]) for r in rows}
         start = today() + timedelta(days=2)
-        assert tuple(found) == ("daily", 1, start, start)
+        assert found[job.recurring_id] == ("daily", 1, start, start, "active")
+        assert found[stale.recurring_id] == ("daily", 1, passed, passed, "paused")
     finally:
         up = run_alembic("upgrade", "head")
         assert up.returncode == 0, up.stderr
