@@ -797,9 +797,11 @@ def garbage_token() -> str:
     return base64.urlsafe_b64encode(token_bytes(32)).rstrip(b"=").decode()
 
 
-async def test_removing_someone_revokes_the_invitations_that_would_bring_them_back(
+async def test_removing_someone_keeps_shared_links_but_not_for_them(
     api: Api, team: Team, seed: AsyncEngine
 ) -> None:
+    """The link they joined through stays for everyone else; their own pending
+    email invitations are revoked, and neither brings them back."""
     guest = await api.person()
     await verify(seed, guest)
     joined = (await api.invite(team.ws, team.owner, max_uses=5)).json()
@@ -822,28 +824,24 @@ async def test_removing_someone_revokes_the_invitations_that_would_bring_them_ba
     assert (await api.call("DELETE", path, team.owner)).status_code == 204
     shown = await statuses(api, team)
     assert [shown[i["id"]] for i in (joined, to_guest, other, to_someone)] == [
-        "revoked",
+        "pending",
         "revoked",
         "pending",
         "pending",
     ]
 
-    # Neither brings them back, nor the link a second account of theirs, and the
-    # answer is the one every other unusable token gets.
+    # Neither brings them back, and the answer is the one every other unusable
+    # token gets.
     garbage = await api.accept(garbage_token(), guest)
-    second_account = await api.person()
-    await verify(seed, second_account)
-    for token, who in (
-        (joined["token"], guest),
-        (to_guest["token"], guest),
-        (joined["token"], second_account),
-    ):
-        refused = await api.accept(token, who)
+    for token in (joined["token"], to_guest["token"]):
+        refused = await api.accept(token, guest)
         assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
         assert problem(refused) == problem(garbage)
-    assert (await api.call("GET", f"/workspaces/{team.ws}", second_account)).status_code == 404
-    # Other links still work for everyone else.
-    assert (await api.accept(other["token"], second_account)).status_code == 200
+    # The links, the one they joined through included, still work for others.
+    for link in (joined, other):
+        newcomer = await api.person()
+        await verify(seed, newcomer)
+        assert (await api.accept(link["token"], newcomer)).status_code == 200
 
 
 async def test_an_admin_removing_someone_revokes_their_admin_invitations_too(
@@ -897,10 +895,10 @@ async def test_a_removed_member_needs_an_invitation_made_after_the_removal(
     again = await api.accept(fresh["token"], guest)
     assert (again.status_code, again.json()["role"]) == (200, "viewer")
 
-    # Removed again: the link they came back with is revoked, and older than that
-    # removal anyway.
+    # Removed again: the link they came back with stays for others, but is older
+    # than that removal, so it does not bring them back.
     assert (await api.call("DELETE", path, team.owner)).status_code == 204
-    assert (await statuses(api, team))[fresh["id"]] == "revoked"
+    assert (await statuses(api, team))[fresh["id"]] == "pending"
     latest = (await api.invite(team.ws, team.owner, max_uses=5)).json()
     refused = await api.accept(fresh["token"], guest)
     assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")

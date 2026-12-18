@@ -1,10 +1,12 @@
 """The signed-in user's push devices (API spec 11.1), each change in one
 transaction with only the user in context.
 
-Known limit: anyone who knows an Expo push token can register it to their own
-account, which moves the device off the account that had it. That is how a
-device that signs in to another account moves, and the token is not treated as
-a secret that proves the device is the caller's; the app registers its token
+A token another account registered moves to the caller: that is how a device
+that signs in to another account moves. The move ends the other account's
+binding (its pushes stop going to the device, and the device answers to a new
+id), and pushes carry no personal content (``delivery``), only ids the app
+reads after sign-in, so someone who registers a token that is not theirs learns
+nothing and receives nothing of the other account. The app registers its token
 again on every launch, so a device taken this way returns to its own account
 the next time it is opened.
 """

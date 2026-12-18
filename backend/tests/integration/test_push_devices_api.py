@@ -5,8 +5,10 @@ from typing import Any
 
 import pytest
 
+from qrza.core.db import TenantContext, tenant_session
 from qrza.modules.notifications.api import devices as routes
 from qrza.modules.notifications.domain.model import MAX_PUSH_DEVICES
+from qrza.modules.notifications.repo import devices as device_repo
 
 from .helpers import Sessions, run
 from .test_groups_api import Api, Person, api
@@ -36,6 +38,12 @@ async def register(api: Api, who: Person, body: dict[str, Any]) -> dict[str, Any
     assert response.status_code == 201, response.text
     assert response.headers["cache-control"] == "private, no-store"
     return dict(response.json())
+
+
+async def targets(app_sessions: Sessions, who: Person) -> list[device_repo.Target]:
+    """The devices a push to ``who`` would go to, read as the delivery worker does."""
+    async with tenant_session(app_sessions, TenantContext(user_id=who.id)) as session:
+        return await device_repo.targets(session, MAX_PUSH_DEVICES)
 
 
 async def live(app_sessions: Sessions, who: Person) -> dict[uuid.UUID, str]:
@@ -166,10 +174,22 @@ async def test_a_token_moves_to_the_account_that_registers_it_last(
     assert after["platform"] == "ios"
     assert shared not in (await live(app_sessions, ali)).values()
     assert list((await live(app_sessions, sara)).values()) == [shared]
-    # Ali's old id no longer names a device of Ali's.
-    response = await api.call("DELETE", f"{DEVICES}/{before['id']}", ali)
-    assert response.status_code == 404
+    # The move ends Ali's binding: the device answers to a new id, which names
+    # nothing of Ali's, and Ali's old id names nothing at all.
+    assert after["id"] != before["id"]
+    for who, device_id in ((ali, before["id"]), (sara, before["id"]), (ali, after["id"])):
+        response = await api.call("DELETE", f"{DEVICES}/{device_id}", who)
+        assert response.status_code == 404
     assert len(await live(app_sessions, ali)) == 1
+    # Ali's pushes no longer go to it; Sara's do.
+    assert shared not in [t.token for t in await targets(app_sessions, ali)]
+    assert [t.token for t in await targets(app_sessions, sara)] == [shared]
+
+    # Registering it again takes it back the same way: Sara's binding ends.
+    back = await register(api, ali, device(shared))
+    assert back["id"] not in (before["id"], after["id"])
+    assert await live(app_sessions, sara) == {}
+    assert shared in [t.token for t in await targets(app_sessions, ali)]
 
 
 async def test_signing_out_removes_the_devices_of_that_sign_in(

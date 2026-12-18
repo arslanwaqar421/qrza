@@ -138,9 +138,20 @@ async def test_push_goes_to_the_recipients_devices_and_mail_only_when_chosen(
     push, mail = await send(app_sessions, note, team.other)
     assert sorted(m.to for m in push.sent) == sorted(tokens)
     message = push.sent[0]
-    assert (message.title, message.body) == ("New expense", 'Member added "Groceries": PKR 300.00')
+    # Generic text only: no name, title or amount reaches a lock screen.
+    assert (message.title, message.body) == ("QRZA", "An expense was added in one of your groups.")
     assert message.data["notification_id"] == str(note)
     assert message.data["category"] == "expense_added"
+    assert set(message.data) == {
+        "notification_id",
+        "category",
+        "workspace_id",
+        "entity_type",
+        "entity_id",
+    }
+    for text in ("Member", "Groceries", "300"):
+        assert all(text not in value for value in (message.title, message.body))
+        assert all(text not in value for value in message.data.values())
     assert mail.sent == []
 
     # Email on, push off.
