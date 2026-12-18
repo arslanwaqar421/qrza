@@ -1,5 +1,11 @@
 import { AbortedError, ApiError, NetworkError, failedFields, messageFor } from "../src/api/errors";
-import { REQUEST_TIMEOUT_MS, buildUrl, request, segment } from "../src/api/http";
+import {
+  REFRESH_TIMEOUT_MS,
+  REQUEST_TIMEOUT_MS,
+  buildUrl,
+  request,
+  segment,
+} from "../src/api/http";
 
 const fetchMock = jest.fn();
 
@@ -129,6 +135,22 @@ describe("request", () => {
     );
     const pending = request("/me");
     jest.advanceTimersByTime(REQUEST_TIMEOUT_MS);
+    await expect(pending).rejects.toEqual(new NetworkError("timeout"));
+  });
+
+  it("lets a request ask for a longer timeout", async () => {
+    jest.useFakeTimers();
+    let aborted = false;
+    fetchMock.mockImplementationOnce((_url: string, init: RequestInit) => {
+      init.signal!.addEventListener("abort", () => {
+        aborted = true;
+      });
+      return untilAborted(init.signal!);
+    });
+    const pending = request("/auth/refresh", { method: "POST", timeoutMs: REFRESH_TIMEOUT_MS });
+    jest.advanceTimersByTime(REQUEST_TIMEOUT_MS);
+    expect(aborted).toBe(false);
+    jest.advanceTimersByTime(REFRESH_TIMEOUT_MS - REQUEST_TIMEOUT_MS);
     await expect(pending).rejects.toEqual(new NetworkError("timeout"));
   });
 

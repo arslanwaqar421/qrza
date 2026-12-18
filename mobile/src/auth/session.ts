@@ -20,7 +20,7 @@
  */
 
 import { ApiError, SignedOutError } from "../api/errors";
-import { request as httpRequest, type RequestOptions } from "../api/http";
+import { REFRESH_TIMEOUT_MS, request as httpRequest, type RequestOptions } from "../api/http";
 import type { Account, Profile, SignInResponse, TokenResponse } from "../api/types";
 import { secureTokenStore, type TokenStore } from "./tokenStore";
 
@@ -165,7 +165,7 @@ export class Session {
    */
   async signOutEverywhere(): Promise<void> {
     const generation = this.generation;
-    await this.send<void>("/auth/logout-all", { method: "POST" }, false);
+    await this.authorized<void>("/auth/logout-all", { method: "POST" });
     if (generation === this.generation) await this.endLocally();
   }
 
@@ -189,6 +189,7 @@ export class Session {
         const tokens = await this.http<TokenResponse>("/auth/refresh", {
           method: "POST",
           body: { refresh_token: refresh },
+          timeoutMs: REFRESH_TIMEOUT_MS,
         });
         if (isTokenResponse(tokens)) token = tokens.access_token;
       }
@@ -279,8 +280,12 @@ export class Session {
       tokens = await this.http<TokenResponse>("/auth/refresh", {
         method: "POST",
         body: { refresh_token: token },
+        timeoutMs: REFRESH_TIMEOUT_MS,
       });
     } catch (error) {
+      // Any failure other than a refused token (offline, timeout, server
+      // error) keeps the old refresh token, so the next refresh presents it
+      // again; the API accepts a just-rotated token for a short while.
       if (error instanceof ApiError && error.status === 401) {
         if (generation === this.generation) await this.endLocally();
         throw new SignedOutError();
@@ -295,47 +300,38 @@ export class Session {
 
   // ------------------------------------------------------------ requests
 
-  /** Call the API as the signed-in user, refreshing the access token as needed. */
-  authorized<T>(path: string, options: Omit<RequestOptions, "accessToken"> = {}): Promise<T> {
-    return this.send<T>(path, options, true);
-  }
-
-  private async send<T>(
-    path: string,
-    options: Omit<RequestOptions, "accessToken">,
-    mayRetry: boolean,
-  ): Promise<T> {
+  /**
+   * Call the API as the signed-in user, refreshing the access token as needed.
+   *
+   * A request only ever runs as the session it started in: if that session
+   * ends or a new sign-in replaces it while the request waits, it fails with
+   * SignedOutError and is never sent with the new session's token, so one
+   * person's write can never run as someone else.
+   */
+  async authorized<T>(path: string, options: Omit<RequestOptions, "accessToken"> = {}): Promise<T> {
     const generation = this.generation;
+    const tokenFor = async (): Promise<string> => {
+      const token = await this.accessToken();
+      if (generation !== this.generation) throw new SignedOutError();
+      return token;
+    };
+    const first = await tokenFor();
     try {
-      const first = await this.accessToken();
-      try {
-        return await this.http<T>(path, { ...options, accessToken: first });
-      } catch (error) {
-        if (!isRejectedToken(error)) throw error;
-      }
-      // The access token was refused (revoked or expired early): refresh once,
-      // unless another caller already did while this request was out.
-      if (this.access?.token === first) this.access = null;
-      const second = await this.accessToken();
-      try {
-        return await this.http<T>(path, { ...options, accessToken: second });
-      } catch (error) {
-        if (!isRejectedToken(error)) throw error;
-        if (generation === this.generation) await this.endLocally();
-        throw new SignedOutError();
-      }
+      return await this.http<T>(path, { ...options, accessToken: first });
     } catch (error) {
-      // The session this request started with was replaced by a new sign-in
-      // while it was out: try once more as the new session.
-      if (
-        mayRetry &&
-        error instanceof SignedOutError &&
-        generation !== this.generation &&
-        this.state.status === "signedIn"
-      ) {
-        return this.send<T>(path, options, false);
-      }
-      throw error;
+      if (!isRejectedToken(error)) throw error;
+    }
+    if (generation !== this.generation) throw new SignedOutError();
+    // The access token was refused (revoked or expired early): refresh once,
+    // unless another caller already did while this request was out.
+    if (this.access?.token === first) this.access = null;
+    const second = await tokenFor();
+    try {
+      return await this.http<T>(path, { ...options, accessToken: second });
+    } catch (error) {
+      if (!isRejectedToken(error)) throw error;
+      if (generation === this.generation) await this.endLocally();
+      throw new SignedOutError();
     }
   }
 }

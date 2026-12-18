@@ -1,6 +1,6 @@
 import { act, fireEvent, renderRouter, screen, waitFor } from "expo-router/testing-library";
 
-import { ApiError } from "../src/api/errors";
+import { ApiError, NetworkError } from "../src/api/errors";
 import type { Expense } from "../src/api/expenses";
 import type { Group } from "../src/api/groups";
 import type { RequestOptions } from "../src/api/http";
@@ -194,6 +194,7 @@ describe("adding an expense", () => {
         expense_date: localToday(),
         ...ledger,
       },
+      idempotencyKey: expect.stringMatching(/^[A-Za-z0-9_-]{16,128}$/),
     });
     await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/expenses/e7"));
   });
@@ -347,6 +348,60 @@ describe("adding an expense", () => {
     expect(screen.getByLabelText("Title").props.value).toBe("Fuel");
     await fireEvent.press(screen.getByRole("button", { name: "Save expense" }));
     await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/expenses/e7"));
+  });
+
+  it("retries a timed-out save with the same idempotency key, so it is added once", async () => {
+    let fail = true;
+    serve({
+      extra: (path, options) => {
+        if (path === "/workspaces/w1/groups/g1/expenses" && options.method === "POST" && fail) {
+          fail = false;
+          throw new NetworkError("timeout");
+        }
+        return undefined;
+      },
+    });
+    await renderRouter("src/app", { initialUrl: newUrl });
+    await fireEvent.changeText(await screen.findByLabelText("Title"), "Fuel");
+    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "1500");
+    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
+    await fireEvent.press(await screen.findByRole("button", { name: "Save expense" }));
+    expect(
+      await screen.findByText("Can't reach QRZA. Check your connection and try again."),
+    ).toBeTruthy();
+    // Even after a change to the form, the retry carries the first try's key.
+    await fireEvent.changeText(screen.getByLabelText("Title"), "Fuel and snacks");
+    await fireEvent.press(screen.getByRole("button", { name: "Save expense" }));
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/expenses/e7"));
+    const keys = callsTo("/workspaces/w1/groups/g1/expenses", "POST").map(
+      (call) => (call[1] as RequestOptions).idempotencyKey,
+    );
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toMatch(/^[A-Za-z0-9_-]{16,128}$/);
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it("says the expense was already saved when its key comes back as reused", async () => {
+    serve({
+      extra: (path, options) => {
+        if (path === "/workspaces/w1/groups/g1/expenses" && options.method === "POST") {
+          throw new ApiError(409, "idempotency_key_reused", "server words");
+        }
+        return undefined;
+      },
+    });
+    await renderRouter("src/app", { initialUrl: newUrl });
+    await fireEvent.changeText(await screen.findByLabelText("Title"), "Fuel");
+    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "1500");
+    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
+    await fireEvent.press(await screen.findByRole("button", { name: "Save expense" }));
+    expect(
+      await screen.findByText(
+        "An expense from this screen was already saved. Check the group's expenses before adding another.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("server words")).toBeNull();
+    expect(screen).toHavePathname(newUrl);
   });
 
   it.each([

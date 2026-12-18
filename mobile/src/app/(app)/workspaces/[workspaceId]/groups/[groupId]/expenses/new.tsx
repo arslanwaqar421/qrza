@@ -3,6 +3,7 @@ import { useCallback, useState } from "react";
 import { StyleSheet, Text } from "react-native";
 
 import { listCategories } from "../../../../../../../api/categories";
+import { ApiError } from "../../../../../../../api/errors";
 import {
   createExpense,
   type ExpenseInput,
@@ -17,6 +18,7 @@ import {
   localToday,
   newExpenseForm,
 } from "../../../../../../../data/expenseForm";
+import { newIdempotencyKey } from "../../../../../../../data/idempotency";
 import { useQuery } from "../../../../../../../data/useQuery";
 import { ExpenseEditor } from "../../../../../../../ui/ExpenseEditor";
 import { Loadable } from "../../../../../../../ui/Loadable";
@@ -50,6 +52,11 @@ export default function NewExpense() {
   // the screen loads again.
   const [edited, setEdited] = useState<ExpenseForm | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // One key for every try of this form, edits included: a reply lost to a
+  // timeout may hide a saved expense, and the same key then replays it (same
+  // details) or is refused as reused (other details), so it is never added
+  // twice. A refused request stores nothing, so the key can carry corrections.
+  const [idempotencyKey] = useState(() => newIdempotencyKey());
 
   const people = (data?.participants ?? []).map((participant) => participant.user_id);
   const defaultCategory =
@@ -74,7 +81,15 @@ export default function NewExpense() {
     });
 
   async function save(body: ExpenseInput) {
-    const created = await createExpense(workspaceId, groupId, body);
+    let created;
+    try {
+      created = await createExpense(workspaceId, groupId, body, idempotencyKey);
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "idempotency_key_reused") {
+        throw new ApiError(error.status, "expense_already_saved", null, [], error.requestId);
+      }
+      throw error;
+    }
     router.replace({
       pathname: "/workspaces/[workspaceId]/groups/[groupId]/expenses/[expenseId]",
       params: { workspaceId, groupId, expenseId: created.id },

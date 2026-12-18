@@ -1,7 +1,8 @@
 /**
- * Idempotency keys for payments: one per attempt, so a retry of the same
- * payment (after a timeout, say) is applied once. A key only has to be unique
- * for the person and workspace; it is not a secret.
+ * Idempotency keys for writes that create something (a payment, an expense):
+ * one per attempt, so a retry of the same write (after a timeout, say) is
+ * applied once. A key only has to be unique for the person and workspace; it
+ * is not a secret.
  */
 
 /** The 64 characters the API allows in a key. */

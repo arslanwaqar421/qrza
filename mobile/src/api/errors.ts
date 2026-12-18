@@ -113,6 +113,9 @@ const MESSAGES = new Map<string, string>(
     invalid_settlement: "Some details of this payment aren't right. Check them and try again.",
     idempotency_key_reused:
       "A payment from this screen was already saved. Check Settle up before recording another.",
+    // Not an API code: the add-expense screen's name for idempotency_key_reused.
+    expense_already_saved:
+      "An expense from this screen was already saved. Check the group's expenses before adding another.",
   }),
 );
 
