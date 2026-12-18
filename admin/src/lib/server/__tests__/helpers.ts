@@ -41,14 +41,29 @@ export const PAIR = {
   refresh_expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
 };
 
-/** Replace global fetch with a handler keyed on "METHOD /path". */
-export function mockApi(handler: (method: string, path: string, init: RequestInit) => Response) {
+export interface ApiCall {
+  method: string;
+  path: string;
+  init: RequestInit;
+}
+
+/**
+ * Replace global fetch with a handler keyed on "METHOD /path". Every call is
+ * recorded in `requests`; assert on them after the route returns, because a
+ * handler that throws becomes the route's own 502.
+ */
+export function mockApi(
+  handler: (method: string, path: string, init: RequestInit) => Response | Promise<Response>,
+) {
+  const requests: ApiCall[] = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input));
-    return handler(init.method ?? "GET", url.pathname + url.search, init);
+    const call = { method: init.method ?? "GET", path: url.pathname + url.search, init };
+    requests.push(call);
+    return handler(call.method, call.path, init);
   });
   vi.stubGlobal("fetch", fetchMock);
-  return fetchMock;
+  return Object.assign(fetchMock, { requests });
 }
 
 export function authHeader(init: RequestInit): string | null {

@@ -138,7 +138,20 @@ SameSite=Strict cookies (`__Host-` and Secure in production) and forwards the
 UI's calls to the API through `/api/bff/*`, adding the bearer token there.
 State-changing calls must come from the admin's own origin with the
 `X-QRZA-CSRF: 1` header. Settings (server-side only, see `admin/.env.example`):
-`QRZA_API_URL` and `QRZA_ADMIN_FORWARD_CLIENT_IP`.
+`QRZA_API_URL`, `QRZA_ADMIN_ORIGIN` and `QRZA_ADMIN_FORWARD_CLIENT_IP`.
+
+In production:
+
+- Serve the admin over HTTPS only. Its cookies are Secure with the `__Host-`
+  prefix, so they are dropped over plain http.
+- Set `QRZA_ADMIN_ORIGIN` to the public origin (e.g. `https://admin.example.pk`)
+  when a reverse proxy terminates TLS, so the CSRF origin check compares the
+  browser's `Origin` with the address users actually open.
+- `QRZA_ADMIN_FORWARD_CLIENT_IP=true` must go with the API's
+  `QRZA_TRUSTED_PROXY_IPS` listing the admin server's address, and the admin
+  must be reachable only through the reverse proxy. Otherwise every admin
+  request reaches the API from one IP, and all admins share the API's sign-in
+  and refresh rate limits.
 
 ## Mobile app
 

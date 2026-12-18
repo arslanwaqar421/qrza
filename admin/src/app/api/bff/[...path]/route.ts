@@ -1,10 +1,11 @@
-import { NextResponse, type NextRequest } from "next/server";
+import type { NextRequest, NextResponse } from "next/server";
 
+import { readBodyText } from "@/lib/server/body";
 import { clearTokens, setTokens } from "@/lib/server/cookies";
 import { isSameOriginWrite } from "@/lib/server/csrf";
-import { NO_STORE, problem } from "@/lib/server/problem";
+import { problem, relay } from "@/lib/server/problem";
 import { toApiPath } from "@/lib/server/proxy-path";
-import { callAsUser } from "@/lib/server/session";
+import { callAsUser, callFailed } from "@/lib/server/session";
 
 /** Above the API's own request body cap, so the API stays the one that decides. */
 const MAX_BODY_BYTES = 1_048_576;
@@ -25,10 +26,8 @@ async function forward(request: NextRequest, context: Context): Promise<NextResp
 
   let body: string | undefined;
   if (request.method !== "GET" && request.method !== "DELETE") {
-    const declared = Number(request.headers.get("content-length") ?? "0");
-    if (declared > MAX_BODY_BYTES) return problem(413, "payload_too_large");
-    const text = await request.text();
-    if (text.length > MAX_BODY_BYTES) return problem(413, "payload_too_large");
+    const text = await readBodyText(request, MAX_BODY_BYTES);
+    if (text === null) return problem(413, "payload_too_large");
     body = text.length > 0 ? text : undefined;
     if (body !== undefined && !request.headers.get("content-type")?.startsWith("application/json")) {
       return problem(415, "unsupported_media_type");
@@ -44,8 +43,8 @@ async function forward(request: NextRequest, context: Context): Promise<NextResp
       body,
       contentType: body === undefined ? undefined : "application/json",
     });
-  } catch {
-    return problem(502, "api_unreachable");
+  } catch (error) {
+    return callFailed(error);
   }
   if (result.signedOut || !result.response) {
     const response = problem(401, "unauthenticated");
@@ -53,17 +52,7 @@ async function forward(request: NextRequest, context: Context): Promise<NextResp
     return response;
   }
 
-  const upstream = result.response;
-  const headers = new Headers(NO_STORE);
-  for (const name of PASSED_HEADERS) {
-    const value = upstream.headers.get(name);
-    if (value) headers.set(name, value);
-  }
-  const hasBody = upstream.status !== 204 && upstream.status !== 304;
-  const response = new NextResponse(hasBody ? await upstream.arrayBuffer() : null, {
-    status: upstream.status,
-    headers,
-  });
+  const response = await relay(result.response, PASSED_HEADERS);
   if (result.refreshed) setTokens(response, result.refreshed);
   return response;
 }
@@ -71,5 +60,4 @@ async function forward(request: NextRequest, context: Context): Promise<NextResp
 export const GET = forward;
 export const POST = forward;
 export const PATCH = forward;
-export const PUT = forward;
 export const DELETE = forward;

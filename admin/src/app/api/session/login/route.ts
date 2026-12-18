@@ -1,21 +1,18 @@
 import { NextResponse, type NextRequest } from "next/server";
 
+import { readBodyText } from "@/lib/server/body";
 import { callBackend } from "@/lib/server/backend";
-import { setTokens, type TokenPair } from "@/lib/server/cookies";
+import { parseTokenPair, setTokens } from "@/lib/server/cookies";
 import { isSameOriginWrite } from "@/lib/server/csrf";
-import { NO_STORE, problem } from "@/lib/server/problem";
+import { API_HEADERS, problem, relay } from "@/lib/server/problem";
 
 const MAX_BODY_BYTES = 4096;
-
-interface SignInBody extends TokenPair {
-  user: unknown;
-}
 
 /** Sign in: the API's tokens go into httpOnly cookies; the browser gets only the user. */
 export async function POST(request: NextRequest): Promise<NextResponse> {
   if (!isSameOriginWrite(request)) return problem(403, "forbidden");
-  const raw = await request.text();
-  if (raw.length > MAX_BODY_BYTES) return problem(413, "payload_too_large");
+  const raw = await readBodyText(request, MAX_BODY_BYTES);
+  if (raw === null) return problem(413, "payload_too_large");
   let email: unknown;
   let password: unknown;
   try {
@@ -38,16 +35,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   } catch {
     return problem(502, "api_unreachable");
   }
-  if (!upstream.ok) {
-    // Pass the API's problem through (invalid_credentials, rate_limited, ...).
-    const headers: Record<string, string> = { ...NO_STORE };
-    const retryAfter = upstream.headers.get("retry-after");
-    if (retryAfter) headers["Retry-After"] = retryAfter;
-    headers["Content-Type"] = upstream.headers.get("content-type") ?? "application/problem+json";
-    return new NextResponse(await upstream.text(), { status: upstream.status, headers });
+  // Pass the API's refusal through (invalid_credentials, rate_limited, ...).
+  if (!upstream.ok) return relay(upstream, ["content-type", "retry-after"]);
+
+  const signedIn: unknown = await upstream.json().catch(() => null);
+  const pair = parseTokenPair(signedIn);
+  const user = (signedIn as { user?: unknown } | null)?.user;
+  if (!pair || typeof user !== "object" || user === null || Array.isArray(user)) {
+    return problem(502, "bad_upstream_response");
   }
-  const signedIn = (await upstream.json()) as SignInBody;
-  const response = NextResponse.json({ user: signedIn.user }, { headers: NO_STORE });
-  setTokens(response, signedIn);
+  const response = NextResponse.json({ user }, { headers: API_HEADERS });
+  setTokens(response, pair);
   return response;
 }

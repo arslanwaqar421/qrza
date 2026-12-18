@@ -10,6 +10,25 @@ export interface TokenPair {
   refresh_expires_at: string;
 }
 
+/** The token pair in an API answer, or null when it is not the expected shape. */
+export function parseTokenPair(value: unknown): TokenPair | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { access_token, expires_in, refresh_token, refresh_expires_at } = value as Record<string, unknown>;
+  if (
+    typeof access_token !== "string" ||
+    access_token === "" ||
+    typeof refresh_token !== "string" ||
+    refresh_token === "" ||
+    typeof expires_in !== "number" ||
+    !Number.isFinite(expires_in) ||
+    typeof refresh_expires_at !== "string" ||
+    Number.isNaN(Date.parse(refresh_expires_at))
+  ) {
+    return null;
+  }
+  return { access_token, expires_in, refresh_token, refresh_expires_at };
+}
+
 /** Seconds before the access token's real expiry that its cookie is dropped. */
 const ACCESS_EARLY_EXPIRY_SECONDS = 30;
 
