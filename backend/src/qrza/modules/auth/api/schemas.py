@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic_core import PydanticCustomError
 
 from qrza.modules.auth.service.passwords import (
     PASSWORD_MAX_LENGTH,
@@ -17,6 +18,9 @@ from qrza.modules.auth.service.passwords import (
 EMAIL_MAX_LENGTH = 254
 DISPLAY_NAME_MAX_LENGTH = 60
 REFRESH_TOKEN_MAX_LENGTH = 128
+# NFKC can expand one character up to 18 times (U+FDFA), so input longer than
+# this is refused before it is normalised: the length rules run only afterwards.
+PASSWORD_RAW_MAX_LENGTH = 4 * PASSWORD_MAX_LENGTH
 
 # Deliberately plain: one @, no spaces or control characters, a dotted domain.
 _EMAIL = re.compile(
@@ -30,7 +34,16 @@ def normalise_email(value: object) -> object:
 
 def _normalise_password(value: object) -> object:
     # Before the length rules, so they count the password as it is hashed.
-    return normalise_password(value) if isinstance(value, str) else value
+    if not isinstance(value, str):
+        return value
+    if len(value) > PASSWORD_RAW_MAX_LENGTH:
+        # The same error the max_length rule gives, without normalising a huge input.
+        raise PydanticCustomError(
+            "string_too_long",
+            "String should have at most {max_length} characters",
+            {"max_length": PASSWORD_MAX_LENGTH},
+        )
+    return normalise_password(value)
 
 
 class _Body(BaseModel):

@@ -11,6 +11,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
+from qrza.core.body_limit import BodySizeLimitMiddleware
 from qrza.core.config import Environment, Settings, get_settings
 from qrza.core.db import assert_role_respects_rls, create_engine, create_session_factory
 from qrza.core.errors import UnhandledErrorMiddleware, register_error_handlers
@@ -89,6 +90,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
     )
 
+    # Innermost, so it runs before any route reads or parses a body, and its 413
+    # still carries the CORS headers and the request id.
+    app.add_middleware(BodySizeLimitMiddleware, max_body_bytes=settings.max_request_body_bytes)
     # Bearer tokens only, no cookies, so browsers never send credentials cross-site.
     app.add_middleware(
         CORSMiddleware,

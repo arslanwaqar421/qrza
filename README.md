@@ -64,7 +64,8 @@ defaults to `local`. Staging and production also need, among others:
 
 Optional: `QRZA_PASSWORD_HASH_CONCURRENCY` (default 4 per process) and
 `QRZA_PASSWORD_HASH_WAIT_SECONDS` (default 5) bound password hashing; past the
-wait a sign-in gets 503.
+wait a sign-in gets 503. `QRZA_MAX_REQUEST_BODY_BYTES` (default 65536) caps a
+request body; anything bigger gets 413 before it is parsed.
 
 Code lives in `backend/src/qrza`:
 

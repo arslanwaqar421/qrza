@@ -106,6 +106,10 @@ class Settings(BaseSettings):
     password_hash_concurrency: int = Field(default=4, ge=1, le=64)
     password_hash_wait_seconds: float = Field(default=5.0, gt=0, le=60)
 
+    # Largest request body the API reads, in bytes; anything bigger gets 413 before
+    # it is parsed. JSON bodies are small; files go to object storage, not here.
+    max_request_body_bytes: int = Field(default=64 * 1024, ge=1024)
+
     @field_validator("cors_origins", "trusted_proxy_ips", mode="before")
     @classmethod
     def _split_list(cls, value: object) -> object:
