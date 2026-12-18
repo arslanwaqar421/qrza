@@ -1,25 +1,14 @@
 import type { NextConfig } from "next";
 
+import { STATIC_CONTENT_SECURITY_POLICY } from "./src/lib/server/csp";
+
 const isDev = process.env.NODE_ENV !== "production";
 
 // The browser only ever talks to this origin: API calls go through /api/bff on
-// the admin server, which holds the session. Next.js needs inline scripts for
-// hydration (and eval in development only).
-const contentSecurityPolicy = [
-  "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data:",
-  "font-src 'self'",
-  "connect-src 'self'",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-  "frame-ancestors 'none'",
-].join("; ");
-
+// the admin server, which holds the session. HTML pages get a per-request nonce
+// policy from src/proxy.ts instead; this strict one covers everything else.
 const securityHeaders = [
-  { key: "Content-Security-Policy", value: contentSecurityPolicy },
+  { key: "Content-Security-Policy", value: STATIC_CONTENT_SECURITY_POLICY },
   { key: "X-Frame-Options", value: "DENY" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "same-origin" },
