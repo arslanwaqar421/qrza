@@ -18,7 +18,7 @@
  */
 
 import { ApiError, SignedOutError } from "../api/errors";
-import { request as httpRequest, type RequestOptions } from "../api/http";
+import { REFRESH_TIMEOUT_MS, request as httpRequest, type RequestOptions } from "../api/http";
 import type { Account, Profile, SignInResponse, TokenResponse } from "../api/types";
 import { secureTokenStore, type TokenStore } from "./tokenStore";
 
@@ -180,6 +180,7 @@ export class Session {
         const tokens = await this.http<TokenResponse>("/auth/refresh", {
           method: "POST",
           body: { refresh_token: refresh },
+          timeoutMs: REFRESH_TIMEOUT_MS,
         });
         if (isTokenResponse(tokens)) token = tokens.access_token;
       }
@@ -270,8 +271,12 @@ export class Session {
       tokens = await this.http<TokenResponse>("/auth/refresh", {
         method: "POST",
         body: { refresh_token: token },
+        timeoutMs: REFRESH_TIMEOUT_MS,
       });
     } catch (error) {
+      // Any failure other than a refused token (offline, timeout, server
+      // error) keeps the old refresh token, so the next refresh presents it
+      // again; the API accepts a just-rotated token for a short while.
       if (error instanceof ApiError && error.status === 401) {
         if (generation === this.generation) await this.endLocally();
         throw new SignedOutError();
