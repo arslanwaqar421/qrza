@@ -14,6 +14,11 @@ import { AbortedError, ApiError, type FieldError, NetworkError } from "./errors"
 
 export const API_PREFIX = "/api/v1";
 export const REQUEST_TIMEOUT_MS = 15_000;
+/**
+ * A refresh rotates the refresh token: if its answer is lost the new token is
+ * lost with it, so it gets longer to answer than other requests.
+ */
+export const REFRESH_TIMEOUT_MS = 30_000;
 
 export type HttpMethod = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 
@@ -23,6 +28,8 @@ export type RequestOptions = {
   accessToken?: string;
   query?: Record<string, string | number | boolean | undefined>;
   signal?: AbortSignal;
+  /** Overrides REQUEST_TIMEOUT_MS for this request. */
+  timeoutMs?: number;
 };
 
 export function buildUrl(path: string, query?: RequestOptions["query"]): string {
@@ -73,7 +80,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, REQUEST_TIMEOUT_MS);
+  }, options.timeoutMs ?? REQUEST_TIMEOUT_MS);
   const onAbort = () => controller.abort();
   options.signal?.addEventListener("abort", onAbort);
 
