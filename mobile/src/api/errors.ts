@@ -76,6 +76,16 @@ const MESSAGES = new Map<string, string>(
     invitation_invalid: "This invitation code isn't valid. Ask for a new one.",
     email_unverified:
       "This invitation couldn't be accepted. Email invitations need a verified email address.",
+    expense_not_found:
+      "We couldn't find that expense. It may have been removed, or you no longer have access.",
+    version_conflict:
+      "Someone changed this expense. It has been reloaded, so check it and try again.",
+    precondition_required: "This expense needs reloading before it can change. Try again.",
+    settlements_exist:
+      "Money has already been settled against this expense, so it can't be changed.",
+    expense_reversed: "This expense has been reversed, so it can't be changed.",
+    invalid_expense: "Some details of this expense aren't right. Check them and try again.",
+    invalid_money: "An amount isn't right. Check the amounts and try again.",
   }),
 );
 

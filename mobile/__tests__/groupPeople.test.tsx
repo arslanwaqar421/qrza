@@ -95,6 +95,7 @@ function serve(group: Group, extra?: Handler, role: Role = "member") {
         return { items: roster, next_offset: null };
       }
       if (path === "/workspaces/w1/groups/g1/balances") return balances;
+      if (path === "/workspaces/w1/groups/g1/expenses") return { items: [], next_offset: null };
       if (path === "/workspaces/w1/members") {
         return {
           items: [

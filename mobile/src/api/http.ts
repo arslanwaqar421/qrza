@@ -23,6 +23,8 @@ export type RequestOptions = {
   accessToken?: string;
   query?: Record<string, string | number | boolean | undefined>;
   signal?: AbortSignal;
+  /** Sent as If-Match, for writes that must apply only to the version last read. */
+  ifMatch?: string;
 };
 
 export function buildUrl(path: string, query?: RequestOptions["query"]): string {
@@ -80,6 +82,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   const headers: Record<string, string> = { Accept: "application/json" };
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
   if (options.accessToken) headers.Authorization = `Bearer ${options.accessToken}`;
+  if (options.ifMatch !== undefined) headers["If-Match"] = options.ifMatch;
 
   let response: Response;
   let text: string;

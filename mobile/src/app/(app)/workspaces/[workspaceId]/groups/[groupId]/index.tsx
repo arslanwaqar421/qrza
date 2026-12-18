@@ -3,6 +3,7 @@ import { useCallback, useRef, useState } from "react";
 import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
 
 import { messageFor } from "../../../../../../api/errors";
+import { type ExpenseSummary, listGroupExpenses } from "../../../../../../api/expenses";
 import { canManageGroup, loadGroupWithWorkspace } from "../../../../../../api/groups";
 import {
   type Balance,
@@ -13,7 +14,10 @@ import {
   type Participant,
   removeParticipant,
 } from "../../../../../../api/participants";
+import type { Page } from "../../../../../../api/paging";
 import { useSession } from "../../../../../../auth/useSession";
+import { formatDay } from "../../../../../../data/dates";
+import { myNetText } from "../../../../../../data/expenseText";
 import { direction, formatAmount, magnitude } from "../../../../../../data/money";
 import { useQuery } from "../../../../../../data/useQuery";
 import { Button } from "../../../../../../ui/Button";
@@ -161,6 +165,16 @@ export default function GroupHome() {
               ) : null}
             </View>
             <Notice message={notice} />
+            <GroupExpenses
+              workspaceId={workspaceId}
+              groupId={groupId}
+              onOpen={(expense) =>
+                router.push({
+                  pathname: "/workspaces/[workspaceId]/groups/[groupId]/expenses/[expenseId]",
+                  params: { workspaceId: workspace.id, groupId: group.id, expenseId: expense.id },
+                })
+              }
+            />
             <Loadable
               loading={people.loading}
               error={people.error}
@@ -264,6 +278,105 @@ export default function GroupHome() {
         ) : null}
       </Loadable>
     </Screen>
+  );
+}
+
+/** Items of later pages, kept with the first page they follow. */
+type MorePages = { first: Page<ExpenseSummary>; items: ExpenseSummary[]; next: number | null };
+
+/**
+ * The group's expenses, newest first, a page at a time. They load on their own,
+ * so a failure here keeps the rest of the group shown.
+ */
+function GroupExpenses({
+  workspaceId,
+  groupId,
+  onOpen,
+}: {
+  workspaceId: string;
+  groupId: string;
+  onOpen: (expense: ExpenseSummary) => void;
+}) {
+  const load = useCallback(
+    (signal: AbortSignal) => listGroupExpenses(workspaceId, groupId, signal),
+    [workspaceId, groupId],
+  );
+  const query = useQuery(load);
+  const [more, setMore] = useState<MorePages | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState<string | null>(null);
+  const inFlight = useRef(false);
+
+  const first = query.data;
+  // Pages loaded after an earlier first page are dropped when it reloads.
+  const extra = first && more?.first === first ? more : null;
+  const next = extra ? extra.next : (first?.next_offset ?? null);
+  const items: ExpenseSummary[] = [];
+  const seen = new Set<string>();
+  // An expense added meanwhile shifts the pages, so one can show up twice.
+  for (const expense of [...(first?.items ?? []), ...(extra?.items ?? [])]) {
+    if (seen.has(expense.id)) continue;
+    seen.add(expense.id);
+    items.push(expense);
+  }
+
+  async function loadMore() {
+    if (inFlight.current || !first || next === null) return;
+    inFlight.current = true;
+    setLoadingMore(true);
+    setMoreError(null);
+    try {
+      const page = await listGroupExpenses(workspaceId, groupId, undefined, next);
+      setMore({ first, items: [...(extra?.items ?? []), ...page.items], next: page.next_offset });
+    } catch (error) {
+      const message = messageFor(error);
+      setMoreError(message);
+      AccessibilityInfo.announceForAccessibility(message);
+    } finally {
+      inFlight.current = false;
+      setLoadingMore(false);
+    }
+  }
+
+  return (
+    <>
+      <Text style={styles.heading} accessibilityRole="header">
+        Expenses
+      </Text>
+      <Loadable
+        loading={query.loading}
+        error={query.error}
+        hasData={first !== undefined}
+        onRetry={query.reload}
+      >
+        {first && items.length === 0 ? (
+          <Text style={styles.muted}>No expenses in this group yet.</Text>
+        ) : null}
+        {items.length > 0 ? (
+          <View style={styles.list}>
+            {items.map((expense) => (
+              <Row
+                key={expense.id}
+                title={expense.title}
+                subtitle={`${formatDay(expense.expense_date)} · ${myNetText(expense)}`}
+                detail={formatAmount(expense.amount.amount, expense.amount.currency)}
+                onPress={() => onOpen(expense)}
+                accessibilityHint="Opens the expense"
+              />
+            ))}
+          </View>
+        ) : null}
+        <Notice message={moreError} />
+        {next !== null ? (
+          <Button
+            title="Load more"
+            variant="secondary"
+            onPress={loadMore}
+            busy={loadingMore}
+          />
+        ) : null}
+      </Loadable>
+    </>
   );
 }
 
