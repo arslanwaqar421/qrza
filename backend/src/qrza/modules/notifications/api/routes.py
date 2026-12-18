@@ -91,9 +91,9 @@ async def list_notifications(
 async def unread_count(
     user: CurrentUser, sessions: Sessions, response: Response
 ) -> UnreadCountResponse:
-    count = await notifications.unread_count(sessions, user.user_id)
+    count, more = await notifications.unread_count(sessions, user.user_id)
     response.headers["Cache-Control"] = _NO_STORE
-    return UnreadCountResponse(count=count)
+    return UnreadCountResponse(count=count, more=more)
 
 
 @router.post("/notifications/read-all", status_code=status.HTTP_204_NO_CONTENT)

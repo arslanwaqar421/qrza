@@ -27,8 +27,14 @@ changes they report, in the actor's transaction and as the actor (no definer):
 (``pg_trigger_depth() > 0``), for the current workspace and never for the
 actor. A statement a client sends runs outside any trigger, and only these
 functions insert here, so every row's recipient and text come from the server.
-Text is built from fixed templates; the names and titles in it are cut to 60
-characters, and only facts the recipient can already see go in.
+Text is plain (never markup), built from fixed templates; the names and titles
+in it are cut to 60 characters, and only facts the recipient can already see go
+in. ``data.actor_name`` repeats the actor's name so a client can style it apart
+from the template. Each trigger returns early unless the row is in the
+workspace in context, so a notification can never abort the change it reports.
+
+Old rows are not deleted yet: qrza_app (the API and the workers) has no DELETE
+here, and a retention job needs a maintenance role of its own.
 
 Which channels deliver a notification is decided when it is read or sent, from
 the recipient's preferences at that time: the inbox leaves out categories the
@@ -123,7 +129,8 @@ BEGIN
     INSERT INTO qrza.notifications (user_id, workspace_id, category, title, body,
                                     entity_type, entity_id, data)
     SELECT people.user_id, NEW.workspace_id, v_category, v_title, v_body,
-           'expense', NEW.expense_id, jsonb_build_object('group_id', v_group)
+           'expense', NEW.expense_id,
+           jsonb_build_object('group_id', v_group, 'actor_name', actor_name)
     FROM (
         SELECT p.user_id FROM qrza.expense_payers p
         JOIN qrza.expense_revisions r ON r.id = p.revision_id
@@ -155,7 +162,8 @@ DECLARE
     v_body text;
     v_amount text := format('%s %s', NEW.currency, NEW.amount);
 BEGIN
-    IF actor IS NULL OR (TG_OP = 'UPDATE' AND OLD.status = NEW.status) THEN
+    IF actor IS NULL OR NEW.workspace_id IS DISTINCT FROM app.current_workspace()
+       OR (TG_OP = 'UPDATE' AND OLD.status = NEW.status) THEN
         RETURN NULL;
     END IF;
     SELECT left(u.display_name, 60) INTO actor_name FROM qrza.users u WHERE u.id = actor;
@@ -190,7 +198,7 @@ BEGIN
     INSERT INTO qrza.notifications (user_id, workspace_id, category, title, body,
                                     entity_type, entity_id, data)
     VALUES (v_to, NEW.workspace_id, v_category, v_title, v_body, 'settlement', NEW.id,
-            jsonb_build_object('group_id', NEW.group_id));
+            jsonb_build_object('group_id', NEW.group_id, 'actor_name', actor_name));
     RETURN NULL;
 END $$;
 
@@ -204,7 +212,7 @@ DECLARE
     v_title text;
     v_body text;
 BEGIN
-    IF actor IS NULL THEN
+    IF actor IS NULL OR NEW.workspace_id IS DISTINCT FROM app.current_workspace() THEN
         RETURN NULL;
     END IF;
     SELECT left(u.display_name, 60) INTO actor_name FROM qrza.users u WHERE u.id = actor;
@@ -229,9 +237,9 @@ BEGIN
         RETURN NULL;
     END IF;
     INSERT INTO qrza.notifications (user_id, workspace_id, category, title, body,
-                                    entity_type, entity_id)
+                                    entity_type, entity_id, data)
     VALUES (v_to, NEW.workspace_id, 'ownership_transfer', v_title, v_body,
-            'ownership_transfer', NEW.id);
+            'ownership_transfer', NEW.id, jsonb_build_object('actor_name', actor_name));
     RETURN NULL;
 END $$;
 
@@ -242,20 +250,23 @@ DECLARE
     actor_name text;
     v_workspace text;
 BEGIN
-    IF actor IS NULL OR actor = NEW.user_id THEN
+    IF actor IS NULL OR actor = NEW.user_id
+       OR NEW.workspace_id IS DISTINCT FROM app.current_workspace() THEN
         RETURN NULL;
     END IF;
     SELECT left(u.display_name, 60) INTO actor_name FROM qrza.users u WHERE u.id = actor;
+    actor_name := coalesce(actor_name, 'Someone');
     SELECT left(w.name, 60) INTO v_workspace FROM qrza.workspaces w
     WHERE w.id = NEW.workspace_id;
     INSERT INTO qrza.notifications (user_id, workspace_id, category, title, body,
                                     entity_type, entity_id, data)
     VALUES (NEW.user_id, NEW.workspace_id, 'role_changed', 'Role changed',
-            format('%s made you %s in %s', coalesce(actor_name, 'Someone'),
+            format('%s made you %s in %s', actor_name,
                    CASE NEW.role WHEN 'admin' THEN 'an Admin' WHEN 'member' THEN 'a Member'
                                  ELSE 'a Viewer' END,
                    coalesce(v_workspace, 'a workspace')),
-            'workspace', NEW.workspace_id, jsonb_build_object('role', NEW.role));
+            'workspace', NEW.workspace_id,
+            jsonb_build_object('role', NEW.role, 'actor_name', actor_name));
     RETURN NULL;
 END $$;
 """
@@ -288,7 +299,9 @@ CREATE POLICY notifications_update ON qrza.notifications FOR UPDATE
     USING (user_id = app.current_user_id())
     WITH CHECK (user_id = app.current_user_id());
 -- Only the notify_* triggers reach this: no statement a client sends runs at a
--- trigger depth above zero.
+-- trigger depth above zero. That holds only while qrza_app cannot create its own
+-- trigger or function (no TEMP on the database, no CREATE on any schema), which
+-- tests/integration/test_database_roles.py checks.
 CREATE POLICY notifications_insert ON qrza.notifications FOR INSERT TO qrza_app
     WITH CHECK (
         pg_trigger_depth() > 0

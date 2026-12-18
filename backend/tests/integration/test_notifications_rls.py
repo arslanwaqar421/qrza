@@ -5,8 +5,11 @@ import uuid
 from dataclasses import dataclass
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
+
+from qrza.core.db import create_session_factory
 
 from .helpers import Sessions, add_member, make_user, make_workspace, run
 
@@ -193,3 +196,65 @@ async def test_notifications_stay_in_their_workspace(
     )
     assert [r.workspace_id for r in seen] == [setup.ws, elsewhere]
     assert await run(app_sessions, "SELECT id FROM notifications", user=setup.owner) == []
+
+
+CONTEXT = "SELECT set_config('app.user_id', :user, true), set_config('app.workspace_id', :ws, true)"
+COUNT = "SELECT count(*) FROM qrza.notifications"
+
+
+async def test_a_change_outside_the_workspace_in_context_is_not_notified(
+    app_sessions: Sessions, seed: AsyncEngine, setup: Setup
+) -> None:
+    """Each producer returns before inserting when the changed row is not in the
+    workspace in context, so a notification can never abort the change itself.
+    qrza_app has no path to such a change, so it is made as the superuser, which
+    row-level security does not hold back, with no or another workspace in context."""
+    before = len(await run(app_sessions, SEE, user=setup.member, who=setup.member))
+    superuser = create_session_factory(seed)
+    for role, ws in (("member", None), ("viewer", setup.other_ws)):
+        changed = await run(
+            superuser,
+            "UPDATE qrza.workspace_members SET role = :role"
+            " WHERE workspace_id = :ws AND user_id = :m RETURNING user_id",
+            user=setup.owner,
+            workspace=ws,
+            role=role,
+            ws=setup.ws,
+            m=setup.member,
+        )
+        assert [r.user_id for r in changed] == [setup.member]
+    assert len(await run(app_sessions, SEE, user=setup.member, who=setup.member)) == before
+
+    # Settlements and ownership transfers check the context before the producer
+    # runs, so their producers are tried on stand-in tables, then rolled back.
+    async with seed.connect() as conn:
+        await conn.begin()
+        for sql in (
+            "CREATE TEMP TABLE settlements (id uuid, workspace_id uuid, group_id uuid,"
+            " payer_user_id uuid, recipient_user_id uuid, amount numeric, currency text,"
+            " status text)",
+            "CREATE TRIGGER notify AFTER INSERT ON pg_temp.settlements"
+            " FOR EACH ROW EXECUTE FUNCTION app.notify_settlement()",
+            "CREATE TEMP TABLE transfers (id uuid, workspace_id uuid, from_user_id uuid,"
+            " to_user_id uuid, status text)",
+            "CREATE TRIGGER notify AFTER INSERT ON pg_temp.transfers"
+            " FOR EACH ROW EXECUTE FUNCTION app.notify_ownership_transfer()",
+        ):
+            await conn.execute(text(sql))
+        pay = text(
+            "INSERT INTO pg_temp.settlements VALUES"
+            " (gen_random_uuid(), :ws, gen_random_uuid(), :payer, :to, 10, 'PKR', 'pending')"
+        )
+        offer = text(
+            "INSERT INTO pg_temp.transfers VALUES (gen_random_uuid(), :ws, :owner, :to, 'pending')"
+        )
+        start = await conn.scalar(text(COUNT))
+        for context in ("", str(setup.other_ws), str(setup.ws)):
+            await conn.execute(text(CONTEXT), {"user": str(setup.member), "ws": context})
+            await conn.execute(pay, {"ws": setup.ws, "payer": setup.member, "to": setup.owner})
+            await conn.execute(text(CONTEXT), {"user": str(setup.owner), "ws": context})
+            await conn.execute(offer, {"ws": setup.ws, "owner": setup.owner, "to": setup.member})
+            added = await conn.scalar(text(COUNT)) - start
+            # Only the workspace in context produces both notifications.
+            assert added == (2 if context == str(setup.ws) else 0), context
+        await conn.rollback()

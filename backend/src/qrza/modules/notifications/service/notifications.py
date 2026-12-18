@@ -65,9 +65,15 @@ async def inbox(
     ], following
 
 
-async def unread_count(sessions: Sessions, user_id: uuid.UUID) -> int:
+# The unread count stops here; past it a client shows "99+".
+UNREAD_COUNT_CAP = 99
+
+
+async def unread_count(sessions: Sessions, user_id: uuid.UUID) -> tuple[int, bool]:
+    """The unread count, at most UNREAD_COUNT_CAP, and whether there are more."""
     async with tenant_session(sessions, _own(user_id)) as session:
-        return await repo.unread_count(session)
+        found = await repo.unread_count(session, UNREAD_COUNT_CAP + 1)
+    return min(found, UNREAD_COUNT_CAP), found > UNREAD_COUNT_CAP
 
 
 async def mark_read(sessions: Sessions, user_id: uuid.UUID, notification_id: uuid.UUID) -> None:

@@ -9,6 +9,8 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from qrza.modules.expenses.api import routes
+
 from .helpers import FOOD
 from .test_groups_api import Api, Person, Team, add, api, codes, create_group, team
 
@@ -185,6 +187,43 @@ async def test_reversing_clears_the_debts_and_freezes_the_expense(api: Api, team
     assert codes(again) == [(409, "expense_reversed")]
     active = await api.ok("GET", f"{team.path}/expenses", team.owner, status="active")
     assert active["items"] == []
+
+
+async def test_writes_are_rate_limited_per_user(
+    api: Api, team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(routes, "EXPENSE_CREATE_PER_USER", 1)
+    monkeypatch.setattr(routes, "EXPENSE_CHANGE_PER_USER", 1)
+    group = await trip(api, team)
+    created = await post(api, team, group, team.owner, body(team.owner, team.owner, team.other))
+    assert created.status_code == 201, created.text
+    limited = await post(api, team, group, team.owner, body(team.owner, team.owner, team.other))
+    assert limited.status_code == 429
+    # The limit is the user's: someone else still records one.
+    assert (
+        await post(api, team, group, team.member, body(team.member, team.member))
+    ).status_code == 201
+
+    path = f"/api/v1{team.path}/expenses/{created.json()['id']}"
+    edited = await api.http.put(
+        path,
+        json=body(team.owner, team.owner, team.member, reason="Wrong people"),
+        headers={**team.owner.headers, "If-Match": '"1"'},
+    )
+    assert edited.status_code == 200, edited.text
+    # Edits and reversals share one limit.
+    reversed_ = await api.http.post(
+        f"{path}/reverse",
+        json={"reason": "Duplicate"},
+        headers={**team.owner.headers, "If-Match": '"2"'},
+    )
+    assert reversed_.status_code == 429
+    again = await api.http.put(
+        path,
+        json=body(team.owner, team.owner, reason="Only me"),
+        headers={**team.owner.headers, "If-Match": '"2"'},
+    )
+    assert again.status_code == 429
 
 
 async def test_preview_matches_what_the_expense_would_record(api: Api, team: Team) -> None:

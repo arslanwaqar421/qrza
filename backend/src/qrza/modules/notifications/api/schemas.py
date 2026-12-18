@@ -15,6 +15,11 @@ class _Body(BaseModel):
 
 
 class NotificationResponse(BaseModel):
+    """``title`` and ``body`` are plain text from fixed templates: show them as
+    text, never as markup. ``data.actor_name``, when present, is the name of the
+    person who acted, which the body also starts with, for clients that style it
+    apart."""
+
     id: uuid.UUID
     workspace_id: uuid.UUID | None
     category: str
@@ -33,7 +38,11 @@ class NotificationListResponse(BaseModel):
 
 
 class UnreadCountResponse(BaseModel):
-    count: int
+    """Unread notifications in the inbox. ``count`` stops at 99; ``more`` is true
+    when there are more than that (show "99+")."""
+
+    count: int = Field(ge=0, le=99)
+    more: bool
 
 
 class Channels(_Body):

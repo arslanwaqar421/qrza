@@ -83,12 +83,14 @@ async def page(
     ]
 
 
-async def unread_count(session: AsyncSession) -> int:
+async def unread_count(session: AsyncSession, cap: int) -> int:
+    """Unread rows shown in the inbox, counting no further than ``cap``."""
     result = await session.execute(
         text(
-            f"SELECT count(*) FROM notifications n WHERE {_SHOWN}"  # noqa: S608
-            " AND n.read_at IS NULL"
-        )
+            "SELECT count(*) FROM (SELECT 1 FROM notifications n"  # noqa: S608
+            f" WHERE {_SHOWN} AND n.read_at IS NULL LIMIT :cap) unread"
+        ),
+        {"cap": cap},
     )
     return int(result.scalar_one())
 

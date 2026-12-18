@@ -1,9 +1,12 @@
 """Notifications and notification preferences through the API, against the real database."""
 
 import uuid
+from decimal import Decimal
 from typing import Any
 
 import pytest
+
+from qrza.modules.notifications.service import notifications as service
 
 from .test_expenses_api import body, post, trip
 from .test_groups_api import Api, Person, Team, api, codes, team
@@ -38,7 +41,9 @@ async def inbox(api: Api, who: Person, **params: Any) -> list[dict[str, Any]]:
 
 
 async def unread(api: Api, who: Person) -> int:
-    return int((await api.ok("GET", f"{INBOX}/unread-count", who))["count"])
+    found = await api.ok("GET", f"{INBOX}/unread-count", who)
+    assert found["more"] is False
+    return int(found["count"])
 
 
 def summary(items: list[dict[str, Any]]) -> list[tuple[str, str]]:
@@ -70,7 +75,10 @@ async def test_an_expense_notifies_the_other_participants_not_the_actor(
     assert (note["category"], note["title"]) == ("expense_added", "New expense")
     assert note["body"] == 'Member added "Groceries": PKR 300.00'
     assert (note["entity_type"], note["entity_id"]) == ("expense", expense["id"])
-    assert (note["workspace_id"], note["data"]) == (team.ws, {"group_id": group})
+    assert (note["workspace_id"], note["data"]) == (
+        team.ws,
+        {"group_id": group, "actor_name": "Member"},
+    )
     assert note["read_at"] is None
     # The actor, a group member not on the expense and people outside it hear nothing.
     for who in (team.member, team.owner, team.admin, team.outsider):
@@ -93,6 +101,50 @@ async def test_an_expense_notifies_the_other_participants_not_the_actor(
     assert await inbox(api, team.member) == []
 
 
+def own_shares(*people: Person, each: str = "100.00") -> dict[str, Any]:
+    """Each of ``people`` pays ``each`` and owes exactly that: nobody owes anybody."""
+    total = f"{Decimal(each) * len(people):.2f}"
+    return {
+        **body(people[0], *people, amount=total),
+        "payers": [{"user_id": str(p.id), "amount": each} for p in people],
+        "split": {
+            "method": "exact",
+            "participants": [{"user_id": str(p.id), "amount": each} for p in people],
+        },
+    }
+
+
+async def test_people_no_longer_in_the_group_hear_nothing(api: Api, team: Team) -> None:
+    group = await trip(api, team)  # created by the owner, with the member and other
+    created = await post(
+        api, team, group, team.owner, own_shares(team.owner, team.member, team.other)
+    )
+    assert created.status_code == 201, created.text
+    expense = created.json()
+    assert [n["category"] for n in await inbox(api, team.member)] == ["expense_added"]
+    assert [n["category"] for n in await inbox(api, team.other)] == ["expense_added"]
+
+    base = f"{team.path}/groups/{group}"
+    await api.ok("POST", f"{base}/leave", team.other)
+    await api.ok("DELETE", f"{base}/participants/{team.member.id}", team.owner)
+
+    # Both were on the revision this edit replaces, but neither is in the group now.
+    path = f"/api/v1{team.path}/expenses/{expense['id']}"
+    change = {**own_shares(team.owner, each="250.00"), "reason": "Only mine"}
+    edited = await api.http.put(
+        path, json=change, headers={**team.owner.headers, "If-Match": '"1"'}
+    )
+    assert edited.status_code == 200, edited.text
+    reversed_ = await api.http.post(
+        f"{path}/reverse",
+        json={"reason": "Duplicate"},
+        headers={**team.owner.headers, "If-Match": '"2"'},
+    )
+    assert reversed_.status_code == 200, reversed_.text
+    for who in (team.member, team.other):
+        assert [n["category"] for n in await inbox(api, who)] == ["expense_added"]
+
+
 async def test_settlements_notify_the_other_party(api: Api, team: Team) -> None:
     await policy(api, team, "recipient_confirmation")
     _, debt = await owing(api, team)  # other owes the member 150.00
@@ -107,6 +159,7 @@ async def test_settlements_notify_the_other_party(api: Api, team: Team) -> None:
         "Member confirmed your payment of PKR 100.00",
     )
     assert (confirmed["entity_type"], confirmed["entity_id"]) == ("settlement", first["id"])
+    assert confirmed["data"]["actor_name"] == "Member"
 
     second = (await pay(api, team, team.other, payment(debt, "50.00"))).json()
     await api.ok("POST", f"{team.path}/settlements/{second['id']}/reject", team.member)
@@ -151,6 +204,7 @@ async def test_ownership_transfer_offer_and_answer(api: Api, team: Team) -> None
         "Owner offered you ownership of Flat 4B",
     )
     assert (offered["entity_type"], offered["entity_id"]) == ("ownership_transfer", transfer["id"])
+    assert offered["data"] == {"actor_name": "Owner"}
     assert await inbox(api, team.owner) == []
     assert (await respond(api, team, transfer, "accept", team.admin)).status_code == 200
     # The old Owner hears of the acceptance, not of becoming Admin through it.
@@ -176,7 +230,7 @@ async def test_a_role_change_notifies_the_member(api: Api, team: Team) -> None:
     assert (note["entity_type"], note["entity_id"], note["data"]) == (
         "workspace",
         team.ws,
-        {"role": "viewer"},
+        {"role": "viewer", "actor_name": "Admin"},
     )
     assert await inbox(api, team.admin) == []
 
@@ -220,6 +274,23 @@ async def test_inbox_filters_pages_and_marks_read(api: Api, team: Team) -> None:
     await api.ok("POST", f"{INBOX}/read-all", team.member, workspace_id=team.ws)
     assert await unread(api, team.member) == 0
     assert await inbox(api, team.member, unread="true") == []
+
+
+async def test_the_unread_count_stops_at_the_cap(
+    api: Api, team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(service, "UNREAD_COUNT_CAP", 2)
+    for role in ("viewer", "member"):
+        await api.ok("PATCH", f"{team.path}/members/{team.member.id}", team.owner, {"role": role})
+    assert await api.ok("GET", f"{INBOX}/unread-count", team.member) == {
+        "count": 2,
+        "more": False,
+    }
+    await api.ok("PATCH", f"{team.path}/members/{team.member.id}", team.owner, {"role": "viewer"})
+    assert await api.ok("GET", f"{INBOX}/unread-count", team.member) == {
+        "count": 2,
+        "more": True,
+    }
 
 
 async def test_someone_elses_notification_is_not_found(api: Api, team: Team) -> None:
