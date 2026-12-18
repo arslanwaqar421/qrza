@@ -87,8 +87,10 @@ export async function signIn(email: string, password: string): Promise<Account> 
   return ((await response.json()) as { user: Account }).user;
 }
 
+/** Sign out. Throws ApiError when the admin server did not end the session. */
 export async function signOut(): Promise<void> {
-  await send("/api/session/logout", "POST");
+  const response = await send("/api/session/logout", "POST");
+  if (!response.ok) throw await toError(response);
 }
 
 /** A same-site path to return to after signing in, or "/" for anything else. */
@@ -105,6 +107,7 @@ export function describeError(error: unknown): string {
     invalid_credentials: "The email or password is incorrect.",
     rate_limited: "Too many attempts. Wait a minute and try again.",
     api_unreachable: "The QRZA API can't be reached right now.",
+    session_refresh_unavailable: "Your session can't be refreshed right now. Try again shortly.",
     service_unavailable: "The service is busy. Try again shortly.",
     forbidden: "You don't have permission to do that.",
     not_found: "That item doesn't exist or you can't see it.",

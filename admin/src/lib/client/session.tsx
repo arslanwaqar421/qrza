@@ -1,9 +1,9 @@
 "use client";
 
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
-import { currentUser, setSignedOutHandler, type Account } from "./api";
+import { currentUser, safeNextPath, setSignedOutHandler, type Account } from "./api";
 
 const SessionContext = createContext<Account | null>(null);
 
@@ -22,11 +22,15 @@ type State = { kind: "loading" } | { kind: "ready"; account: Account } | { kind:
  */
 export function SessionGate({ children }: { children: ReactNode }) {
   const router = useRouter();
-  const pathname = usePathname();
   const [state, setState] = useState<State>({ kind: "loading" });
 
+  // The session is read once, when the gate mounts. A later 401 from any API
+  // call sends the user to sign in, back to whatever page they are on by then.
   useEffect(() => {
-    const toSignIn = () => router.replace(`/sign-in?next=${encodeURIComponent(pathname)}`);
+    const toSignIn = () => {
+      const here = safeNextPath(window.location.pathname + window.location.search);
+      router.replace(`/sign-in?next=${encodeURIComponent(here)}`);
+    };
     setSignedOutHandler(toSignIn);
     let cancelled = false;
     currentUser()
@@ -41,7 +45,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [router, pathname]);
+  }, [router]);
 
   if (state.kind === "loading") return <p className="muted">Loading…</p>;
   if (state.kind === "failed") {

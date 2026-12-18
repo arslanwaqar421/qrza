@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { api, ApiError, currentUser, describeError, safeNextPath, setSignedOutHandler } from "../api";
+import { api, ApiError, currentUser, describeError, safeNextPath, setSignedOutHandler, signOut } from "../api";
 
 function respond(status: number, body?: unknown) {
   const fetchMock = vi.fn(async () =>
@@ -49,6 +49,18 @@ describe("currentUser", () => {
   it("is null without a session", async () => {
     respond(401, { code: "unauthenticated" });
     expect(await currentUser()).toBeNull();
+  });
+});
+
+describe("signOut", () => {
+  it("resolves when the session ended", async () => {
+    respond(204);
+    await expect(signOut()).resolves.toBeUndefined();
+  });
+
+  it("throws when the admin server refused", async () => {
+    respond(403, { code: "forbidden" });
+    await expect(signOut()).rejects.toBeInstanceOf(ApiError);
   });
 });
 
