@@ -30,6 +30,8 @@ export type RequestOptions = {
   signal?: AbortSignal;
   /** Sent as If-Match, for writes that must apply only to the version last read. */
   ifMatch?: string;
+  /** Sent as Idempotency-Key, so a retried write is applied once. */
+  idempotencyKey?: string;
   /** Overrides REQUEST_TIMEOUT_MS for this request. */
   timeoutMs?: number;
 };
@@ -90,6 +92,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
   if (options.accessToken) headers.Authorization = `Bearer ${options.accessToken}`;
   if (options.ifMatch !== undefined) headers["If-Match"] = options.ifMatch;
+  if (options.idempotencyKey !== undefined) headers["Idempotency-Key"] = options.idempotencyKey;
 
   let response: Response;
   let text: string;

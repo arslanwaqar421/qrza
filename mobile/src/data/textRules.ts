@@ -45,3 +45,24 @@ export function reasonError(value: string, max: number): string | undefined {
   if (EXPENSE_CONTROL.test(text.replace(/\n/g, ""))) return "Remove hidden or control characters.";
   return undefined;
 }
+
+/** A required one-line expense title: no line breaks, the expense control-character rule. */
+export function expenseTitleError(value: string, max: number): string | undefined {
+  const title = value.trim();
+  if (!title) return "Enter a title.";
+  if ([...title].length > max) return `Use at most ${max} characters.`;
+  // Line breaks are control characters, refused in a one-line title.
+  if (EXPENSE_CONTROL.test(title)) return "Use one line, without hidden characters.";
+  return undefined;
+}
+
+/**
+ * Optional expense text of several lines (a description, or an edit's reason):
+ * line breaks are the only control characters allowed.
+ */
+export function expenseNotesError(value: string, max: number): string | undefined {
+  const text = cleanMultiline(value);
+  if ([...text].length > max) return `Use at most ${max} characters.`;
+  if (EXPENSE_CONTROL.test(text.replace(/\n/g, ""))) return "Remove hidden or control characters.";
+  return undefined;
+}

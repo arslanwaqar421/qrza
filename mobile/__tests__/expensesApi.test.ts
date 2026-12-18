@@ -1,6 +1,6 @@
 import { messageFor, ApiError } from "../src/api/errors";
 import {
-  canReverse,
+  canChange,
   EXPENSE_PAGE_LIMIT,
   EXPENSE_PAGE_MAX,
   getExpense,
@@ -109,7 +109,7 @@ describe("request If-Match", () => {
   });
 });
 
-describe("canReverse", () => {
+describe("canChange", () => {
   const expense = {
     status: "active" as const,
     created_by: { id: "u1", display_name: "Ayesha" },
@@ -117,30 +117,30 @@ describe("canReverse", () => {
   };
 
   it("lets the creator who is a Member reverse", () => {
-    expect(canReverse(expense, "u1", "member", true, true)).toBe(true);
+    expect(canChange(expense, "u1", "member", true, true)).toBe(true);
   });
 
   it("lets an Owner or Admin reverse someone else's", () => {
-    expect(canReverse(expense, "u2", "owner", true, true)).toBe(true);
-    expect(canReverse(expense, "u2", "admin", true, true)).toBe(true);
+    expect(canChange(expense, "u2", "owner", true, true)).toBe(true);
+    expect(canChange(expense, "u2", "admin", true, true)).toBe(true);
   });
 
   it("doesn't let another Member reverse", () => {
-    expect(canReverse(expense, "u2", "member", true, true)).toBe(false);
-    expect(canReverse(expense, null, "member", true, true)).toBe(false);
+    expect(canChange(expense, "u2", "member", true, true)).toBe(false);
+    expect(canChange(expense, null, "member", true, true)).toBe(false);
   });
 
   it("never lets a Viewer reverse, even their own", () => {
-    expect(canReverse(expense, "u1", "viewer", true, true)).toBe(false);
+    expect(canChange(expense, "u1", "viewer", true, true)).toBe(false);
   });
 
   it("refuses when reversed, settled against, or archived", () => {
-    expect(canReverse({ ...expense, status: "reversed" }, "u1", "owner", true, true)).toBe(false);
+    expect(canChange({ ...expense, status: "reversed" }, "u1", "owner", true, true)).toBe(false);
     expect(
-      canReverse({ ...expense, has_completed_settlements: true }, "u1", "owner", true, true),
+      canChange({ ...expense, has_completed_settlements: true }, "u1", "owner", true, true),
     ).toBe(false);
-    expect(canReverse(expense, "u1", "owner", false, true)).toBe(false);
-    expect(canReverse(expense, "u1", "owner", true, false)).toBe(false);
+    expect(canChange(expense, "u1", "owner", false, true)).toBe(false);
+    expect(canChange(expense, "u1", "owner", true, false)).toBe(false);
   });
 });
 

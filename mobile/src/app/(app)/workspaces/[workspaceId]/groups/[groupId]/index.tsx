@@ -8,6 +8,7 @@ import {
   EXPENSE_PAGE_MAX,
   type ExpenseSummary,
   listGroupExpenses,
+  whyCantAddExpense,
 } from "../../../../../../api/expenses";
 import { canManageGroup, loadGroupWithWorkspace } from "../../../../../../api/groups";
 import {
@@ -150,6 +151,11 @@ export default function GroupHome() {
   }
 
   const currency = people.data?.balances.currency ?? "";
+  const canAdd =
+    !!workspace &&
+    !!group &&
+    !!people.data &&
+    whyCantAddExpense(workspace, group, people.data.participants, myId) === null;
 
   return (
     <Screen>
@@ -173,6 +179,15 @@ export default function GroupHome() {
             <GroupExpenses
               workspaceId={workspaceId}
               groupId={groupId}
+              onAdd={
+                canAdd
+                  ? () =>
+                      router.push({
+                        pathname: "/workspaces/[workspaceId]/groups/[groupId]/expenses/new",
+                        params: { workspaceId: workspace.id, groupId: group.id },
+                      })
+                  : undefined
+              }
               onOpen={(expense) =>
                 router.push({
                   pathname: "/workspaces/[workspaceId]/groups/[groupId]/expenses/[expenseId]",
@@ -297,10 +312,13 @@ function GroupExpenses({
   workspaceId,
   groupId,
   onOpen,
+  onAdd,
 }: {
   workspaceId: string;
   groupId: string;
   onOpen: (expense: ExpenseSummary) => void;
+  /** Given only when the signed-in person can add an expense here. */
+  onAdd?: () => void;
 }) {
   // How many rows "Load more" has brought in, so coming back to the screen
   // reloads them in one request (up to the API's largest page) instead of
@@ -378,6 +396,7 @@ function GroupExpenses({
       <Text style={styles.heading} accessibilityRole="header">
         Expenses
       </Text>
+      {onAdd ? <Button title="Add expense" onPress={onAdd} /> : null}
       <Loadable
         loading={query.loading}
         error={query.error}

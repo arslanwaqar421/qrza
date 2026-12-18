@@ -1,0 +1,142 @@
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { useCallback, useState } from "react";
+import { StyleSheet, Text } from "react-native";
+
+import { listCategories } from "../../../../../../../api/categories";
+import { ApiError } from "../../../../../../../api/errors";
+import {
+  createExpense,
+  type ExpenseInput,
+  whyCantAddExpense,
+} from "../../../../../../../api/expenses";
+import { loadGroupWithWorkspace } from "../../../../../../../api/groups";
+import { listParticipants } from "../../../../../../../api/participants";
+import { useSession } from "../../../../../../../auth/useSession";
+import {
+  type ExpenseForm,
+  type FormContext,
+  localToday,
+  newExpenseForm,
+} from "../../../../../../../data/expenseForm";
+import { newIdempotencyKey } from "../../../../../../../data/idempotency";
+import { useQuery } from "../../../../../../../data/useQuery";
+import { ExpenseEditor } from "../../../../../../../ui/ExpenseEditor";
+import { Loadable } from "../../../../../../../ui/Loadable";
+import { Screen } from "../../../../../../../ui/Screen";
+import { colors } from "../../../../../../../ui/theme";
+
+export default function NewExpense() {
+  const router = useRouter();
+  const state = useSession();
+  const myId = state.status === "signedIn" ? state.user.id : null;
+  const { workspaceId = "", groupId = "" } = useLocalSearchParams<{
+    workspaceId: string;
+    groupId: string;
+  }>();
+
+  const load = useCallback(
+    async (signal: AbortSignal) => {
+      const [{ workspace, group }, participants, categories] = await Promise.all([
+        loadGroupWithWorkspace(workspaceId, groupId, signal),
+        listParticipants(workspaceId, groupId, signal),
+        listCategories(workspaceId, signal),
+      ]);
+      return { workspace, group, participants, categories };
+    },
+    [workspaceId, groupId],
+  );
+  const query = useQuery(load);
+  const data = query.data;
+
+  // The form starts once the group has loaded and keeps what was typed when
+  // the screen loads again.
+  const [edited, setEdited] = useState<ExpenseForm | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  // One key for every try of this form, edits included: a reply lost to a
+  // timeout may hide a saved expense, and the same key then replays it (same
+  // details) or is refused as reused (other details), so it is never added
+  // twice. A refused request stores nothing, so the key can carry corrections.
+  const [idempotencyKey] = useState(() => newIdempotencyKey());
+
+  const people = (data?.participants ?? []).map((participant) => participant.user_id);
+  const defaultCategory =
+    data?.categories.find((category) => category.system && /^general$/i.test(category.name)) ??
+    data?.categories[0];
+  const form = edited ?? (data ? newExpenseForm(people, defaultCategory?.id ?? "") : null);
+  const blocked = data
+    ? whyCantAddExpense(data.workspace, data.group, data.participants, myId)
+    : null;
+
+  const names = new Map<string, string>();
+  for (const participant of data?.participants ?? []) {
+    names.set(participant.user_id, participant.display_name);
+  }
+  const nameOf = (userId: string) =>
+    userId === myId ? "You" : (names.get(userId) ?? "Former participant");
+
+  const setForm = (update: (previous: ExpenseForm) => ExpenseForm) =>
+    setEdited((previous) => {
+      const base = previous ?? form;
+      return base ? update(base) : previous;
+    });
+
+  async function save(body: ExpenseInput) {
+    let created;
+    try {
+      created = await createExpense(workspaceId, groupId, body, idempotencyKey);
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "idempotency_key_reused") {
+        throw new ApiError(error.status, "expense_already_saved", null, [], error.requestId);
+      }
+      throw error;
+    }
+    router.replace({
+      pathname: "/workspaces/[workspaceId]/groups/[groupId]/expenses/[expenseId]",
+      params: { workspaceId, groupId, expenseId: created.id },
+    });
+  }
+
+  const context: FormContext | null =
+    data && myId
+      ? {
+          currency: data.workspace.base_currency,
+          me: myId,
+          people,
+          active: new Set(people),
+          today: localToday(),
+        }
+      : null;
+
+  return (
+    <Screen>
+      <Stack.Screen options={{ title: "Add expense" }} />
+      <Loadable
+        loading={query.loading}
+        error={query.error}
+        hasData={data !== undefined}
+        onRetry={query.reload}
+      >
+        {data && blocked ? <Text style={styles.muted}>{blocked}</Text> : null}
+        {data && !blocked && form && context ? (
+          <ExpenseEditor
+            form={form}
+            setForm={setForm}
+            context={context}
+            nameOf={nameOf}
+            categories={data.categories}
+            workspaceId={workspaceId}
+            groupId={groupId}
+            saveLabel="Save expense"
+            notice={notice}
+            setNotice={setNotice}
+            onSave={save}
+          />
+        ) : null}
+      </Loadable>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  muted: { fontSize: 15, color: colors.muted },
+});

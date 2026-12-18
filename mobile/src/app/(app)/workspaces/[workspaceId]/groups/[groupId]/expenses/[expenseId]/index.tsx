@@ -1,10 +1,10 @@
-import { Stack, useLocalSearchParams } from "expo-router";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
 
 import { ApiError, messageFor } from "../../../../../../../../api/errors";
 import {
-  canReverse,
+  canChange,
   type Debt,
   type Expense,
   getExpense,
@@ -15,6 +15,7 @@ import {
   reverseExpense,
   type SplitLine,
   SPLIT_METHOD_LABELS,
+  whyCantEditExpense,
 } from "../../../../../../../../api/expenses";
 import { loadGroupWithWorkspace } from "../../../../../../../../api/groups";
 import { listParticipants } from "../../../../../../../../api/participants";
@@ -41,6 +42,7 @@ function splitInput(line: SplitLine, currency: string): string | undefined {
 }
 
 export default function ExpenseScreen() {
+  const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
   const {
@@ -85,10 +87,16 @@ export default function ExpenseScreen() {
 
   const data = query.data;
   const expense = reversed && reversed.base === data ? reversed.expense : data?.expense;
+  // What to offer; the server decides. Editing also needs the person in the
+  // group, by the same rule the edit screen uses.
+  const editable =
+    !!data &&
+    !!expense &&
+    whyCantEditExpense(expense, myId, data.workspace, data.group, data.participants) === null;
   const reversible =
     !!data &&
     !!expense &&
-    canReverse(
+    canChange(
       expense,
       myId,
       data.workspace.role,
@@ -259,6 +267,19 @@ export default function ExpenseScreen() {
 
             {reversible && step === "view" ? (
               <View style={styles.danger}>
+                {editable ? (
+                  <Button
+                    title="Edit expense"
+                    variant="secondary"
+                    onPress={() =>
+                      router.push({
+                        pathname:
+                          "/workspaces/[workspaceId]/groups/[groupId]/expenses/[expenseId]/edit",
+                        params: { workspaceId, groupId, expenseId: expense.id },
+                      })
+                    }
+                  />
+                ) : null}
                 <Button title="Reverse expense" variant="danger" onPress={startReverse} />
               </View>
             ) : null}
@@ -294,7 +315,7 @@ export default function ExpenseScreen() {
             ) : null}
             {!reversible && expense.status === "active" && expense.has_completed_settlements ? (
               <Text style={styles.muted}>
-                {"Money has already been settled against this expense, so it can't be reversed."}
+                {"Money has already been settled against this expense, so it can't be edited or reversed."}
               </Text>
             ) : null}
 
