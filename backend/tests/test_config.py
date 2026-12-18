@@ -2,7 +2,12 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from qrza.core.config import Environment, Settings
+from qrza.core.config import (
+    LOCAL_MIGRATOR_DB_PASSWORD,
+    LOCAL_READONLY_DB_PASSWORD,
+    Environment,
+    Settings,
+)
 from qrza.core.db_bootstrap import bootstrap_database
 from qrza.main import create_app
 
@@ -77,6 +82,10 @@ async def test_bootstrap_refuses_local_role_passwords_when_deployed() -> None:
         database_url=DEPLOYED_DATABASE_URL,
         database_admin_url="postgresql+asyncpg://postgres:admin-secret@db:5432/qrza",
         database_app_password="app-secret-from-env",  # type: ignore[arg-type]  # noqa: S106
+        # Set explicitly, so a CI environment that exports real role passwords
+        # cannot turn this into a connection attempt.
+        database_migrator_password=LOCAL_MIGRATOR_DB_PASSWORD,  # type: ignore[arg-type]
+        database_readonly_password=LOCAL_READONLY_DB_PASSWORD,  # type: ignore[arg-type]
         _env_file=None,  # type: ignore[call-arg]
     )
     with pytest.raises(ValueError, match="local defaults"):
