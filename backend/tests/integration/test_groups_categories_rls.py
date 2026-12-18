@@ -496,47 +496,57 @@ async def test_archived_workspace_takes_no_new_groups(
         await make_group(app_sessions, team["ws"], team["member"])
 
 
-async def test_group_invitations_are_read_only_for_managers(
-    app_sessions: Sessions, seed: AsyncEngine, team: dict[str, uuid.UUID]
+async def test_group_invitations_are_written_and_read_by_managers_only(
+    app_sessions: Sessions, team: dict[str, uuid.UUID]
 ) -> None:
     ws, creator = team["ws"], team["member"]
     group = await make_group(app_sessions, ws, creator)
     await add_participant(app_sessions, creator, ws, group, team["other"])
     invite = (
-        "INSERT INTO {table} (id, workspace_id, group_id, invitee_email, token_hash,"
-        " expires_at, created_by) VALUES (:id, :ws, :g, 'friend@example.test', :hash, :exp, :me)"
+        "INSERT INTO group_invitations (id, workspace_id, group_id, invitee_email, token_hash,"
+        " expires_at, created_by) VALUES (:id, :ws, :g, :email, :hash, :exp, :me)"
     )
-    params = {"ws": ws, "g": group, "exp": datetime.now(UTC) + timedelta(days=7)}
+    params = {"ws": ws, "g": group, "exp": datetime.now(UTC) + timedelta(days=30)}
     invitation = uuid.uuid4()
-    async with seed.begin() as conn:
-        await conn.execute(
-            text(invite.format(table="qrza.group_invitations")),
-            {
-                "id": invitation,
-                "hash": hashlib.sha256(secrets.token_bytes(32)).digest(),
-                "me": creator,
-                **params,
-            },
-        )
-    seen = await run(app_sessions, "SELECT id FROM group_invitations", user=creator, workspace=ws)
-    assert [r.id for r in seen] == [invitation]
+    await run(
+        app_sessions,
+        invite,
+        user=creator,
+        workspace=ws,
+        id=invitation,
+        email="friend@example.test",
+        hash=hashlib.sha256(secrets.token_bytes(32)).digest(),
+        me=creator,
+        **params,
+    )
+    seen = await run(
+        app_sessions,
+        "SELECT id, expires_at - created_at AS lifetime, status FROM group_invitations",
+        user=creator,
+        workspace=ws,
+    )
+    # The expiry is the database's: 7 days, whatever was sent.
+    assert [(r.id, r.lifetime, r.status) for r in seen] == [
+        (invitation, timedelta(days=7), "pending")
+    ]
     for who in ("other", "viewer", "owner"):
         seen = await run(
             app_sessions, "SELECT id FROM group_invitations", user=team[who], workspace=ws
         )
         assert seen == [], who
-    # The invitation flow isn't built yet: the app role cannot write invitations.
-    with pytest.raises(DBAPIError, match="permission denied"):
-        await run(
-            app_sessions,
-            invite.format(table="group_invitations"),
-            user=creator,
-            workspace=ws,
-            id=uuid.uuid4(),
-            hash=hashlib.sha256(secrets.token_bytes(32)).digest(),
-            me=creator,
-            **params,
-        )
+        # A participant who doesn't manage the group, or someone not in it, invites nobody.
+        with pytest.raises(DBAPIError, match="not allowed to invite"):
+            await run(
+                app_sessions,
+                invite,
+                user=team[who],
+                workspace=ws,
+                id=uuid.uuid4(),
+                email=f"{who}-friend@example.test",
+                hash=hashlib.sha256(secrets.token_bytes(32)).digest(),
+                me=team[who],
+                **params,
+            )
 
 
 async def test_external_participant_sees_co_participants_and_categories(
