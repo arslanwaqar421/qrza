@@ -1,5 +1,3 @@
-import { ApiStatus } from "./api-status";
-
 export default function Home() {
   return (
     <main>
@@ -8,7 +6,6 @@ export default function Home() {
         Workspace administration: members, roles, groups, expense oversight, settlement policy,
         audit and reports. Screens arrive with the API endpoints they use.
       </p>
-      <ApiStatus />
     </main>
   );
 }
