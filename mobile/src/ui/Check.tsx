@@ -17,8 +17,7 @@ export function Check({ label, checked, onChange, disabled = false, error }: Pro
     <View style={styles.field}>
       <Pressable
         accessibilityRole="checkbox"
-        accessibilityLabel={label}
-        accessibilityHint={error}
+        accessibilityLabel={error ? `${label}, ${error}` : label}
         accessibilityState={{ checked, disabled }}
         disabled={disabled}
         onPress={() => onChange(!checked)}

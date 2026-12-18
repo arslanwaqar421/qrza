@@ -484,6 +484,13 @@ describe("editing an expense", () => {
       expect(screen.getByLabelText("Title").props.value).toBe("Dinner, corrected"),
     );
     expect(screen.queryByText("server words")).toBeNull();
+    // The split checked against the old version can't save over the new one.
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+    expect(
+      screen.getByText("Someone changed this expense. It has been reloaded, so check it and try again."),
+    ).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
+    expect(await screen.findByRole("button", { name: "Save changes" })).toBeTruthy();
   });
 
   it("explains it can't be edited once money was settled against it", async () => {
@@ -539,8 +546,103 @@ describe("editing an expense", () => {
       screen.getByText("No longer in the group, so they can't be on this expense: untick them."),
     ).toBeTruthy();
     expect(callsTo("/workspaces/w1/expenses/preview-split", "POST")).toHaveLength(0);
-    await fireEvent.press(screen.getByRole("checkbox", { name: "Former participant" }));
+    // The problem is read out with the box's name.
+    const former = screen.getByRole("checkbox", {
+      name: "Former participant, No longer in the group, so they can't be on this expense: untick them.",
+    });
+    await fireEvent.press(former);
     await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
     expect(await screen.findByRole("button", { name: "Save changes" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Former participant" })).toBeTruthy();
+  });
+
+  describe("for an Owner who isn't in the group", () => {
+    const elsewhere: Handler = (path, options) =>
+      path === "/workspaces/w1/groups/g1/participants" && !options.method
+        ? { items: [person("u3", "Sana")], next_offset: null }
+        : undefined;
+
+    it("isn't offered on the expense, though reversing is", async () => {
+      serve({ role: "owner", extra: elsewhere });
+      await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/expenses/e1" });
+      expect(await screen.findByRole("button", { name: "Reverse expense" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Edit expense" })).toBeNull();
+    });
+
+    it("is closed on the edit screen by the same rule", async () => {
+      serve({ role: "owner", extra: elsewhere });
+      await renderRouter("src/app", { initialUrl: editUrl });
+      expect(
+        await screen.findByText(
+          "Only the person who added this expense, or a workspace Owner or Admin in the group, can edit it while the group is active.",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByLabelText("Title")).toBeNull();
+    });
+  });
+
+  describe("an expense not in the workspace's currency", () => {
+    const dollars: Handler = (path, options) =>
+      path === "/workspaces/w1" && !options.method
+        ? workspaceAs("member", { base_currency: "USD" })
+        : undefined;
+
+    it("isn't offered for editing on the expense", async () => {
+      serve({ extra: dollars });
+      await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/expenses/e1" });
+      expect(await screen.findByRole("button", { name: "Reverse expense" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Edit expense" })).toBeNull();
+    });
+
+    it("is blocked on the edit screen in the app's words", async () => {
+      serve({ extra: dollars });
+      await renderRouter("src/app", { initialUrl: editUrl });
+      expect(
+        await screen.findByText(
+          "This expense is in PKR, but the workspace now uses USD, so it can't be edited.",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByLabelText("Amount (PKR)")).toBeNull();
+      expect(screen.queryByLabelText("Amount (USD)")).toBeNull();
+    });
+  });
+
+  it("shows an archived category as the one picked", async () => {
+    serve({ current: expense({ category: { id: "c9", name: "Snacks" } }) });
+    await renderRouter("src/app", { initialUrl: editUrl });
+    const archived = await screen.findByRole("radio", { name: "Snacks (archived)" });
+    expect(archived.props.accessibilityState.checked).toBe(true);
+    expect(screen.getByRole("radio", { name: "Food" }).props.accessibilityState.checked).toBe(
+      false,
+    );
+  });
+
+  it("names a category without a name Uncategorised", async () => {
+    serve({ current: expense({ category: { id: "c9", name: null } }) });
+    await renderRouter("src/app", { initialUrl: editUrl });
+    const archived = await screen.findByRole("radio", { name: "Uncategorised" });
+    expect(archived.props.accessibilityState.checked).toBe(true);
+  });
+
+  it("sends an unchanged split in its saved order", async () => {
+    serve({
+      current: expense({
+        splits: [
+          { user_id: "u3", share: "900.00", percent: "60.0000" },
+          { user_id: "u1", share: "600.00", percent: "40.0000" },
+        ],
+      }),
+    });
+    await renderRouter("src/app", { initialUrl: editUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: "Check split" }));
+    expect(callsTo("/workspaces/w1/expenses/preview-split", "POST")[0][1]?.body).toMatchObject({
+      split: {
+        method: "percentage",
+        participants: [
+          { user_id: "u3", percent: "60" },
+          { user_id: "u1", percent: "40" },
+        ],
+      },
+    });
   });
 });

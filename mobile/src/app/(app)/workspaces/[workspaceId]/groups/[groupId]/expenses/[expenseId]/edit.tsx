@@ -2,14 +2,14 @@ import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useState } from "react";
 import { StyleSheet, Text } from "react-native";
 
-import { listCategories } from "../../../../../../../../api/categories";
+import { type Category, listCategories } from "../../../../../../../../api/categories";
 import { ApiError } from "../../../../../../../../api/errors";
 import {
-  canChange,
   editExpense,
   type Expense,
   type ExpenseInput,
   getExpense,
+  whyCantEditExpense,
 } from "../../../../../../../../api/expenses";
 import { loadGroupWithWorkspace } from "../../../../../../../../api/groups";
 import { listParticipants } from "../../../../../../../../api/participants";
@@ -27,16 +27,23 @@ import { Notice } from "../../../../../../../../ui/Notice";
 import { Screen } from "../../../../../../../../ui/Screen";
 import { colors } from "../../../../../../../../ui/theme";
 
-/** Why the expense can't be edited here, in words for the person. */
-function whyCantEdit(expense: Expense, mayChange: boolean, inGroup: boolean): string | null {
-  if (expense.status !== "active") return "This expense has been reversed, so it can't be changed.";
-  if (expense.has_completed_settlements) {
-    return "Money has already been settled against this expense, so it can't be changed.";
-  }
-  if (!mayChange || !inGroup) {
-    return "Only the person who added this expense, or a workspace Owner or Admin in the group, can edit it while the group is active.";
-  }
-  return null;
+/**
+ * The categories to pick from: the workspace's own, and the expense's category
+ * too when it has since been archived, so the form shows what it is filed under.
+ */
+function categoryOptions(categories: Category[], expense: Expense): Category[] {
+  if (categories.some((category) => category.id === expense.category.id)) return categories;
+  const name = expense.category.name;
+  return [
+    ...categories,
+    {
+      id: expense.category.id,
+      name: name === null ? "Uncategorised" : `${name} (archived)`,
+      icon: "",
+      color: "",
+      system: false,
+    },
+  ];
 }
 
 export default function EditExpense() {
@@ -98,17 +105,11 @@ export default function EditExpense() {
   const nameOf = (userId: string) =>
     userId === myId ? "You" : (names.get(userId) ?? "Former participant");
 
-  const mayChange =
-    !!data &&
-    !!expense &&
-    canChange(
-      expense,
-      myId,
-      data.workspace.role,
-      data.workspace.status === "active",
-      data.group.status === "active",
-    );
-  const blocked = expense ? whyCantEdit(expense, mayChange, active.includes(myId ?? "")) : null;
+  // The same rule as the expense screen's Edit button.
+  const blocked =
+    data && expense
+      ? whyCantEditExpense(expense, myId, data.workspace, data.group, data.participants)
+      : null;
 
   const setForm = (update: (previous: ExpenseForm) => ExpenseForm) => {
     if (!revisionKey || !form) return;
@@ -136,7 +137,9 @@ export default function EditExpense() {
   const context: FormContext | null =
     data && expense && myId
       ? {
-          currency: expense.amount.currency,
+          // The workspace's currency, which the API requires; an expense in
+          // another currency is blocked above.
+          currency: data.workspace.base_currency,
           me: myId,
           people,
           active: new Set(active),
@@ -161,14 +164,17 @@ export default function EditExpense() {
         ) : null}
         {data && !blocked && form && context ? (
           <ExpenseEditor
+            // A new revision (someone else's edit) starts the editor afresh, so
+            // a split checked against the old one can't be saved over it.
+            key={revisionKey}
             form={form}
             setForm={setForm}
             context={context}
             nameOf={nameOf}
-            categories={data.categories}
+            categories={expense ? categoryOptions(data.categories, expense) : data.categories}
             workspaceId={workspaceId}
             groupId={groupId}
-            withReason
+            editing
             saveLabel="Save changes"
             notice={notice}
             setNotice={setNotice}

@@ -47,14 +47,41 @@ export function currencyDecimals(currency: string): number {
 
 const NUMBER = /^([0-9]+)(?:\.([0-9]+))?$/;
 
+/** Arabic-Indic (U+0660-0669) and Extended Arabic-Indic (U+06F0-06F9) digits. */
+const EASTERN_DIGITS = /[\u0660-\u0669\u06F0-\u06F9]/g;
+/** The Arabic decimal separator. */
+const ARABIC_DECIMAL = "\u066B";
+
+/**
+ * Number text as an Urdu or Arabic keyboard may type it, in ASCII: its digits
+ * as 0-9, a single Arabic decimal separator as ".", and a single "," as "."
+ * when it can only be a decimal mark (no "." and 1 to `commaDecimals` digits
+ * after it, never 3, which reads as thousands). Anything else is left as it
+ * is, for the caller to refuse.
+ */
+export function normalizeNumber(text: string, commaDecimals: number): string {
+  let value = text.replace(EASTERN_DIGITS, (digit) => {
+    const code = digit.charCodeAt(0);
+    return String(code - (code >= 0x06f0 ? 0x06f0 : 0x0660));
+  });
+  if (value.split(ARABIC_DECIMAL).length === 2 && !value.includes(".")) {
+    value = value.replace(ARABIC_DECIMAL, ".");
+  }
+  const comma = /^([0-9]+),([0-9]+)$/.exec(value);
+  if (comma && comma[2].length <= commaDecimals && comma[2].length !== 3) {
+    value = `${comma[1]}.${comma[2]}`;
+  }
+  return value;
+}
+
 /** An amount's text as whole minor units of the currency, or why it can't be one. */
 export function parseMoney(text: string, currency: string): Parsed {
-  const value = text.trim();
+  const value = normalizeNumber(text.trim(), 2);
   if (!value) return { error: "Enter an amount." };
   const decimals = currencyDecimals(currency);
   const match = NUMBER.exec(value);
   if (!match) {
-    if (/[,\s]/.test(value)) return { error: "Write the amount without commas or spaces." };
+    if (/[,\u066C\s]/.test(value)) return { error: "Write the amount without commas or spaces." };
     return {
       error: decimals === 0 ? "Enter a whole amount, like 1500." : "Enter an amount like 1500.50.",
     };
@@ -85,7 +112,8 @@ export function formatMinor(units: bigint, currency: string): string {
 /** A percentage or share count's text in ten-thousandths, or why it can't be one. */
 export function parseWeight(text: string, kind: "percent" | "shares"): Parsed {
   let value = text.trim();
-  if (kind === "percent") value = value.replace(/\s*%$/, "");
+  if (kind === "percent") value = value.replace(/\s*[%\u066A]$/, "");
+  value = normalizeNumber(value, WEIGHT_DECIMALS);
   if (!value) {
     return { error: kind === "percent" ? "Enter a percentage." : "Enter a number of shares." };
   }
@@ -182,7 +210,7 @@ export type ExpenseForm = {
   /** What each person paid, when payerMode is "several"; empty means nothing. */
   payerAmounts: Record<string, string>;
   splitMethod: SplitMethod;
-  /** Who shares it, in the order people are shown. */
+  /** Who shares it; an edit starts in the saved split's order, and ticking adds at the end. */
   included: string[];
   /** Each person's input, per method, so switching methods keeps what was typed. */
   inputs: Record<InputMethod, Record<string, string>>;
@@ -317,7 +345,7 @@ function sumOf(values: bigint[]): bigint {
 export function checkExpenseForm(
   form: ExpenseForm,
   context: FormContext,
-  options: { withReason?: boolean } = {},
+  options: { withReason?: boolean; keepOrder?: boolean } = {},
 ): Checked {
   const { currency, me, active } = context;
   const money = (units: bigint) => formatAmount(formatMinor(units, currency), currency);
@@ -374,9 +402,15 @@ export function checkExpenseForm(
     }
   }
 
-  // Who shares it, and how.
-  // Only people shown count: anyone else ticked couldn't be unticked.
-  const included = context.people.filter((id) => form.included.includes(id));
+  // Who shares it, and how. Only people shown count: anyone else ticked
+  // couldn't be unticked. A new expense lists them in the order shown; an
+  // edit keeps the saved split's order, with anyone newly ticked after, so an
+  // unchanged edit sends the same split (the order breaks rounding ties).
+  const included = options.keepOrder
+    ? form.included.filter(
+        (id, index) => context.people.includes(id) && form.included.indexOf(id) === index,
+      )
+    : context.people.filter((id) => form.included.includes(id));
   const participants: SplitParticipantInput[] = [];
   if (included.length === 0) errors.split = "Pick at least one person to share it.";
   else if (included.length > MAX_SPLIT_PEOPLE) {

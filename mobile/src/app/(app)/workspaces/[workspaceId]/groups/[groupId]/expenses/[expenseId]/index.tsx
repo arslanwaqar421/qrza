@@ -15,6 +15,7 @@ import {
   reverseExpense,
   type SplitLine,
   SPLIT_METHOD_LABELS,
+  whyCantEditExpense,
 } from "../../../../../../../../api/expenses";
 import { loadGroupWithWorkspace } from "../../../../../../../../api/groups";
 import { listParticipants } from "../../../../../../../../api/participants";
@@ -86,7 +87,12 @@ export default function ExpenseScreen() {
 
   const data = query.data;
   const expense = reversed && reversed.base === data ? reversed.expense : data?.expense;
-  // Editing and reversing are offered under the same conditions; the server decides.
+  // What to offer; the server decides. Editing also needs the person in the
+  // group, by the same rule the edit screen uses.
+  const editable =
+    !!data &&
+    !!expense &&
+    whyCantEditExpense(expense, myId, data.workspace, data.group, data.participants) === null;
   const reversible =
     !!data &&
     !!expense &&
@@ -261,17 +267,19 @@ export default function ExpenseScreen() {
 
             {reversible && step === "view" ? (
               <View style={styles.danger}>
-                <Button
-                  title="Edit expense"
-                  variant="secondary"
-                  onPress={() =>
-                    router.push({
-                      pathname:
-                        "/workspaces/[workspaceId]/groups/[groupId]/expenses/[expenseId]/edit",
-                      params: { workspaceId, groupId, expenseId: expense.id },
-                    })
-                  }
-                />
+                {editable ? (
+                  <Button
+                    title="Edit expense"
+                    variant="secondary"
+                    onPress={() =>
+                      router.push({
+                        pathname:
+                          "/workspaces/[workspaceId]/groups/[groupId]/expenses/[expenseId]/edit",
+                        params: { workspaceId, groupId, expenseId: expense.id },
+                      })
+                    }
+                  />
+                ) : null}
                 <Button title="Reverse expense" variant="danger" onPress={startReverse} />
               </View>
             ) : null}

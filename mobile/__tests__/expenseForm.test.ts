@@ -12,6 +12,7 @@ import {
   ledgerOf,
   localToday,
   newExpenseForm,
+  normalizeNumber,
   own,
   parseMoney,
   parseWeight,
@@ -84,13 +85,67 @@ describe("money text", () => {
     ["1e3", "PKR", "Enter an amount like 1500.50."],
     [".5", "PKR", "Enter an amount like 1500.50."],
     ["5.", "PKR", "Enter an amount like 1500.50."],
-    ["١٥٠٠", "PKR", "Enter an amount like 1500.50."],
+    ["1,500.00", "PKR", "Write the amount without commas or spaces."],
+    ["١,٥٠٠", "PKR", "Write the amount without commas or spaces."],
+    ["١٬٥٠٠", "PKR", "Write the amount without commas or spaces."],
+    ["1,5,0", "PKR", "Write the amount without commas or spaces."],
+    ["1,555", "PKR", "Write the amount without commas or spaces."],
+    ["1٫5٫0", "PKR", "Enter an amount like 1500.50."],
+    ["1٫5.0", "PKR", "Enter an amount like 1500.50."],
+    ["١٥٠٠.١٢٣", "PKR", "Use at most 2 decimal places."],
     ["1.555", "PKR", "Use at most 2 decimal places."],
     ["10000000000000000", "PKR", "That amount is too large."],
     ["1500.5", "JPY", "JPY amounts have no decimals."],
     ["abc", "JPY", "Enter a whole amount, like 1500."],
   ])("refuses %p in %s", (text, currency, message) => {
     expect(parseMoney(text, currency)).toEqual({ error: message });
+  });
+
+  it("reads the digits and decimal marks an Urdu or Arabic keyboard types", () => {
+    // Arabic-Indic and Extended Arabic-Indic (Urdu) digits.
+    expect(parseMoney("١٥٠٠", "PKR").value).toBe(BigInt(150000));
+    expect(parseMoney("۱۵۰۰", "PKR").value).toBe(BigInt(150000));
+    expect(parseMoney("٠١٢٣٤٥٦٧٨٩", "JPY").value).toBe(BigInt(123456789));
+    expect(parseMoney("۰۱۲۳۴۵۶۷۸۹", "JPY").value).toBe(BigInt(123456789));
+    // The Arabic decimal separator, and a comma that can only be decimals.
+    expect(parseMoney("١٥٠٠٫٥٠", "PKR").value).toBe(BigInt(150050));
+    expect(parseMoney("1500٫5", "PKR").value).toBe(BigInt(150050));
+    expect(parseMoney("1500,50", "PKR").value).toBe(BigInt(150050));
+    expect(parseMoney("۱۵۰۰,۵", "PKR").value).toBe(BigInt(150050));
+    // Weights take up to 4 decimals after a comma, but never 3 (thousands).
+    expect(parseWeight("33,3333", "percent").value).toBe(BigInt(333333));
+    expect(parseWeight("٣٣٫٣٣٣٣٪", "percent").value).toBe(BigInt(333333));
+    expect(parseWeight("۲,۵", "shares").value).toBe(BigInt(25000));
+    expect(parseWeight("1,25", "shares").value).toBe(BigInt(12500));
+    expect(parseWeight("1,500", "shares")).toEqual({ error: "Enter a number like 1 or 2.5." });
+    expect(parseWeight("1,50000", "shares")).toEqual({ error: "Enter a number like 1 or 2.5." });
+    expect(parseWeight("1,500.5", "percent")).toEqual({
+      error: "Enter a number like 25 or 33.3333.",
+    });
+    // Only ASCII is ever sent.
+    expect(normalizeNumber("١٢٣٫٤", 2)).toBe("123.4");
+    expect(normalizeNumber("1,500", 4)).toBe("1,500");
+  });
+
+  it("sends Urdu digits to the API as ASCII", () => {
+    const { body } = success(
+      checkExpenseForm(
+        form({
+          amount: "۱۵۰۰٫۵۰",
+          splitMethod: "shares",
+          inputs: { exact: {}, percentage: {}, shares: { u1: "۲", u3: "١,٥", u9: "1" } },
+        }),
+        context(),
+      ),
+    );
+    expect(body.amount).toEqual({ amount: "1500.50", currency: "PKR" });
+    expect(body.payers).toEqual([{ user_id: "u1", amount: "1500.50" }]);
+    expect(body.split.participants).toEqual([
+      { user_id: "u1", shares: "2" },
+      { user_id: "u3", shares: "1.5" },
+      { user_id: "u9", shares: "1" },
+    ]);
+    expect(JSON.stringify(body)).toMatch(/^[\x20-\x7e]*$/);
   });
 
   it("reads percentages and shares in ten-thousandths", () => {
@@ -138,6 +193,21 @@ describe("dates", () => {
     expect(dayOf({ dateChoice: "other", dateText: " 2026-01-05 " }, "2026-12-18")).toBe(
       "2026-01-05",
     );
+  });
+
+  describe("by the device's clock", () => {
+    afterEach(() => jest.useRealTimers());
+
+    it("accepts a date typed as local tomorrow, and refuses the day after", () => {
+      // Late on the 31st locally: tomorrow is the 1st of the next year.
+      jest.useFakeTimers({ now: new Date(2026, 11, 31, 23, 45) });
+      const today = localToday();
+      expect(today).toBe("2026-12-31");
+      const typed = (dateText: string) =>
+        checkExpenseForm(form({ dateChoice: "other", dateText }), context({ today }));
+      expect(success(typed("2027-01-01")).body.expense_date).toBe("2027-01-01");
+      expect(failure(typed("2027-01-02")).errors.date).toBe("Use a date no later than tomorrow.");
+    });
   });
 
   it.each([
@@ -202,6 +272,46 @@ describe("the expense form", () => {
   it("splits only among the people ticked, in the order shown", () => {
     const { body } = success(checkExpenseForm(form({ included: ["u9", "u1"] }), context()));
     expect(body.split.participants).toEqual([{ user_id: "u1" }, { user_id: "u9" }]);
+  });
+
+  it("keeps the ticked order for an edit, once each, among the people shown", () => {
+    const { body } = success(
+      checkExpenseForm(form({ included: ["u9", "u1", "u9", "u7"] }), context(), {
+        keepOrder: true,
+      }),
+    );
+    expect(body.split.participants).toEqual([{ user_id: "u9" }, { user_id: "u1" }]);
+  });
+
+  it("takes payers' amounts written with different decimals", () => {
+    const { body } = success(
+      checkExpenseForm(
+        form({ amount: "1500.50", payerMode: "several", payerAmounts: { u1: "1000", u3: "500.5" } }),
+        context(),
+      ),
+    );
+    expect(body.payers).toEqual([
+      { user_id: "u1", amount: "1000.00" },
+      { user_id: "u3", amount: "500.50" },
+    ]);
+    const mixed = success(
+      checkExpenseForm(
+        form({
+          amount: "1500.5",
+          payerMode: "several",
+          payerAmounts: { u1: "1000", u3: "500.50" },
+        }),
+        context(),
+      ),
+    );
+    expect(mixed.body.amount.amount).toBe("1500.50");
+    const off = failure(
+      checkExpenseForm(
+        form({ amount: "1500.50", payerMode: "several", payerAmounts: { u1: "1000", u3: "500.05" } }),
+        context(),
+      ),
+    );
+    expect(off.errors.payer).toBe("Payments add up to PKR 1,500.05, not PKR 1,500.50.");
   });
 
   it("has someone else pay the whole amount", () => {
@@ -349,6 +459,31 @@ describe("the expense form", () => {
       ),
     );
     expect(short.errors.split).toBe("Percentages add up to 99.9999%, not 100%.");
+  });
+
+  it("accepts 33.3333 + 33.3333 + 33.3334 but not 33.3333 three times", () => {
+    const percentage = { u1: "33.3333", u3: "33.3333", u9: "33.3334" };
+    const { body } = success(
+      checkExpenseForm(
+        form({ splitMethod: "percentage", inputs: { exact: {}, percentage, shares: {} } }),
+        context(),
+      ),
+    );
+    expect(body.split.participants).toEqual([
+      { user_id: "u1", percent: "33.3333" },
+      { user_id: "u3", percent: "33.3333" },
+      { user_id: "u9", percent: "33.3334" },
+    ]);
+    const thirds = failure(
+      checkExpenseForm(
+        form({
+          splitMethod: "percentage",
+          inputs: { exact: {}, percentage: { ...percentage, u9: "33.3333" }, shares: {} },
+        }),
+        context(),
+      ),
+    );
+    expect(thirds.errors.split).toBe("Percentages add up to 99.9999%, not 100%.");
   });
 
   it("splits by shares, sent in their shortest form", () => {
@@ -540,6 +675,50 @@ describe("filling the form from an expense", () => {
       dateChoice: "other",
       dateText: "2026-11-02",
     });
+  });
+
+  it("keeps the saved split's order, so an unchanged edit sends the same split", () => {
+    const saved: Expense = {
+      ...base,
+      split_method: "exact",
+      splits: [
+        { user_id: "u9", share: "300.00", amount: "300.00" },
+        { user_id: "u3", share: "700.00", amount: "700.00" },
+        { user_id: "u1", share: "500.00", amount: "500.00" },
+      ],
+    };
+    const filled = formFromExpense(saved, "u1", "2026-12-18");
+    expect(filled.included).toEqual(["u9", "u3", "u1"]);
+    const { body } = success(checkExpenseForm(filled, context(), { keepOrder: true }));
+    expect(body.split).toEqual({
+      method: "exact",
+      participants: [
+        { user_id: "u9", amount: "300.00" },
+        { user_id: "u3", amount: "700.00" },
+        { user_id: "u1", amount: "500.00" },
+      ],
+    });
+
+    // u9 has left: unticked, the others keep their order.
+    const left = context({ people: ["u1", "u3", "u9"], active: new Set(["u1", "u3"]) });
+    const unticked = { ...filled, included: ["u3", "u1"], amount: "1200.00" };
+    expect(
+      success(checkExpenseForm(unticked, left, { keepOrder: true })).body.split.participants,
+    ).toEqual([
+      { user_id: "u3", amount: "700.00" },
+      { user_id: "u1", amount: "500.00" },
+    ]);
+
+    // Someone newly ticked comes after the saved order.
+    const equal = formFromExpense(
+      { ...base, splits: [{ user_id: "u3", share: "1500.00" }] },
+      "u1",
+      "2026-12-18",
+    );
+    const ticked = { ...equal, included: [...equal.included, "u1"] };
+    expect(
+      success(checkExpenseForm(ticked, context(), { keepOrder: true })).body.split.participants,
+    ).toEqual([{ user_id: "u3" }, { user_id: "u1" }]);
   });
 
   it("fills several payers and each method's inputs", () => {

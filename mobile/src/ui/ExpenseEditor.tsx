@@ -65,8 +65,8 @@ type Props = {
   categories: Category[];
   workspaceId: string;
   groupId: string;
-  /** Edits take an optional reason. */
-  withReason?: boolean;
+  /** An edit: it takes an optional reason and keeps the saved split's order. */
+  editing?: boolean;
   saveLabel: string;
   notice: string | null;
   setNotice: (message: string | null) => void;
@@ -89,7 +89,7 @@ export function ExpenseEditor({
   categories,
   workspaceId,
   groupId,
-  withReason = false,
+  editing = false,
   saveLabel,
   notice,
   setNotice,
@@ -106,7 +106,7 @@ export function ExpenseEditor({
   // A preview still running when the screen goes away is cancelled.
   useEffect(() => () => previewRequest.current?.abort(), []);
 
-  const checked = checkExpenseForm(form, context, { withReason });
+  const checked = checkExpenseForm(form, context, { withReason: editing, keepOrder: editing });
   const ledgerKey = checked.ok ? JSON.stringify(ledgerOf(checked.body)) : null;
   const current = preview !== null && preview.key === ledgerKey ? preview.result : null;
   const errors = attempted && !checked.ok ? checked.errors : undefined;
@@ -347,7 +347,7 @@ export function ExpenseEditor({
       })}
       <FieldError message={errors?.split} />
 
-      {withReason ? (
+      {editing ? (
         <TextField
           label="Why change it? (optional)"
           value={form.reason}

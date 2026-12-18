@@ -266,6 +266,43 @@ export function canChange(
 }
 
 /**
+ * Why the signed-in person can't edit the expense here, or null when they can:
+ * it is active, nothing was settled against it, they may change it
+ * (`canChange`), they are an active participant of the group, and it is in the
+ * workspace's currency. The expense screen offers Edit only when this is null,
+ * and the edit screen shows the reason, so the two always agree.
+ */
+export function whyCantEditExpense(
+  expense: Pick<Expense, "status" | "created_by" | "has_completed_settlements" | "amount">,
+  me: string | null,
+  workspace: Pick<Workspace, "status" | "role" | "base_currency">,
+  group: Pick<Group, "status">,
+  participants: Pick<Participant, "user_id" | "status">[],
+): string | null {
+  if (expense.status !== "active") return "This expense has been reversed, so it can't be changed.";
+  if (expense.has_completed_settlements) {
+    return "Money has already been settled against this expense, so it can't be changed.";
+  }
+  const inGroup = participants.some(
+    (participant) => participant.user_id === me && participant.status === "active",
+  );
+  const mayChange = canChange(
+    expense,
+    me,
+    workspace.role,
+    workspace.status === "active",
+    group.status === "active",
+  );
+  if (!mayChange || !inGroup) {
+    return "Only the person who added this expense, or a workspace Owner or Admin in the group, can edit it while the group is active.";
+  }
+  if (expense.amount.currency !== workspace.base_currency) {
+    return `This expense is in ${expense.amount.currency}, but the workspace now uses ${workspace.base_currency}, so it can't be edited.`;
+  }
+  return null;
+}
+
+/**
  * Why the signed-in person can't add an expense to the group, or null when
  * they can: an active participant who isn't a Viewer, in an active group of
  * an active workspace.
