@@ -251,6 +251,15 @@ async def preview_split(
     return SplitPreview(shares, debts)
 
 
+async def validate_expense(scope: WorkspaceScope, group_id: uuid.UUID, draft: ExpenseDraft) -> None:
+    """Refuse ``draft`` as ``create_expense`` would, save its date, without posting it."""
+    _require_role(scope, _CREATOR_ROLES)
+    await writable_group(scope, group_id)
+    await preview_split(scope, group_id, draft)
+    if not await reads.category_usable(scope.session, draft.category_id):
+        raise InvalidExpenseError("unknown category or person")
+
+
 async def create_expense(
     scope: WorkspaceScope, group_id: uuid.UUID, draft: ExpenseDraft
 ) -> ExpenseDetail:

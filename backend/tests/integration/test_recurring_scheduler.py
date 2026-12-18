@@ -1,0 +1,244 @@
+"""The recurring expenses scheduler (``post_due`` and ``due_jobs``), against the real database."""
+
+import uuid
+from datetime import date, timedelta
+from typing import Any
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from qrza.modules.recurring.public import Job, due_jobs, post_due
+
+from .helpers import Sessions
+from .test_groups_api import Api, Team, api, team
+from .test_notifications_api import inbox
+from .test_recurring_api import created, listing, one, plan, template, today
+
+pytestmark = pytest.mark.integration
+
+__all__ = ["api", "team"]  # fixtures used by name
+
+
+async def recurring(api: Api, team: Team, rule: str = "daily", **options: Any) -> Job:
+    """The member's template in a group with the owner, member and other."""
+    group = str((await api.ok("POST", f"{team.path}/groups", team.owner, {"name": "Flat"}))["id"])
+    await api.ok(
+        "POST",
+        f"{team.path}/groups/{group}/participants",
+        team.owner,
+        {"user_id": str(team.member.id)},
+    )
+    await api.ok(
+        "POST",
+        f"{team.path}/groups/{group}/participants",
+        team.owner,
+        {"user_id": str(team.other.id)},
+    )
+    made = await created(
+        api,
+        team,
+        group,
+        team.member,
+        plan(template(team.member, team.member, team.other), rule, **options),
+    )
+    return Job(uuid.UUID(made["id"]), team.id, team.member.id)
+
+
+async def backdate(seed: AsyncEngine, job: Job, **columns: Any) -> None:
+    """Set columns the app would never set this way (dates in the past), triggers off."""
+    sets = ", ".join(f"{name} = :{name}" for name in columns)
+    async with seed.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(
+            text(f"UPDATE qrza.recurring_expenses SET {sets} WHERE id = :id"),  # noqa: S608
+            {**columns, "id": job.recurring_id},
+        )
+
+
+async def state(seed: AsyncEngine, job: Job) -> dict[str, Any]:
+    async with seed.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT status, next_occurrence, skipped_dates, failure_count,"
+                    " last_error_code FROM qrza.recurring_expenses WHERE id = :id"
+                ),
+                {"id": job.recurring_id},
+            )
+        ).one()
+    return dict(row._mapping)
+
+
+async def posted(seed: AsyncEngine, job: Job) -> list[tuple[date, uuid.UUID, uuid.UUID, date]]:
+    """(occurrence date, expense creator, expense workspace, expense date), by date."""
+    async with seed.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "SELECT o.occurrence_date, e.created_by, e.workspace_id, e.expense_date"
+                " FROM qrza.recurring_occurrences o JOIN qrza.expenses e ON e.id = o.expense_id"
+                " WHERE o.recurring_expense_id = :id ORDER BY o.occurrence_date"
+            ),
+            {"id": job.recurring_id},
+        )
+        return [tuple(r) for r in rows]  # type: ignore[misc]
+
+
+async def test_due_occurrences_post_as_the_creator_and_only_once(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    job = await recurring(api, team)
+    await post_due(app_sessions, job)
+    assert await posted(seed, job) == [(today(), team.member.id, team.id, today())]
+    found = await state(seed, job)
+    assert (found["status"], found["next_occurrence"]) == ("active", today() + timedelta(days=1))
+    assert job not in await due_jobs(app_sessions, limit=1000)
+
+    # Run again, and again after the date was put back: nothing posted twice.
+    await post_due(app_sessions, job)
+    await backdate(seed, job, next_occurrence=today())
+    await post_due(app_sessions, job)
+    assert len(await posted(seed, job)) == 1
+    assert (await state(seed, job))["next_occurrence"] == today() + timedelta(days=1)
+
+    expenses = await api.ok(
+        "GET", f"{team.path}/groups/{await group_of(seed, job)}/expenses", team.other
+    )
+    assert [e["title"] for e in expenses["items"]] == ["Groceries"]
+
+
+async def group_of(seed: AsyncEngine, job: Job) -> str:
+    async with seed.connect() as conn:
+        found = await conn.execute(
+            text("SELECT group_id FROM qrza.recurring_expenses WHERE id = :id"),
+            {"id": job.recurring_id},
+        )
+        return str(found.scalar_one())
+
+
+async def test_due_jobs_name_active_templates_due_by_today(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    job = await recurring(api, team)
+    later = await recurring(api, team, start=today() + timedelta(days=2))
+    # Oldest due first: put it at the head of the list.
+    old = date(2000, 1, 1)
+    await backdate(seed, job, start_date=old, next_occurrence=old)
+    due = await due_jobs(app_sessions)
+    assert due[0] == job
+    assert later not in due
+    await api.ok("POST", one(team, str(job.recurring_id), "/pause"), team.member)
+    assert job not in await due_jobs(app_sessions)
+
+
+async def test_ids_from_the_queue_never_post_elsewhere_or_as_someone_else(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    job = await recurring(api, team)
+    elsewhere = (await api.ok("POST", "/workspaces", team.member, {"name": "Mine"}))["id"]
+    for forged in (
+        Job(job.recurring_id, uuid.UUID(elsewhere), team.member.id),
+        Job(job.recurring_id, team.id, team.owner.id),
+        Job(job.recurring_id, team.id, team.other.id),
+        Job(job.recurring_id, team.id, team.outsider.id),
+    ):
+        await post_due(app_sessions, forged)
+    assert await posted(seed, job) == []
+    assert (await state(seed, job))["next_occurrence"] == today()
+
+
+async def test_it_catches_up_30_days_leaving_out_skipped_ones(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    job = await recurring(api, team)
+    start = today() - timedelta(days=40)
+    skipped = [today() - timedelta(days=2), today() - timedelta(days=5)]
+    later = today() + timedelta(days=3)
+    await backdate(
+        seed, job, start_date=start, next_occurrence=start, skipped_dates=[*skipped, later]
+    )
+    await post_due(app_sessions, job)
+    days = [today() - timedelta(days=n) for n in range(30, -1, -1)]
+    expected = [d for d in days if d not in skipped]
+    found = await posted(seed, job)
+    assert [p[0] for p in found] == [p[3] for p in found] == expected
+    assert {(p[1], p[2]) for p in found} == {(team.member.id, team.id)}
+    after = await state(seed, job)
+    assert after["next_occurrence"] == today() + timedelta(days=1)
+    assert after["skipped_dates"] == [later]
+
+
+async def test_it_ends_after_its_end_date(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    job = await recurring(api, team, "weekly")
+    start = today() - timedelta(days=14)
+    await backdate(
+        seed, job, start_date=start, next_occurrence=start, end_date=today() - timedelta(days=1)
+    )
+    await post_due(app_sessions, job)
+    assert [p[0] for p in await posted(seed, job)] == [start, start + timedelta(days=7)]
+    assert (await state(seed, job))["status"] == "ended"
+    assert job not in await due_jobs(app_sessions, limit=1000)
+
+
+async def test_three_refusals_in_a_row_pause_it_and_tell_the_creator(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    job = await recurring(api, team)
+    await api.ok("PATCH", f"{team.path}/members/{team.member.id}", team.owner, {"role": "viewer"})
+    for attempt in (1, 2):
+        await post_due(app_sessions, job)
+        found = await state(seed, job)
+        assert (found["status"], found["failure_count"]) == ("active", attempt)
+        assert found["last_error_code"] == "forbidden"
+        assert found["next_occurrence"] == today()
+    assert not [n for n in await inbox(api, team.member) if n["category"] == "recurring_failed"]
+    await post_due(app_sessions, job)
+    found = await state(seed, job)
+    assert (found["status"], found["failure_count"]) == ("paused", 3)
+    assert await posted(seed, job) == []
+    notices = [n for n in await inbox(api, team.member) if n["category"] == "recurring_failed"]
+    assert len(notices) == 1
+    assert notices[0]["title"] == "Recurring expense paused"
+    assert job not in await due_jobs(app_sessions, limit=1000)
+    for other in (team.owner, team.other):
+        assert not [n for n in await inbox(api, other) if n["category"] == "recurring_failed"]
+
+    # Back to member: resuming starts again from today with a clean count.
+    await api.ok("PATCH", f"{team.path}/members/{team.member.id}", team.owner, {"role": "member"})
+    resumed = await api.ok("POST", one(team, str(job.recurring_id), "/resume"), team.member)
+    assert (resumed["status"], resumed["failure_count"]) == ("active", 0)
+    await post_due(app_sessions, job)
+    assert len(await posted(seed, job)) == 1
+
+
+async def test_a_success_clears_the_failure_count(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    job = await recurring(api, team)
+    await api.ok("PATCH", f"{team.path}/members/{team.member.id}", team.owner, {"role": "viewer"})
+    await post_due(app_sessions, job)
+    await api.ok("PATCH", f"{team.path}/members/{team.member.id}", team.owner, {"role": "member"})
+    await post_due(app_sessions, job)
+    found = await state(seed, job)
+    assert (found["failure_count"], found["last_error_code"]) == (0, None)
+    assert len(await posted(seed, job)) == 1
+
+
+async def test_a_creator_who_left_the_workspace_gets_it_paused(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    job = await recurring(api, team)
+    group = await group_of(seed, job)
+    assert (await api.call("POST", f"{team.path}/leave", team.member)).status_code == 204
+    await post_due(app_sessions, job)
+    found = await state(seed, job)
+    assert (found["status"], found["last_error_code"]) == ("paused", "creator_left")
+    assert await posted(seed, job) == []
+    assert not [n for n in await inbox(api, team.member) if n["category"] == "recurring_failed"]
+    # The group still sees it, paused, and an Owner can end it.
+    page = await api.ok("GET", listing(team, group), team.owner)
+    assert [t["status"] for t in page["items"]] == ["paused"]
+    ended = await api.call("DELETE", one(team, str(job.recurring_id)), team.owner)
+    assert ended.status_code == 204

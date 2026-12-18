@@ -101,14 +101,19 @@ class LedgerBody(_Body):
         return self
 
 
-class ExpenseBody(LedgerBody):
+class ExpenseFields(LedgerBody):
+    """An expense without its date: also the template of a recurring expense."""
+
     title: str = Field(min_length=1, max_length=TITLE_MAX)
     description: str | None = Field(default=None, max_length=DESCRIPTION_MAX)
     category_id: uuid.UUID
-    expense_date: date
 
     _clean_title = field_validator("title", mode="before")(clean_text)
     _clean_description = field_validator("description", mode="before")(clean_multiline)
+
+
+class ExpenseBody(ExpenseFields):
+    expense_date: date
 
 
 class CreateExpenseRequest(ExpenseBody):
