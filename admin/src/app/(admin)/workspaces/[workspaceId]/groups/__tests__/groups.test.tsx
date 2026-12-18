@@ -25,6 +25,12 @@ function renderAs(ws: Workspace) {
 }
 
 describe("groups page", () => {
+  it("says when only the first 200 are shown", async () => {
+    stubFetch({ [LIST]: () => Response.json({ items: [GROUP], next_offset: 200 }) });
+    renderAs(workspace());
+    expect(await screen.findByText("Showing the first 200.")).toBeTruthy();
+  });
+
   it("lists my groups and lets an Admin switch to every group", async () => {
     stubFetch({
       [LIST]: () => Response.json({ items: [GROUP], next_offset: null }),
