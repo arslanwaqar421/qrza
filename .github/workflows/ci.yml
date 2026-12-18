@@ -8,10 +8,10 @@ on:
 permissions:
   contents: read
 
-# A second run for the same branch waits for the one in progress instead of
-# cancelling it. GitHub sometimes starts two runs for one push, and a cancelled
-# twin marks the PR as failing even when the other run passed. A run that is
-# only waiting is still replaced by a newer push, so stale commits don't queue.
+# A newer run for the same branch or PR waits for the one in progress instead
+# of cancelling it. GitHub sometimes starts two runs for one commit, and a
+# cancelled twin marks the PR as failing. Only one run waits; a newer push
+# replaces it.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: false
