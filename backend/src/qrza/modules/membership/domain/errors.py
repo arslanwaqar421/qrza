@@ -71,3 +71,35 @@ class EmailUnverifiedError(MembershipError):
         "This invitation could not be accepted. An email invitation needs a verified"
         " email address: verify yours, or ask for a new invitation."
     )
+
+
+class TransferNotFoundError(MembershipError):
+    """No such transfer in this workspace, or one the caller may not see."""
+
+    status = 404
+    code = "transfer_not_found"
+    message = "Not found."
+
+
+class TransferAlreadyPendingError(MembershipError):
+    status = 409
+    code = "transfer_already_pending"
+    message = "An ownership transfer is already pending in this workspace."
+
+
+class TransferNotPendingError(MembershipError):
+    status = 409
+    code = "transfer_not_pending"
+    message = "This ownership transfer is no longer pending."
+
+
+class TransferPersonalWorkspaceError(MembershipError):
+    status = 409
+    code = "personal_workspace_restricted"
+    message = "A personal workspace cannot be handed over."
+
+
+class InvalidTransferTargetError(MembershipError):
+    status = 422
+    code = "invalid_transfer_target"
+    message = "Ownership can only be offered to another active member of the workspace."
