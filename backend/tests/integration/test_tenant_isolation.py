@@ -71,6 +71,14 @@ DEFINER_EXECUTE = {
     "app.workspace_is_writable": "Policies and guards: this workspace is not archived.",
     "app.group_profiles": "Co-participants' id and display_name, for groups the caller can see.",
     "app.current_user_profile": "The caller's own profile, which column privileges hide.",
+    "app.invitation_acceptable": (
+        "Invitee policies: the invitation whose token the caller presented can still be"
+        " accepted by them, in the current workspace."
+    ),
+    "app.invitation_accepted_now": (
+        "Member policies: this transaction recorded the caller's acceptance of the presented"
+        " invitation, with that role, kind and inviter."
+    ),
     # The two below take no context because they run before any user is known.
     "app.auth_user_for_login": (
         "Sign-in: returns the password hash for the email given, with no user context,"
@@ -80,10 +88,17 @@ DEFINER_EXECUTE = {
         "Token refresh: finds a session only by the hash of a refresh token the caller holds"
         " (its current token, or one it already used)."
     ),
+    "app.workspace_invitation_for_token": (
+        "Accepting: the id and workspace of the invitation a token the caller holds names,"
+        " before they are a member; nothing else about it."
+    ),
 }
 # Reports have no user and never sign anyone in.
 NOT_FOR_REPORTS = {
     "app.is_active_member",
+    "app.invitation_acceptable",
+    "app.invitation_accepted_now",
+    "app.workspace_invitation_for_token",
     "app.current_user_profile",
     "app.auth_user_for_login",
     "app.auth_session_for_refresh",

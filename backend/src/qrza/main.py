@@ -20,6 +20,8 @@ from qrza.core.signing_keys import SigningKeys, generate_signing_keys, load_conf
 from qrza.health.api import router as health_router
 from qrza.modules.auth.public import PasswordWork
 from qrza.modules.auth.public import router as auth_router
+from qrza.modules.membership.public import router as membership_router
+from qrza.modules.tenancy.public import router as tenancy_router
 from qrza.modules.users.public import router as users_router
 
 API_PREFIX = "/api/v1"
@@ -106,6 +108,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api_v1 = APIRouter(prefix=API_PREFIX)
     api_v1.include_router(auth_router)
     api_v1.include_router(users_router)
+    api_v1.include_router(tenancy_router)
+    api_v1.include_router(membership_router)
     app.include_router(api_v1)
 
     return app

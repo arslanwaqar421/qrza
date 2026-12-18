@@ -1,0 +1,945 @@
+"""Workspaces, members and invitations through the API, against the real database."""
+
+import asyncio
+import base64
+import hashlib
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from secrets import randbelow, token_bytes
+from typing import Any
+
+import httpx2
+import pytest
+from fastapi import FastAPI
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from qrza.core.config import Settings
+from qrza.core.db import TenantContext, sqlstate, tenant_session
+from qrza.main import create_app
+from qrza.modules.membership.api import routes
+from qrza.modules.membership.api.routes import (
+    ACCEPT_PER_USER,
+    INVITE_PER_USER,
+    INVITE_PER_WORKSPACE,
+)
+
+from .helpers import Draft, Sessions, add_participant, make_group, post_expense
+
+pytestmark = pytest.mark.integration
+
+PASSWORD = "correct horse battery"  # noqa: S105 - a test password
+API = "/api/v1"
+
+
+@dataclass(frozen=True)
+class Person:
+    id: uuid.UUID
+    email: str
+    token: str
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.token}"}
+
+
+@dataclass
+class Api:
+    app: FastAPI
+    http: httpx2.AsyncClient
+
+    async def person(self, email: str | None = None) -> Person:
+        email = email or f"user-{uuid.uuid4().hex[:12]}@example.test"
+        response = await self.http.post(
+            f"{API}/auth/register",
+            json={"email": email, "password": PASSWORD, "display_name": "Ayesha"},
+        )
+        assert response.status_code == 201, response.text
+        body = response.json()
+        return Person(uuid.UUID(body["user"]["id"]), email, body["access_token"])
+
+    async def call(self, method: str, path: str, who: Person, json: Any = None) -> httpx2.Response:
+        return await self.http.request(method, f"{API}{path}", headers=who.headers, json=json)
+
+    async def workspace(self, owner: Person, **fields: Any) -> dict[str, Any]:
+        response = await self.call("POST", "/workspaces", owner, {"name": "Flat 4B", **fields})
+        assert response.status_code == 201, response.text
+        return dict(response.json())
+
+    async def invite(self, ws: str, by: Person, **fields: Any) -> httpx2.Response:
+        body = {"kind": "link", "role": "member", **fields}
+        return await self.call("POST", f"/workspaces/{ws}/invitations", by, body)
+
+    async def accept(self, token: str, who: Person) -> httpx2.Response:
+        return await self.call("POST", "/invitations/accept", who, {"token": token})
+
+    async def join(self, ws: str, by: Person, who: Person, role: str) -> None:
+        invited = await self.invite(ws, by, role=role, max_uses=1)
+        assert invited.status_code == 201, invited.text
+        accepted = await self.accept(invited.json()["token"], who)
+        assert accepted.status_code == 200, accepted.text
+
+
+def random_ip() -> str:
+    return f"10.{randbelow(256)}.{randbelow(256)}.{randbelow(254) + 1}"
+
+
+@pytest.fixture
+async def api(db_settings: Settings) -> AsyncIterator[Api]:
+    app = create_app(db_settings)
+    async with app.router.lifespan_context(app):
+        transport = httpx2.ASGITransport(app=app, client=(random_ip(), 40000))
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as http:
+            yield Api(app=app, http=http)
+
+
+@dataclass(frozen=True)
+class Team:
+    ws: str
+    owner: Person
+    admin: Person
+    member: Person
+    viewer: Person
+    outsider: Person
+
+    @property
+    def id(self) -> uuid.UUID:
+        return uuid.UUID(self.ws)
+
+
+@pytest.fixture
+async def team(api: Api) -> Team:
+    owner = await api.person()
+    ws = (await api.workspace(owner))["id"]
+    people = {role: await api.person() for role in ("admin", "member", "viewer")}
+    for role, who in people.items():
+        await api.join(ws, owner, who, role)
+    return Team(ws, owner, people["admin"], people["member"], people["viewer"], await api.person())
+
+
+async def scalar(seed: AsyncEngine, sql: str, **params: Any) -> Any:
+    async with seed.begin() as conn:
+        return (await conn.execute(text(sql), params)).scalar_one()
+
+
+async def execute(seed: AsyncEngine, sql: str, **params: Any) -> None:
+    """Seed-only change that skips the guard triggers (session_replication_role)."""
+    async with seed.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(text(sql), params)
+
+
+async def verify(seed: AsyncEngine, *people: Person) -> None:
+    """Mark their emails verified (email verification itself is not built yet)."""
+    for who in people:
+        await execute(
+            seed, "UPDATE qrza.users SET email_verified_at = now() WHERE id = :id", id=who.id
+        )
+
+
+async def statuses(api: Api, team: Team) -> dict[str, str]:
+    """Every invitation of the team's workspace and its status, as the Owner sees it."""
+    listed = await api.call("GET", f"/workspaces/{team.ws}/invitations", team.owner)
+    return {i["id"]: i["status"] for i in listed.json()["items"]}
+
+
+def problem(response: httpx2.Response) -> dict[str, Any]:
+    body = dict(response.json())
+    for varying in ("request_id", "instance"):
+        body.pop(varying)
+    return body
+
+
+@dataclass
+class GroupOf:
+    ws: uuid.UUID
+    group: uuid.UUID
+
+
+async def owe(app_sessions: Sessions, team: Team) -> None:
+    """The member owes the owner 10.00 in a group of the team's workspace."""
+    group = await make_group(app_sessions, team.id, team.owner.id)
+    await add_participant(app_sessions, team.owner.id, team.id, group, team.member.id)
+    draft = Draft(
+        amount="20.00",
+        payers={team.owner.id: "20.00"},
+        shares={team.owner.id: "10.00", team.member.id: "10.00"},
+        debts=[(team.member.id, team.owner.id, "10.00")],
+    )
+    await post_expense(app_sessions, GroupOf(team.id, group), team.owner.id, draft)
+
+
+# ---------------------------------------------------------------- workspaces
+
+
+async def test_a_new_user_lists_their_personal_workspace_then_creates_one(api: Api) -> None:
+    me = await api.person()
+    listed = (await api.call("GET", "/workspaces", me)).json()["items"]
+    assert [(w["type"], w["role"]) for w in listed] == [("personal", "owner")]
+
+    created = await api.workspace(
+        me, base_currency="usd", settlement_policy="recipient_confirmation"
+    )
+    assert (created["type"], created["role"], created["status"]) == (
+        "organization",
+        "owner",
+        "active",
+    )
+    assert (created["base_currency"], created["settlement_policy"]) == (
+        "USD",
+        "recipient_confirmation",
+    )
+    listed = (await api.call("GET", "/workspaces", me)).json()["items"]
+    assert [w["type"] for w in listed] == ["personal", "organization"]
+
+
+async def test_create_refuses_bad_input_and_ignores_no_tenancy_fields(api: Api) -> None:
+    me = await api.person()
+    for body in (
+        {"name": "Flat", "base_currency": "XYZ"},
+        {"name": "  "},
+        {"name": "Flat", "type": "personal"},
+        {"name": "Flat", "owner_user_id": str(uuid.uuid4())},
+        {"name": "Fl\x00at"},
+    ):
+        response = await api.call("POST", "/workspaces", me, body)
+        assert response.status_code == 422, body
+    assert (await api.http.post(f"{API}/workspaces", json={"name": "x"})).status_code == 401
+
+
+async def test_every_member_reads_the_workspace_with_their_role(api: Api, team: Team) -> None:
+    for who, role in (
+        (team.owner, "owner"),
+        (team.admin, "admin"),
+        (team.member, "member"),
+        (team.viewer, "viewer"),
+    ):
+        response = await api.call("GET", f"/workspaces/{team.ws}", who)
+        assert response.status_code == 200
+        assert response.json()["role"] == role
+    listed = (await api.call("GET", "/workspaces", team.viewer)).json()["items"]
+    assert {w["id"]: w["role"] for w in listed}[team.ws] == "viewer"
+
+
+async def test_outsiders_get_the_same_404_as_for_no_workspace(api: Api, team: Team) -> None:
+    unknown = str(uuid.uuid4())
+    paths = [
+        ("GET", "", None),
+        ("PATCH", "", {"name": "Mine"}),
+        ("POST", "/archive", None),
+        ("GET", "/members", None),
+        ("PATCH", f"/members/{team.member.id}", {"role": "viewer"}),
+        ("DELETE", f"/members/{team.member.id}", None),
+        ("POST", "/leave", None),
+        ("GET", "/invitations", None),
+        ("POST", "/invitations", {"kind": "link"}),
+    ]
+    for method, suffix, body in paths:
+        theirs = await api.call(method, f"/workspaces/{team.ws}{suffix}", team.outsider, body)
+        nothing = await api.call(method, f"/workspaces/{unknown}{suffix}", team.outsider, body)
+        assert theirs.status_code == nothing.status_code == 404, (method, suffix)
+        assert problem(theirs) == problem(nothing)
+
+
+async def test_owner_and_admin_edit_members_and_viewers_cannot(api: Api, team: Team) -> None:
+    path = f"/workspaces/{team.ws}"
+    renamed = await api.call("PATCH", path, team.admin, {"name": "Flat 4C"})
+    assert renamed.status_code == 200
+    assert renamed.json()["name"] == "Flat 4C"
+    assert renamed.json()["version"] == 2
+    policy = await api.call(
+        "PATCH", path, team.owner, {"settlement_policy": "recipient_confirmation"}
+    )
+    assert policy.json()["settlement_policy"] == "recipient_confirmation"
+    cleared = await api.call("PATCH", path, team.owner, {"description": "Rent"})
+    assert cleared.json()["description"] == "Rent"
+    cleared = await api.call("PATCH", path, team.owner, {"description": None})
+    assert cleared.json()["description"] is None
+    for who in (team.member, team.viewer):
+        response = await api.call("PATCH", path, who, {"name": "Mine"})
+        assert response.status_code == 403
+        assert response.json()["code"] == "forbidden"
+    for body in ({}, {"name": None}, {"status": "archived"}, {"type": "personal"}):
+        assert (await api.call("PATCH", path, team.owner, body)).status_code == 422, body
+
+
+async def test_currency_changes_until_the_first_expense(
+    api: Api, team: Team, app_sessions: Sessions
+) -> None:
+    path = f"/workspaces/{team.ws}"
+    changed = await api.call("PATCH", path, team.owner, {"base_currency": "AED"})
+    assert changed.json()["base_currency"] == "AED"
+    await api.call("PATCH", path, team.owner, {"base_currency": "PKR"})
+    await owe(app_sessions, team)
+    locked = await api.call("PATCH", path, team.admin, {"base_currency": "USD"})
+    assert locked.status_code == 409
+    assert locked.json()["code"] == "currency_locked"
+    # Sending the same currency changes nothing, so it is fine.
+    same = await api.call("PATCH", path, team.owner, {"base_currency": "PKR", "name": "Flat"})
+    assert same.status_code == 200
+
+
+async def test_only_the_owner_archives_and_archived_workspaces_are_read_only(
+    api: Api, team: Team
+) -> None:
+    path = f"/workspaces/{team.ws}"
+    for who in (team.admin, team.member, team.viewer):
+        assert (await api.call("POST", f"{path}/archive", who)).status_code == 403
+    archived = await api.call("POST", f"{path}/archive", team.owner)
+    assert archived.status_code == 200
+    assert archived.json()["status"] == "archived"
+    assert archived.json()["archived_at"] is not None
+    again = await api.call("POST", f"{path}/archive", team.owner)
+    assert again.status_code == 200
+
+    # Reading still works.
+    assert (await api.call("GET", path, team.viewer)).status_code == 200
+    assert (await api.call("GET", f"{path}/members", team.viewer)).status_code == 200
+    refused = [
+        await api.call("PATCH", path, team.owner, {"name": "New"}),
+        await api.invite(team.ws, team.owner),
+        await api.call("PATCH", f"{path}/members/{team.member.id}", team.owner, {"role": "viewer"}),
+        await api.call("DELETE", f"{path}/members/{team.viewer.id}", team.owner),
+        await api.call("POST", f"{path}/leave", team.member),
+    ]
+    assert [(r.status_code, r.json()["code"]) for r in refused] == [
+        (409, "workspace_archived")
+    ] * len(refused)
+
+
+async def test_a_personal_workspace_cannot_be_archived_or_shared(api: Api) -> None:
+    me = await api.person()
+    [personal] = (await api.call("GET", "/workspaces", me)).json()["items"]
+    archived = await api.call("POST", f"/workspaces/{personal['id']}/archive", me)
+    assert (archived.status_code, archived.json()["code"]) == (409, "personal_workspace")
+    invited = await api.invite(personal["id"], me)
+    assert (invited.status_code, invited.json()["code"]) == (409, "personal_workspace")
+
+
+# ---------------------------------------------------------------- members
+
+
+async def test_members_list_names_and_roles_but_no_emails(api: Api, team: Team) -> None:
+    response = await api.call("GET", f"/workspaces/{team.ws}/members", team.viewer)
+    assert response.status_code == 200
+    items = response.json()["items"]
+    assert {(m["id"], m["role"]) for m in items} == {
+        (str(team.owner.id), "owner"),
+        (str(team.admin.id), "admin"),
+        (str(team.member.id), "member"),
+        (str(team.viewer.id), "viewer"),
+    }
+    assert set(items[0]) == {"id", "display_name", "role", "status", "joined_at"}
+    assert team.member.email not in response.text
+
+
+async def test_role_changes_follow_the_matrix(api: Api, team: Team) -> None:
+    second_admin = await api.person()
+    await api.join(team.ws, team.owner, second_admin, "admin")
+
+    async def set_role(by: Person, target: Person, role: str) -> int:
+        response = await api.call(
+            "PATCH", f"/workspaces/{team.ws}/members/{target.id}", by, {"role": role}
+        )
+        return response.status_code
+
+    # Admin: only between member and viewer, and only on members and viewers.
+    assert await set_role(team.admin, team.member, "viewer") == 200
+    assert await set_role(team.admin, team.member, "member") == 200
+    assert await set_role(team.admin, team.member, "admin") == 403
+    assert await set_role(team.admin, second_admin, "member") == 403
+    assert await set_role(team.admin, team.owner, "viewer") == 403
+    assert await set_role(team.admin, team.admin, "member") == 403
+    # Members and viewers change nothing.
+    assert await set_role(team.member, team.viewer, "member") == 403
+    assert await set_role(team.viewer, team.viewer, "member") == 403
+    # Owner: any role but owner, on anyone but the Owner.
+    assert await set_role(team.owner, team.member, "admin") == 200
+    assert await set_role(team.owner, second_admin, "viewer") == 200
+    assert await set_role(team.owner, team.owner, "admin") == 403
+    assert await set_role(team.owner, team.member, "owner") == 422
+    assert await set_role(team.owner, team.outsider, "member") == 404
+
+    members = (await api.call("GET", f"/workspaces/{team.ws}/members", team.owner)).json()
+    roles = {m["id"]: m["role"] for m in members["items"]}
+    assert roles[str(team.member.id)] == "admin"
+    assert roles[str(second_admin.id)] == "viewer"
+
+
+async def test_removal_follows_the_matrix(api: Api, team: Team) -> None:
+    second_admin = await api.person()
+    await api.join(team.ws, team.owner, second_admin, "admin")
+
+    async def remove(by: Person, target: Person) -> httpx2.Response:
+        return await api.call("DELETE", f"/workspaces/{team.ws}/members/{target.id}", by)
+
+    assert (await remove(team.member, team.viewer)).status_code == 403
+    assert (await remove(team.admin, second_admin)).status_code == 403
+    owner_removed = await remove(team.admin, team.owner)
+    assert (owner_removed.status_code, owner_removed.json()["code"]) == (
+        409,
+        "owner_cannot_leave",
+    )
+    self_removed = await remove(team.owner, team.owner)
+    assert self_removed.json()["code"] == "owner_cannot_leave"
+    assert (await remove(team.admin, team.viewer)).status_code == 204
+    assert (await remove(team.owner, second_admin)).status_code == 204
+    assert (await remove(team.owner, second_admin)).status_code == 404
+    # A removed person is an outsider now.
+    assert (await api.call("GET", f"/workspaces/{team.ws}", team.viewer)).status_code == 404
+    listed = (await api.call("GET", "/workspaces", team.viewer)).json()["items"]
+    assert team.ws not in {w["id"] for w in listed}
+
+
+async def test_anyone_but_the_owner_leaves(api: Api, team: Team) -> None:
+    owner_left = await api.call("POST", f"/workspaces/{team.ws}/leave", team.owner)
+    assert (owner_left.status_code, owner_left.json()["code"]) == (409, "owner_cannot_leave")
+    for who in (team.admin, team.member, team.viewer):
+        assert (await api.call("POST", f"/workspaces/{team.ws}/leave", who)).status_code == 204
+        assert (await api.call("GET", f"/workspaces/{team.ws}", who)).status_code == 404
+    members = (await api.call("GET", f"/workspaces/{team.ws}/members", team.owner)).json()
+    assert [m["id"] for m in members["items"]] == [str(team.owner.id)]
+
+
+async def test_open_balances_block_leaving_and_removal(
+    api: Api, team: Team, app_sessions: Sessions
+) -> None:
+    await owe(app_sessions, team)
+    left = await api.call("POST", f"/workspaces/{team.ws}/leave", team.member)
+    assert (left.status_code, left.json()["code"]) == (409, "open_balances")
+    removed = await api.call(
+        "DELETE", f"/workspaces/{team.ws}/members/{team.member.id}", team.owner
+    )
+    assert (removed.status_code, removed.json()["code"]) == (409, "open_balances")
+    assert "10.00" not in removed.text
+    # Someone with no balance still goes.
+    assert (await api.call("POST", f"/workspaces/{team.ws}/leave", team.viewer)).status_code == 204
+
+
+async def test_tenancy_ids_come_only_from_the_path(api: Api, team: Team) -> None:
+    """B's owner names A's member or invitation inside B's own workspace: not found."""
+    other = await api.person()
+    theirs = (await api.workspace(other))["id"]
+    invitation = (await api.invite(team.ws, team.owner)).json()["id"]
+    for method, path, body in (
+        ("PATCH", f"/workspaces/{theirs}/members/{team.member.id}", {"role": "viewer"}),
+        ("DELETE", f"/workspaces/{theirs}/members/{team.member.id}", None),
+        ("POST", f"/workspaces/{theirs}/invitations/{invitation}/revoke", None),
+    ):
+        assert (await api.call(method, path, other, body)).status_code == 404, path
+    member = await api.call("GET", f"/workspaces/{team.ws}/members", team.owner)
+    assert len(member.json()["items"]) == 4
+
+
+# ---------------------------------------------------------------- invitations
+
+
+async def test_the_token_is_shown_once_and_only_its_hash_is_stored(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    created = await api.invite(team.ws, team.admin, role="viewer", max_uses=3)
+    assert created.status_code == 201
+    assert created.headers["cache-control"] == "no-store"
+    body = created.json()
+    token = body["token"]
+    assert len(token) == 43
+    assert (body["kind"], body["role"], body["max_uses"], body["use_count"], body["status"]) == (
+        "link",
+        "viewer",
+        3,
+        0,
+        "pending",
+    )
+    assert body["created_by"] == str(team.admin.id)
+
+    stored = await scalar(
+        seed,
+        "SELECT token_hash FROM qrza.workspace_invitations WHERE id = :id",
+        id=uuid.UUID(body["id"]),
+    )
+    assert bytes(stored) == hashlib.sha256(base64.urlsafe_b64decode(token + "=")).digest()
+    raw = await scalar(
+        seed,
+        "SELECT count(*) FROM qrza.workspace_invitations i WHERE i::text LIKE '%' || :token || '%'",
+        token=token,
+    )
+    assert raw == 0
+
+    listed = await api.call("GET", f"/workspaces/{team.ws}/invitations", team.owner)
+    assert listed.status_code == 200
+    [shown] = [i for i in listed.json()["items"] if i["id"] == body["id"]]
+    assert "token" not in shown
+    assert "token_hash" not in shown
+    assert token not in listed.text
+
+
+async def test_only_owner_and_admin_manage_invitations(api: Api, team: Team) -> None:
+    path = f"/workspaces/{team.ws}/invitations"
+    for who in (team.member, team.viewer):
+        assert (await api.invite(team.ws, who)).status_code == 403
+        assert (await api.call("GET", path, who)).status_code == 403
+    invitation = (await api.invite(team.ws, team.owner)).json()["id"]
+    for who in (team.member, team.viewer):
+        response = await api.call("POST", f"{path}/{invitation}/revoke", who)
+        assert response.status_code == 403
+    # Only the Owner invites Admins.
+    assert (await api.invite(team.ws, team.admin, role="admin", max_uses=1)).status_code == 403
+    assert (await api.invite(team.ws, team.owner, role="admin", max_uses=1)).status_code == 201
+
+
+async def test_invitation_input_is_checked(api: Api, team: Team) -> None:
+    for body in (
+        {"kind": "email"},
+        {"kind": "email", "email": "not-an-email"},
+        {"kind": "email", "email": "a@example.test", "max_uses": 2},
+        {"kind": "link", "email": "a@example.test"},
+        {"kind": "link", "role": "owner"},
+        {"kind": "link", "expires_in_days": 31},
+        {"kind": "link", "expires_in_days": 0},
+        {"kind": "link", "max_uses": 0},
+        {"kind": "link", "workspace_id": str(uuid.uuid4())},
+        {"kind": "link", "created_by": str(team.member.id)},
+    ):
+        response = await api.call("POST", f"/workspaces/{team.ws}/invitations", team.owner, body)
+        assert response.status_code == 422, body
+
+
+async def test_an_invitation_can_last_the_longest_documented_expiry(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    created = await api.invite(team.ws, team.owner, expires_in_days=30)
+    assert created.status_code == 201, created.text
+    # Counted from the database's clock, the one its 30-day check uses.
+    exact = await scalar(
+        seed,
+        "SELECT expires_at = created_at + interval '30 days'"
+        " FROM qrza.workspace_invitations WHERE id = :id",
+        id=uuid.UUID(created.json()["id"]),
+    )
+    assert exact is True
+    one_day = await api.invite(team.ws, team.owner, expires_in_days=1)
+    assert one_day.status_code == 201, one_day.text
+
+
+async def test_an_admin_link_invitation_is_single_use(api: Api, team: Team) -> None:
+    for fields in ({}, {"max_uses": None}, {"max_uses": 2}, {"max_uses": 1000}):
+        response = await api.invite(team.ws, team.owner, role="admin", **fields)
+        assert response.status_code == 422, fields
+        assert [e["pointer"] for e in response.json()["errors"]] == ["max_uses"], fields
+    single = await api.invite(team.ws, team.owner, role="admin", max_uses=1)
+    assert (single.status_code, single.json()["max_uses"]) == (201, 1)
+    # Other roles may still have unlimited links.
+    assert (await api.invite(team.ws, team.owner, role="member")).status_code == 201
+
+
+async def test_a_failed_create_gives_back_the_workspace_budget(
+    api: Api, team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refunded: list[object] = []
+
+    async def broken(*_: object) -> None:
+        raise RuntimeError("boom")
+
+    async def record(_: object, reservation: object) -> None:
+        refunded.append(reservation)
+
+    monkeypatch.setattr(routes.invitations, "create_invitation", broken)
+    monkeypatch.setattr(routes, "refund", record)
+    assert (await api.invite(team.ws, team.owner)).status_code == 500
+    assert len(refunded) == 1
+
+
+async def test_revoke_only_pending_invitations(api: Api, team: Team) -> None:
+    invitation = (await api.invite(team.ws, team.owner)).json()
+    path = f"/workspaces/{team.ws}/invitations/{invitation['id']}/revoke"
+    revoked = await api.call("POST", path, team.admin)
+    assert (revoked.status_code, revoked.json()["status"]) == (200, "revoked")
+    again = await api.call("POST", path, team.admin)
+    assert (again.status_code, again.json()["code"]) == (409, "invitation_not_pending")
+    unknown = f"/workspaces/{team.ws}/invitations/{uuid.uuid4()}/revoke"
+    assert (await api.call("POST", unknown, team.owner)).status_code == 404
+
+
+async def test_an_email_invitation_is_only_for_its_email(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    guest = await api.person(f"Guest-{uuid.uuid4().hex[:8]}@Example.test")
+    await verify(seed, guest, team.outsider)
+    created = await api.invite(team.ws, team.owner, kind="email", email=guest.email.upper())
+    assert created.status_code == 201
+    assert created.json()["max_uses"] == 1
+    token = created.json()["token"]
+
+    wrong = await api.accept(token, team.outsider)
+    assert (wrong.status_code, wrong.json()["code"]) == (404, "invitation_invalid")
+    right = await api.accept(token, guest)
+    assert right.status_code == 200
+    assert (right.json()["id"], right.json()["role"]) == (team.ws, "member")
+    listed = await api.call("GET", f"/workspaces/{team.ws}/invitations", team.owner)
+    [shown] = [i for i in listed.json()["items"] if i["id"] == created.json()["id"]]
+    assert (shown["status"], shown["use_count"]) == ("accepted", 1)
+
+
+async def test_accepting_twice_joins_once(api: Api, team: Team, seed: AsyncEngine) -> None:
+    guest = await api.person()
+    invitation = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    for _ in range(2):
+        response = await api.accept(invitation["token"], guest)
+        assert response.status_code == 200
+        assert response.json()["role"] == "member"
+    rows = await scalar(
+        seed,
+        "SELECT count(*) FROM qrza.workspace_members WHERE workspace_id = :ws AND user_id = :u",
+        ws=team.id,
+        u=guest.id,
+    )
+    assert rows == 1
+    uses = await scalar(
+        seed,
+        "SELECT use_count FROM qrza.workspace_invitations WHERE id = :id",
+        id=uuid.UUID(invitation["id"]),
+    )
+    assert uses == 1
+    # A member accepting an exhausted or revoked token of their workspace is fine too.
+    await verify(seed, guest)
+    single = (await api.invite(team.ws, team.owner, kind="email", email=guest.email)).json()
+    assert (await api.accept(single["token"], guest)).status_code == 200
+
+
+async def test_every_unusable_token_gets_the_same_answer(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    guest = await api.person()
+    await verify(seed, guest)
+    expired = (await api.invite(team.ws, team.owner)).json()
+    await execute(
+        seed,
+        "UPDATE qrza.workspace_invitations SET expires_at = now() - interval '1 minute'"
+        " WHERE id = :id",
+        id=uuid.UUID(expired["id"]),
+    )
+    revoked = (await api.invite(team.ws, team.owner)).json()
+    await api.call("POST", f"/workspaces/{team.ws}/invitations/{revoked['id']}/revoke", team.owner)
+    exhausted = (await api.invite(team.ws, team.owner, max_uses=1)).json()
+    assert (await api.accept(exhausted["token"], await api.person())).status_code == 200
+    someone_else = (
+        await api.invite(team.ws, team.owner, kind="email", email="someone@example.test")
+    ).json()
+    tokens = [
+        expired["token"],
+        revoked["token"],
+        exhausted["token"],
+        someone_else["token"],
+        base64.urlsafe_b64encode(b"\x00" * 32).rstrip(b"=").decode(),
+        "not a token",
+    ]
+    answers = [await api.accept(token, guest) for token in tokens]
+    assert {r.status_code for r in answers} == {404}
+    assert len({str(problem(r)) for r in answers}) == 1
+    assert (await api.call("GET", f"/workspaces/{team.ws}", guest)).status_code == 404
+    # Someone whose own email is unverified gets one other answer, for all of them.
+    unverified = await api.person()
+    answers = [await api.accept(token, unverified) for token in tokens]
+    assert {(r.status_code, r.json()["code"]) for r in answers} == {(403, "email_unverified")}
+    assert len({str(problem(r)) for r in answers}) == 1
+
+
+async def test_an_unverified_account_cannot_claim_an_email_invitation(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    email = f"boss-{uuid.uuid4().hex[:8]}@example.test"
+    invitation = (
+        await api.invite(team.ws, team.owner, kind="email", email=email, role="admin")
+    ).json()
+    # Anyone can register the invited address before its owner does.
+    squatter = await api.person(email)
+    refused = await api.accept(invitation["token"], squatter)
+    assert (refused.status_code, refused.json()["code"]) == (403, "email_unverified")
+    assert (await api.call("GET", f"/workspaces/{team.ws}", squatter)).status_code == 404
+    assert (await statuses(api, team))[invitation["id"]] == "pending"
+    # A link invitation needs no verified email.
+    link = (await api.invite(team.ws, team.owner, role="viewer")).json()
+    assert (await api.accept(link["token"], await api.person())).status_code == 200
+    # Once the address is verified, the email invitation works.
+    await verify(seed, squatter)
+    accepted = await api.accept(invitation["token"], squatter)
+    assert (accepted.status_code, accepted.json()["role"]) == (200, "admin")
+
+
+async def test_a_single_use_link_accepted_at_once_admits_exactly_one(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    first, second = await api.person(), await api.person()
+    await verify(seed, first, second)
+    invitation = (await api.invite(team.ws, team.owner, max_uses=1)).json()
+    answers = await asyncio.gather(
+        api.accept(invitation["token"], first), api.accept(invitation["token"], second)
+    )
+    assert sorted(r.status_code for r in answers) == [200, 404]
+    joined = await scalar(
+        seed,
+        "SELECT count(*) FROM qrza.workspace_members WHERE workspace_id = :ws"
+        " AND user_id IN (:a, :b)",
+        ws=team.id,
+        a=first.id,
+        b=second.id,
+    )
+    assert joined == 1
+    state = await scalar(
+        seed,
+        "SELECT status || ':' || use_count FROM qrza.workspace_invitations WHERE id = :id",
+        id=uuid.UUID(invitation["id"]),
+    )
+    assert state == "exhausted:1"
+
+
+async def test_someone_who_left_can_rejoin_by_invitation(api: Api, team: Team) -> None:
+    assert (await api.call("POST", f"/workspaces/{team.ws}/leave", team.member)).status_code == 204
+    invitation = (await api.invite(team.ws, team.admin, role="viewer")).json()
+    rejoined = await api.accept(invitation["token"], team.member)
+    assert (rejoined.status_code, rejoined.json()["role"]) == (200, "viewer")
+    members = (await api.call("GET", f"/workspaces/{team.ws}/members", team.owner)).json()
+    roles = {m["id"]: m["role"] for m in members["items"]}
+    assert roles[str(team.member.id)] == "viewer"
+
+
+async def test_removing_or_demoting_an_admin_revokes_their_invitations(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    second_admin = await api.person()
+    await api.join(team.ws, team.owner, second_admin, "admin")
+    await verify(seed, team.admin, second_admin)
+    theirs = (await api.invite(team.ws, team.admin, max_uses=5)).json()
+    others = (await api.invite(team.ws, second_admin, max_uses=5)).json()
+    owners = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+
+    path = f"/workspaces/{team.ws}/members"
+    assert (await api.call("DELETE", f"{path}/{team.admin.id}", team.owner)).status_code == 204
+    demoted = await api.call("PATCH", f"{path}/{second_admin.id}", team.owner, {"role": "member"})
+    assert demoted.status_code == 200
+    shown = await statuses(api, team)
+    assert (shown[theirs["id"]], shown[others["id"]], shown[owners["id"]]) == (
+        "revoked",
+        "revoked",
+        "pending",
+    )
+    # The removed Admin cannot come back through the link they made.
+    back = await api.accept(theirs["token"], team.admin)
+    assert (back.status_code, back.json()["code"]) == (404, "invitation_invalid")
+    assert (await api.call("GET", f"/workspaces/{team.ws}", team.admin)).status_code == 404
+
+
+async def test_an_admin_who_leaves_loses_their_pending_invitations(api: Api, team: Team) -> None:
+    made = [
+        (await api.invite(team.ws, team.admin, role=r)).json()["id"] for r in ("member", "viewer")
+    ]
+    assert (await api.call("POST", f"/workspaces/{team.ws}/leave", team.admin)).status_code == 204
+    shown = await statuses(api, team)
+    assert [shown[i] for i in made] == ["revoked", "revoked"]
+
+
+async def test_an_invitation_from_a_former_manager_cannot_be_accepted(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    """Even if it is still pending (here forced back), the database refuses it."""
+    link = (await api.invite(team.ws, team.admin, max_uses=5)).json()
+    assert (await api.call("POST", f"/workspaces/{team.ws}/leave", team.admin)).status_code == 204
+    await execute(
+        seed,
+        "UPDATE qrza.workspace_invitations SET status = 'pending' WHERE id = :id",
+        id=uuid.UUID(link["id"]),
+    )
+    guest = await api.person()
+    await verify(seed, guest, team.admin)
+    for who in (guest, team.admin):
+        refused = await api.accept(link["token"], who)
+        assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
+    assert (await api.call("GET", f"/workspaces/{team.ws}", guest)).status_code == 404
+
+
+async def test_only_the_owner_revokes_an_admin_invitation(
+    api: Api, team: Team, app_sessions: Sessions
+) -> None:
+    invitation = (await api.invite(team.ws, team.owner, role="admin", max_uses=1)).json()
+    path = f"/workspaces/{team.ws}/invitations/{invitation['id']}/revoke"
+    refused = await api.call("POST", path, team.admin)
+    assert (refused.status_code, refused.json()["code"]) == (403, "forbidden")
+    with pytest.raises(DBAPIError, match="only the owner can revoke") as caught:
+        async with tenant_session(
+            app_sessions, TenantContext(user_id=team.admin.id, workspace_id=team.id)
+        ) as s:
+            await s.execute(
+                text("UPDATE workspace_invitations SET status = 'revoked' WHERE id = :id"),
+                {"id": uuid.UUID(invitation["id"])},
+            )
+    assert sqlstate(caught.value) == "42501"
+    assert (await statuses(api, team))[invitation["id"]] == "pending"
+    revoked = await api.call("POST", path, team.owner)
+    assert (revoked.status_code, revoked.json()["status"]) == (200, "revoked")
+
+
+async def test_creating_invitations_is_rate_limited(api: Api) -> None:
+    owner = await api.person()
+    ws = (await api.workspace(owner))["id"]
+    admins = [await api.person() for _ in range(3)]
+    for admin in admins:
+        await api.join(ws, owner, admin, "admin")
+    viewer = await api.person()
+    await api.join(ws, owner, viewer, "viewer")
+    made = len(admins) + 1
+    # Refused attempts count against the caller, never against the workspace.
+    for _ in range(INVITE_PER_USER):
+        assert (await api.invite(ws, viewer)).status_code == 403
+    assert (await api.invite(ws, viewer)).status_code == 429
+    # Per user, per minute.
+    while made < INVITE_PER_USER:
+        assert (await api.invite(ws, owner)).status_code == 201
+        made += 1
+    limited = await api.invite(ws, owner)
+    assert (limited.status_code, limited.json()["code"]) == (429, "rate_limited")
+    assert "retry-after" in limited.headers
+    # Per workspace, per hour, whoever creates them.
+    for admin in admins:
+        while made < INVITE_PER_WORKSPACE:
+            response = await api.invite(ws, admin)
+            if response.status_code == 429:
+                break
+            assert response.status_code == 201
+            made += 1
+    assert made == INVITE_PER_WORKSPACE
+    refused = await api.invite(ws, admins[-1])
+    assert (refused.status_code, refused.json()["code"]) == (429, "rate_limited")
+    # Another workspace has its own budget.
+    other = await api.person()
+    assert (await api.invite((await api.workspace(other))["id"], other)).status_code == 201
+
+
+async def test_accepting_is_rate_limited_per_user(api: Api, seed: AsyncEngine) -> None:
+    me = await api.person()
+    await verify(seed, me)
+    garbage = "x" * 43
+    for _ in range(ACCEPT_PER_USER):
+        assert (await api.accept(garbage, me)).status_code == 404
+    limited = await api.accept(garbage, me)
+    assert limited.status_code == 429
+    assert "retry-after" in limited.headers
+    assert (await api.http.post(f"{API}/invitations/accept", json={"token": "x"})).status_code == (
+        401
+    )
+
+
+# ---------------------------------------------------------------- database
+
+
+async def test_the_database_makes_the_inviter_the_creator(
+    team: Team, app_sessions: Sessions
+) -> None:
+    async with tenant_session(
+        app_sessions, TenantContext(user_id=team.admin.id, workspace_id=team.id)
+    ) as s:
+        created_by = (
+            await s.execute(
+                text(
+                    "INSERT INTO workspace_invitations (id, workspace_id, kind, token_hash, role,"
+                    " expires_at, created_by, use_count, status) VALUES (gen_random_uuid(), :ws,"
+                    " 'link', :hash, 'member', now() + interval '1 day', :other, 0, 'pending')"
+                    " RETURNING created_by"
+                ),
+                {"ws": team.id, "hash": token_bytes(32), "other": team.owner.id},
+            )
+        ).scalar_one()
+    assert created_by == team.admin.id
+
+
+async def invitee_run(
+    sessions: Sessions, who: uuid.UUID, ws: uuid.UUID, presented: bytes | None, *sql: str
+) -> list[Any]:
+    """Run statements as an invitee in ws, presenting a token hash, in one transaction."""
+    results: list[Any] = []
+    async with tenant_session(sessions, TenantContext(user_id=who, workspace_id=ws)) as s:
+        if presented is not None:
+            await s.execute(
+                text("SELECT set_config('app.invitation_token_hash', :h, true)"),
+                {"h": presented.hex()},
+            )
+        for statement in sql:
+            result = await s.execute(text(statement), {"ws": ws, "me": who})
+            results.append(result.all() if result.returns_rows else result.rowcount)
+    return results
+
+
+def hashed(token: str) -> bytes:
+    return hashlib.sha256(base64.urlsafe_b64decode(token + "=")).digest()
+
+
+JOIN = (
+    "INSERT INTO workspace_members (workspace_id, user_id, role, joined_via, invited_by)"
+    " SELECT :ws, :me, i.role, 'link_invitation', i.created_by"
+    " FROM workspace_invitations i WHERE i.workspace_id = :ws"
+)
+RECORD = "UPDATE workspace_invitations SET use_count = use_count + 1 WHERE workspace_id = :ws"
+
+
+async def test_an_invitee_sees_only_the_invitation_they_present(
+    api: Api, team: Team, app_sessions: Sessions
+) -> None:
+    guest = await api.person()
+    link = (await api.invite(team.ws, team.owner)).json()
+    for_someone = (
+        await api.invite(team.ws, team.owner, kind="email", email="someone@example.test")
+    ).json()
+    count = "SELECT count(*) FROM workspace_invitations"
+    assert await invitee_run(app_sessions, guest.id, team.id, None, count) == [[(0,)]]
+    seen = await invitee_run(app_sessions, guest.id, team.id, hashed(link["token"]), count)
+    assert seen == [[(1,)]]
+    other = await invitee_run(app_sessions, guest.id, team.id, hashed(for_someone["token"]), count)
+    assert other == [[(0,)]]
+
+
+async def test_joining_needs_an_acceptance_recorded_in_the_same_transaction(
+    api: Api, team: Team, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    guest = await api.person()
+    link = (await api.invite(team.ws, team.owner, role="viewer", max_uses=5)).json()
+    presented = hashed(link["token"])
+    # Joining without counting a use.
+    with pytest.raises(DBAPIError) as caught:
+        await invitee_run(app_sessions, guest.id, team.id, presented, JOIN)
+    assert sqlstate(caught.value) == "42501"
+    # Counting a use, then joining with a role the invitation does not grant.
+    upgrade = JOIN.replace("i.role", "'admin'")
+    with pytest.raises(DBAPIError) as caught:
+        await invitee_run(app_sessions, guest.id, team.id, presented, RECORD, upgrade)
+    assert sqlstate(caught.value) == "42501"
+    # Rewriting the invitation while accepting it.
+    with pytest.raises(DBAPIError, match="cannot be rewritten"):
+        await invitee_run(
+            app_sessions,
+            guest.id,
+            team.id,
+            presented,
+            "UPDATE workspace_invitations SET role = 'admin' WHERE workspace_id = :ws",
+        )
+    # Without the token nothing can be touched at all.
+    assert await invitee_run(app_sessions, guest.id, team.id, None, RECORD) == [0]
+    # The real thing, and the database stamped who and when, whatever was sent.
+    await invitee_run(
+        app_sessions,
+        guest.id,
+        team.id,
+        presented,
+        "UPDATE workspace_invitations SET use_count = 99, status = 'revoked'"
+        " WHERE workspace_id = :ws",
+        JOIN,
+    )
+    state = await scalar(
+        seed,
+        "SELECT status || ':' || use_count || ':' || (responded_by = :me)"
+        " FROM qrza.workspace_invitations WHERE id = :id",
+        id=uuid.UUID(link["id"]),
+        me=guest.id,
+    )
+    assert state == "pending:1:true"
+    assert (await api.call("GET", f"/workspaces/{team.ws}", guest)).json()["role"] == "viewer"
