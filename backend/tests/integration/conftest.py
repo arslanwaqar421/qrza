@@ -26,8 +26,12 @@ async def seed(db_settings: Settings) -> AsyncIterator[AsyncEngine]:
 
 @pytest.fixture
 async def readonly_engine(db_settings: Settings) -> AsyncIterator[AsyncEngine]:
-    """Engine connected as qrza_readonly, the reporting role, on the app's database."""
-    url = make_url(db_settings.database_url).set(
+    """Engine connected as qrza_readonly, the reporting role, on the app's database.
+
+    It connects to PostgreSQL directly, as reporting does, not through PgBouncer,
+    whose pool only admits qrza_app.
+    """
+    url = make_url(db_settings.migrator_database_url or db_settings.database_url).set(
         username="qrza_readonly",
         password=db_settings.database_readonly_password.get_secret_value(),
     )
