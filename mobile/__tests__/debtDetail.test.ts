@@ -1,6 +1,12 @@
 import type { DebtDetail } from "../src/api/debts";
 import type { Role } from "../src/api/workspaces";
-import { changeLabel, debtHeadline, entryLabel, writeOffState } from "../src/data/debtDetail";
+import {
+  changeLabel,
+  debtHeadline,
+  entryLabel,
+  labelFor,
+  writeOffState,
+} from "../src/data/debtDetail";
 
 const people = {
   owner: { id: "u1", display_name: "Ayesha" },
@@ -111,5 +117,11 @@ describe("words", () => {
       "Recorded and completed",
     );
     expect(changeLabel({ from_status: "pending", to_status: "rejected" })).toBe("Rejected");
+  });
+
+  it("never picks up an inherited label for an unknown value", () => {
+    expect(labelFor({ cash: "Cash" }, "cash", "Other")).toBe("Cash");
+    expect(labelFor({ cash: "Cash" }, "constructor", "Other")).toBe("Other");
+    expect(entryLabel({ entry_type: "toString" as never })).toBe("Change");
   });
 });

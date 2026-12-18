@@ -152,23 +152,36 @@ const payment: SettlementDetail = {
   ],
 };
 
-function serve(role: Role, debt: DebtDetail = debtOf(), extra?: Handler) {
+function serve(role: Role, start: DebtDetail = debtOf(), extra?: Handler) {
+  let debt = start;
   mockApi.handler = (path, options) => {
     const answer = extra?.(path, options);
     if (answer !== undefined) return answer;
     if (path === "/workspaces/w1/debts/d1/write-off" && options.method === "POST") {
-      return {
+      debt = {
         ...debt,
         status: "written_off",
         outstanding: { amount: "0.00", currency: "PKR" },
         settled_at: "2026-12-18T12:00:00Z",
       };
+      return debt;
     }
     if (!options.method) {
       if (path === "/workspaces/w1") return workspaceAs(role);
       if (path === "/workspaces/w1/debts/d1") return debt;
       if (path === "/workspaces/w1/groups/g1") return group;
       if (path === "/workspaces/w1/settlements/s1") return payment;
+      if (path === "/workspaces/w1/settlements/s2") {
+        return {
+          ...payment,
+          id: "s2",
+          status: "pending",
+          completed_at: null,
+          responded_at: null,
+          recipient: people.u1,
+          history: [payment.history[0]],
+        };
+      }
     }
     throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
   };
@@ -298,5 +311,95 @@ describe("debt detail", () => {
     await pressAlertButton(alert, "Write off");
     expect(await screen.findByText(/A payment on this debt is waiting for an answer/)).toBeTruthy();
     await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  });
+
+  const reads = () =>
+    mockSession.authorized.mock.calls.filter((call) => call[0] === "/workspaces/w1/debts/d1")
+      .length;
+
+  it("reads the debt again after a write-off", async () => {
+    const alert = jest.spyOn(Alert, "alert");
+    serve("owner");
+    await renderRouter("src/app", { initialUrl: debtUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: "Write off debt" }));
+    const before = reads();
+    await pressAlertButton(alert, "Write off");
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  });
+
+  it("says the debt changed when a write-off is refused as not open", async () => {
+    const alert = jest.spyOn(Alert, "alert");
+    serve("owner", debtOf(), (path, options) => {
+      if (path.endsWith("/write-off") && options.method === "POST") {
+        throw new ApiError(409, "debt_not_open", "x");
+      }
+      return undefined;
+    });
+    await renderRouter("src/app", { initialUrl: debtUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: "Write off debt" }));
+    await pressAlertButton(alert, "Write off");
+    expect(await screen.findByText(/This debt has changed since it was opened/)).toBeTruthy();
+  });
+
+  it("reads everything again when the group was archived meanwhile", async () => {
+    const alert = jest.spyOn(Alert, "alert");
+    let archived = false;
+    serve("owner", debtOf(), (path, options) => {
+      if (path.endsWith("/write-off") && options.method === "POST") {
+        archived = true;
+        throw new ApiError(409, "group_archived", "x");
+      }
+      if (path === "/workspaces/w1/groups/g1" && archived) return { ...group, status: "archived" };
+      return undefined;
+    });
+    await renderRouter("src/app", { initialUrl: debtUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: "Write off debt" }));
+    await pressAlertButton(alert, "Write off");
+    expect(
+      await screen.findByText("This group is archived, so debts can't be written off."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Write off debt" })).toBeNull();
+  });
+
+  it("offers nothing more once the debt is gone", async () => {
+    const alert = jest.spyOn(Alert, "alert");
+    let gone = false;
+    serve("owner", debtOf(), (path, options) => {
+      if (path.endsWith("/write-off") && options.method === "POST") {
+        gone = true;
+        throw new ApiError(404, "debt_not_found", "x");
+      }
+      if (path === "/workspaces/w1/debts/d1" && gone) throw new ApiError(404, "debt_not_found", "x");
+      return undefined;
+    });
+    await renderRouter("src/app", { initialUrl: debtUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: "Write off debt" }));
+    await pressAlertButton(alert, "Write off");
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Write off debt" })).toBeNull(),
+    );
+  });
+});
+
+describe("payment detail", () => {
+  it("sends the recipient of a pending payment to Settle up to answer it", async () => {
+    serve("member");
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/payments/s2" });
+    await fireEvent.press(await screen.findByRole("button", { name: "Answer in Settle up" }));
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/settle"));
+  });
+
+  it("offers a Viewer no answer", async () => {
+    serve("viewer");
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/payments/s2" });
+    expect(await screen.findByText("Sana paid you")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Answer in Settle up" })).toBeNull();
+  });
+
+  it("opens the debt it pays", async () => {
+    serve("member");
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/payments/s1" });
+    await fireEvent.press(await screen.findByRole("button", { name: "Open debt" }));
+    await waitFor(() => expect(screen).toHavePathname(debtUrl));
   });
 });

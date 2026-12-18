@@ -1,11 +1,11 @@
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AccessibilityInfo, Alert, AppState, StyleSheet, Text, View } from "react-native";
 
 import { type DebtDetail, getDebt, writeOffDebt } from "../../../../../api/debts";
 import { AbortedError, ApiError, messageFor, SignedOutError } from "../../../../../api/errors";
 import { getGroup } from "../../../../../api/groups";
-import { METHOD_LABELS, STATUS_LABELS, type SettlementMethod } from "../../../../../api/settlements";
+import { METHOD_LABELS, STATUS_LABELS } from "../../../../../api/settlements";
 import { getWorkspace } from "../../../../../api/workspaces";
 import { useSession } from "../../../../../auth/useSession";
 import { formatMoment } from "../../../../../data/dates";
@@ -13,6 +13,7 @@ import {
   DEBT_STATUS_LABELS,
   debtHeadline,
   entryLabel,
+  labelFor,
   writeOffState,
 } from "../../../../../data/debtDetail";
 import { formatAmount } from "../../../../../data/money";
@@ -25,8 +26,25 @@ import { Row } from "../../../../../ui/Row";
 import { Screen } from "../../../../../ui/Screen";
 import { colors, space } from "../../../../../ui/theme";
 
-/** Refusals after which the debt is read again, since it has changed or gone. */
-const RELOAD_ON = new Set(["debt_not_found", "debt_not_open", "pending_settlements_exist"]);
+/**
+ * Refusals of a write-off after which the debt, the workspace and the group
+ * are read again, since what the screen shows is out of date.
+ */
+const RELOAD_ON = new Set([
+  "debt_not_found",
+  "debt_not_open",
+  "pending_settlements_exist",
+  "group_archived",
+  "workspace_archived",
+  "forbidden",
+]);
+
+/** A write-off refused as not open: paid, closed or changed since it was read. */
+const CHANGED = "This debt has changed since it was opened. Check it and try again.";
+
+function isGone(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "debt_not_found";
+}
 
 function announce(message: string) {
   AccessibilityInfo.announceForAccessibility(message);
@@ -76,15 +94,38 @@ export default function DebtScreen() {
   const [written, setWritten] = useState<{ base: unknown; debt: DebtDetail } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Set when a write-off was refused because the debt is gone or out of sight.
+  const [gone, setGone] = useState(false);
   const inFlight = useRef(false);
+  // A confirmation is open, so another press opens no second one. The system
+  // can close the dialog without telling (Android, when the app goes to the
+  // background), so the flag is cleared whenever the screen or app comes back.
   const confirming = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      confirming.current = false;
+    }, []),
+  );
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next === "active") confirming.current = false;
+    });
+    return () => subscription.remove();
+  }, []);
 
   const debt = written !== null && written.base === data ? written.debt : data?.debt;
   const currency = debt?.outstanding.currency ?? "";
+  // A debt that is gone offers nothing more, even while its old copy is shown.
+  const actionable = !gone && !isGone(query.error);
   const writeOff =
-    data && debt ? writeOffState(data.workspace, debt, myId, data.group) : { kind: "hidden" as const };
+    actionable && data && debt
+      ? writeOffState(data.workspace, debt, myId, data.group)
+      : { kind: "hidden" as const };
   const canPay =
-    !!data && !!debt && whyCantPay(data.workspace, debt, myId, payableUnits(debt), data.group) === null;
+    actionable &&
+    !!data &&
+    !!debt &&
+    whyCantPay(data.workspace, debt, myId, payableUnits(debt), data.group) === null;
 
   async function doWriteOff() {
     if (inFlight.current) return;
@@ -95,13 +136,15 @@ export default function DebtScreen() {
       const after = await writeOffDebt(workspaceId, debtId);
       setWritten({ base: data, debt: after });
       announce("Debt written off");
+      // Read it again too, in case a load started meanwhile replaced the answer.
+      query.reload();
     } catch (error) {
-      const message = messageFor(error);
+      const code = error instanceof ApiError ? error.code : null;
+      const message = code === "debt_not_open" ? CHANGED : messageFor(error);
       setNotice(message);
       announce(message);
-      if (error instanceof ApiError && RELOAD_ON.has(error.code)) {
-        query.reload();
-      }
+      if (code === "debt_not_found") setGone(true);
+      if (code !== null && RELOAD_ON.has(code)) query.reload();
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -163,7 +206,7 @@ export default function DebtScreen() {
 
             <View style={styles.list}>
               <Row title="Still owed" detail={formatAmount(debt.outstanding.amount, currency)} />
-              <Row title="Status" detail={DEBT_STATUS_LABELS[debt.status] ?? "Unknown"} />
+              <Row title="Status" detail={labelFor(DEBT_STATUS_LABELS, debt.status, "Unknown")} />
               <Row
                 title="Original amount"
                 detail={formatAmount(debt.original.amount, debt.original.currency)}
@@ -214,8 +257,8 @@ export default function DebtScreen() {
                   <Row
                     key={payment.id}
                     title={formatAmount(payment.amount, currency)}
-                    subtitle={`${METHOD_LABELS[payment.method as SettlementMethod] ?? "Other"} · ${formatMoment(payment.created_at)}`}
-                    detail={STATUS_LABELS[payment.status as keyof typeof STATUS_LABELS] ?? "Unknown"}
+                    subtitle={`${labelFor(METHOD_LABELS, payment.method, "Other")} · ${formatMoment(payment.created_at)}`}
+                    detail={labelFor(STATUS_LABELS, payment.status, "Unknown")}
                     onPress={() => openPayment(payment.id)}
                     accessibilityHint="Opens the payment"
                   />

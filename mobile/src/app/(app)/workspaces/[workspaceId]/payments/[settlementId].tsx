@@ -2,11 +2,14 @@ import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
+import { AbortedError, SignedOutError } from "../../../../../api/errors";
 import type { PersonRef } from "../../../../../api/expenses";
+import { getGroup } from "../../../../../api/groups";
 import { getSettlement, METHOD_LABELS, STATUS_LABELS } from "../../../../../api/settlements";
+import { getWorkspace } from "../../../../../api/workspaces";
 import { useSession } from "../../../../../auth/useSession";
 import { formatMoment } from "../../../../../data/dates";
-import { changeLabel } from "../../../../../data/debtDetail";
+import { changeLabel, labelFor } from "../../../../../data/debtDetail";
 import { formatAmount } from "../../../../../data/money";
 import { useQuery } from "../../../../../data/useQuery";
 import { Button } from "../../../../../ui/Button";
@@ -29,11 +32,25 @@ export default function PaymentScreen() {
   }>();
 
   const load = useCallback(
-    (signal: AbortSignal) => getSettlement(workspaceId, settlementId, signal),
+    async (signal: AbortSignal) => {
+      const [workspace, payment] = await Promise.all([
+        getWorkspace(workspaceId, signal),
+        getSettlement(workspaceId, settlementId, signal),
+      ]);
+      // The group says whether it's archived; one that can't be read is left
+      // to Settle up and the server.
+      const group = await getGroup(workspaceId, payment.group_id, signal).catch(
+        (error: unknown) => {
+          if (error instanceof AbortedError || error instanceof SignedOutError) throw error;
+          return null;
+        },
+      );
+      return { workspace, payment, group };
+    },
     [workspaceId, settlementId],
   );
   const query = useQuery(load);
-  const payment = query.data;
+  const payment = query.data?.payment;
 
   const nameOf = (person: PersonRef) =>
     person.id === myId ? "You" : (person.display_name ?? "Former member");
@@ -48,7 +65,15 @@ export default function PaymentScreen() {
   const headline = payment
     ? `${nameOf(payment.payer)} paid ${payment.recipient.id === myId ? "you" : nameOf(payment.recipient)}`
     : "";
+  // Answering needs a pending payment the person receives or recorded, in an
+  // active workspace and group, and a role other than Viewer.
+  const canAnswer =
+    !!query.data &&
+    query.data.workspace.status === "active" &&
+    query.data.workspace.role !== "viewer" &&
+    (query.data.group === null || query.data.group.status === "active");
   const waitingOnMe =
+    canAnswer &&
     !!payment &&
     payment.status === "pending" &&
     (payment.recipient.id === myId || payment.recorded_by === myId);
@@ -72,8 +97,8 @@ export default function PaymentScreen() {
             </View>
 
             <View style={styles.list}>
-              <Row title="Status" detail={STATUS_LABELS[payment.status] ?? "Unknown"} />
-              <Row title="Method" detail={METHOD_LABELS[payment.method] ?? "Other"} />
+              <Row title="Status" detail={labelFor(STATUS_LABELS, payment.status, "Unknown")} />
+              <Row title="Method" detail={labelFor(METHOD_LABELS, payment.method, "Other")} />
               <Row title="Recorded by" detail={actorName(payment.recorded_by)} />
               <Row title="Recorded" detail={formatMoment(payment.created_at)} />
               {payment.completed_at ? (

@@ -12,6 +12,14 @@ import { minorUnits } from "./settleUp";
 
 const ZERO = BigInt(0);
 
+/**
+ * The label for a value the server sent, or the fallback. Only the map's own
+ * keys count, so a value such as "constructor" can't pick up an inherited one.
+ */
+export function labelFor(labels: Record<string, string>, value: string, fallback: string): string {
+  return Object.prototype.hasOwnProperty.call(labels, value) ? labels[value] : fallback;
+}
+
 export const DEBT_STATUS_LABELS: Record<DebtStatus, string> = {
   open: "Open",
   partially_settled: "Partly paid",
@@ -29,7 +37,7 @@ const ENTRY_LABELS: Record<LedgerEntry["entry_type"], string> = {
 
 /** What one ledger entry was, in words. */
 export function entryLabel(entry: Pick<LedgerEntry, "entry_type">): string {
-  return ENTRY_LABELS[entry.entry_type] ?? "Change";
+  return labelFor(ENTRY_LABELS, entry.entry_type, "Change");
 }
 
 const STATUS_WORDS: Record<SettlementStatus, string> = {
@@ -44,9 +52,9 @@ export function changeLabel(change: Pick<SettlementChange, "from_status" | "to_s
   if (change.from_status === null) {
     return change.to_status === "completed"
       ? "Recorded and completed"
-      : (STATUS_WORDS[change.to_status] ?? "Recorded");
+      : labelFor(STATUS_WORDS, change.to_status, "Recorded");
   }
-  return STATUS_WORDS[change.to_status] ?? "Changed";
+  return labelFor(STATUS_WORDS, change.to_status, "Changed");
 }
 
 /**
