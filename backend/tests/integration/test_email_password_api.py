@@ -391,13 +391,18 @@ async def test_forgot_is_limited_per_ip(api: MailApi) -> None:
 
 
 @pytest.mark.usefixtures("one_window")
-async def test_forgot_is_limited_per_email(api: MailApi) -> None:
+async def test_forgot_is_limited_per_email_without_saying_so(api: MailApi) -> None:
     email = new_email()
+    await api.register(email)
+    api.mailer.sent.clear()
     statuses = []
     for _ in range(EMAIL_FLOW_PER_EMAIL + 1):
         async with api.client() as http:  # a new address each time
             statuses.append((await api.forgot(email, http)).status_code)
-    assert statuses == [202] * EMAIL_FLOW_PER_EMAIL + [429]
+    # Over the address's limit the answer is the same 202, but no mail goes out:
+    # nobody can tell from outside, or lock its owner out with 429s.
+    assert statuses == [202] * (EMAIL_FLOW_PER_EMAIL + 1)
+    assert len(api.mailer.to(email)) == EMAIL_FLOW_PER_EMAIL
 
 
 @pytest.mark.usefixtures("one_window")
@@ -455,13 +460,16 @@ async def test_forgot_is_limited_per_email_per_hour(
     minutes_pass: Callable[[], None], api: MailApi
 ) -> None:
     email = new_email()
+    await api.register(email)
+    api.mailer.sent.clear()
     statuses = []
     for _ in range(EMAIL_FLOW_PER_EMAIL_HOURLY + 1):
         minutes_pass()
         async with api.client() as http:
             # Counted by the normalised address, however it is written.
             statuses.append((await api.forgot(f"  {email.upper()} ", http)).status_code)
-    assert statuses == [202] * EMAIL_FLOW_PER_EMAIL_HOURLY + [429]
+    assert statuses == [202] * (EMAIL_FLOW_PER_EMAIL_HOURLY + 1)
+    assert len(api.mailer.to(email)) == EMAIL_FLOW_PER_EMAIL_HOURLY
 
 
 # ---------------------------------------------------------------- concurrency
