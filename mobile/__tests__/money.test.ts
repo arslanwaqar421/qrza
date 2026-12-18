@@ -11,6 +11,13 @@ describe("money text", () => {
 
   it("shows anything unexpected as it came", () => {
     expect(formatAmount("abc", "PKR")).toBe("PKR abc");
+    expect(formatAmount("1e3", "PKR")).toBe("PKR 1e3");
+  });
+
+  it("takes a magnitude, so a signed amount counts as malformed", () => {
+    expect(formatAmount("-150.00", "PKR")).toBe("PKR -150.00");
+    expect(formatAmount("+150.00", "PKR")).toBe("PKR +150.00");
+    expect(formatAmount(magnitude("-150.00"), "PKR")).toBe("PKR 150.00");
   });
 
   it("reads the direction of a signed net", () => {
@@ -20,5 +27,11 @@ describe("money text", () => {
     expect(direction("-0.00")).toBe("settled");
     expect(direction("0")).toBe("settled");
     expect(magnitude("-150.00")).toBe("150.00");
+  });
+
+  it("doesn't call text it can't read settled", () => {
+    for (const text of ["abc", "+5", "1e3", "", "-", "1.", ".5", "1,000.00", "--1"]) {
+      expect(direction(text)).toBe("unknown");
+    }
   });
 });

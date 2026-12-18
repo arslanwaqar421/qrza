@@ -3,10 +3,10 @@ import { useCallback, useRef, useState } from "react";
 import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
 
 import { messageFor } from "../../../../../../api/errors";
-import { canManageGroup, loadGroupWithWorkspace } from "../../../../../../api/groups";
+import { canManageGroup, type Group, loadGroupWithWorkspace } from "../../../../../../api/groups";
 import { listMembers } from "../../../../../../api/members";
 import { addParticipant, listParticipants } from "../../../../../../api/participants";
-import { ROLE_LABELS } from "../../../../../../api/workspaces";
+import { ROLE_LABELS, type Workspace } from "../../../../../../api/workspaces";
 import { useQuery } from "../../../../../../data/useQuery";
 import { Loadable } from "../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../ui/Notice";
@@ -21,8 +21,10 @@ export default function AddPeople() {
   }>();
   const load = useCallback(
     async (signal: AbortSignal) => {
-      const [{ workspace, group }, members, participants] = await Promise.all([
-        loadGroupWithWorkspace(workspaceId, groupId, signal),
+      const { workspace, group } = await loadGroupWithWorkspace(workspaceId, groupId, signal);
+      // People are listed only for someone who can add them.
+      if (!canManageGroup(workspace, group)) return { workspace, group, candidates: [] };
+      const [members, participants] = await Promise.all([
         listMembers(workspaceId, signal),
         listParticipants(workspaceId, groupId, signal),
       ]);
@@ -69,7 +71,7 @@ export default function AddPeople() {
         onRetry={query.reload}
       >
         {data && !manageable ? (
-          <Text style={styles.muted}>{"Only the group's managers can add people."}</Text>
+          <Text style={styles.muted}>{whyNot(data.workspace, data.group)}</Text>
         ) : null}
         {data && manageable ? (
           <>
@@ -97,6 +99,7 @@ export default function AddPeople() {
                           ? undefined
                           : () => add(member.id, member.display_name)
                       }
+                      accessibilityHint="Adds them to the group"
                     />
                   );
                 })}
@@ -107,6 +110,12 @@ export default function AddPeople() {
       </Loadable>
     </Screen>
   );
+}
+
+function whyNot(workspace: Workspace, group: Group): string {
+  if (workspace.status === "archived") return "The workspace is archived, so no one can be added.";
+  if (group.status === "archived") return "The group is archived, so no one can be added.";
+  return "Only the group's managers can add people.";
 }
 
 const styles = StyleSheet.create({

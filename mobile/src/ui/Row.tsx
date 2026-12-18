@@ -2,10 +2,17 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { colors, space } from "./theme";
 
-type Props = { title: string; subtitle?: string; detail?: string; onPress?: () => void };
+type Props = {
+  title: string;
+  subtitle?: string;
+  detail?: string;
+  onPress?: () => void;
+  /** What pressing does, read by screen readers when it isn't obvious. */
+  accessibilityHint?: string;
+};
 
 /** One line in a list; pressable when it leads somewhere. */
-export function Row({ title, subtitle, detail, onPress }: Props) {
+export function Row({ title, subtitle, detail, onPress, accessibilityHint }: Props) {
   const body = (
     <>
       <View style={styles.text}>
@@ -26,6 +33,7 @@ export function Row({ title, subtitle, detail, onPress }: Props) {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={[title, subtitle, detail].filter(Boolean).join(", ")}
+      accessibilityHint={accessibilityHint}
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
     >

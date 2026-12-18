@@ -25,6 +25,7 @@ import { colors, space } from "../../../../../../ui/theme";
 
 function balanceText(balance: Balance, currency: string): string {
   const way = direction(balance.net);
+  if (way === "unknown") return "Balance unavailable";
   if (way === "settled") return "Settled up";
   const amount = formatAmount(magnitude(balance.net), currency);
   return way === "owed" ? `Gets back ${amount}` : `Owes ${amount}`;
@@ -65,6 +66,19 @@ export default function GroupHome() {
 
   const manageable = !!workspace && !!group && canManageGroup(workspace, group);
   const writable = workspace?.status === "active" && group?.status === "active";
+  // A manager who is a workspace Member (the group's creator) can't remove an
+  // Owner or Admin. Owners and Admins in a group always show as its managers,
+  // and that creator is the only Member who does, so another manager here is
+  // an Owner or Admin.
+  const mayRemove = (participant: Participant) =>
+    manageable &&
+    participant.user_id !== myId &&
+    !(workspace?.role === "member" && participant.role === "manager");
+  // The server refuses to let the group's last manager leave.
+  const lastManager =
+    !!group?.is_manager &&
+    !!people.data &&
+    !people.data.participants.some((p) => p.user_id !== myId && p.role === "manager");
 
   async function run(kind: string, action: () => Promise<void>, after: () => void) {
     if (inFlight.current) return;
@@ -108,7 +122,7 @@ export default function GroupHome() {
     if (!group) return;
     Alert.alert(
       `Leave ${group.name}?`,
-      "You stop seeing this group. Someone who manages it can add you again.",
+      "You stop seeing this group. Your open balances here have to be settled or written off first. Someone who manages it can add you again.",
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -126,7 +140,7 @@ export default function GroupHome() {
     );
   }
 
-  const currency = people.data?.balances.currency ?? workspace?.base_currency ?? "";
+  const currency = people.data?.balances.currency ?? "";
 
   return (
     <Screen>
@@ -181,6 +195,7 @@ export default function GroupHome() {
                   <View style={styles.list}>
                     {people.data.participants.map((participant) => {
                       const isMe = participant.user_id === myId;
+                      const removable = mayRemove(participant) && busy === null;
                       return (
                         <Row
                           key={participant.user_id}
@@ -192,11 +207,8 @@ export default function GroupHome() {
                               ? "Removing…"
                               : GROUP_ROLE_LABELS[participant.role]
                           }
-                          onPress={
-                            manageable && !isMe && busy === null
-                              ? () => confirmRemove(participant)
-                              : undefined
-                          }
+                          onPress={removable ? () => confirmRemove(participant) : undefined}
+                          accessibilityHint={removable ? "Removes them from the group" : undefined}
                         />
                       );
                     })}
@@ -237,8 +249,15 @@ export default function GroupHome() {
                   variant="danger"
                   onPress={confirmLeave}
                   busy={busy === "leave"}
-                  disabled={busy !== null}
+                  disabled={busy !== null || lastManager}
                 />
+                {lastManager ? (
+                  <Text style={styles.muted}>
+                    {
+                      "You're the only manager, so you can't leave yet. Another manager is needed first: add a workspace Owner or Admin to the group."
+                    }
+                  </Text>
+                ) : null}
               </View>
             ) : null}
           </>
@@ -255,5 +274,5 @@ const styles = StyleSheet.create({
   muted: { fontSize: 15, color: colors.muted },
   archived: { fontSize: 14, color: colors.danger },
   list: { gap: space.xs },
-  danger: { marginTop: space.lg },
+  danger: { marginTop: space.lg, gap: space.xs },
 });

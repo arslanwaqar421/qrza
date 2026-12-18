@@ -73,7 +73,9 @@ const person = (user_id: string, display_name: string, role: Participant["role"]
 });
 
 const participants = [person("u1", "Ayesha", "manager"), person("u3", "Sana", "member")];
-const balances = {
+let roster: Participant[] = participants;
+const withAnotherManager = [...participants, person("u2", "Bilal", "manager")];
+let balances = {
   currency: "PKR",
   items: [
     { user_id: "u1", display_name: "Ayesha", net: "1500.00" },
@@ -90,7 +92,7 @@ function serve(group: Group, extra?: Handler, role: Role = "member") {
       if (path === "/workspaces/w1") return workspaceAs(role);
       if (path === "/workspaces/w1/groups/g1") return group;
       if (path === "/workspaces/w1/groups/g1/participants") {
-        return { items: participants, next_offset: null };
+        return { items: roster, next_offset: null };
       }
       if (path === "/workspaces/w1/groups/g1/balances") return balances;
       if (path === "/workspaces/w1/members") {
@@ -116,10 +118,17 @@ async function pressDestructive(alert: jest.SpyInstance) {
   });
 }
 
+const baseBalances = balances;
+
 afterEach(() => {
   jest.restoreAllMocks();
   mockSession.authorized.mockClear();
+  roster = participants;
+  balances = baseBalances;
 });
+
+const requested = (path: string) =>
+  mockSession.authorized.mock.calls.some((call) => call[0] === path);
 
 describe("group people and balances", () => {
   it("shows who owes and who gets back, in the group's currency", async () => {
@@ -130,6 +139,42 @@ describe("group people and balances", () => {
     expect(screen.getByText("Former participant")).toBeTruthy();
     expect(screen.getByText("Settled up")).toBeTruthy();
     expect(screen.getByText("Ayesha (you)")).toBeTruthy();
+    expect(screen.getByText("You")).toBeTruthy();
+  });
+
+  it("says a balance is unavailable when its amount can't be read", async () => {
+    balances = {
+      currency: "PKR",
+      items: [{ user_id: "u3", display_name: "Sana", net: "1e3" }],
+    };
+    serve(trip);
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    expect(await screen.findByText("Balance unavailable")).toBeTruthy();
+    expect(screen.queryByText("Settled up")).toBeNull();
+  });
+
+  it("doesn't let a manager press their own row", async () => {
+    serve(trip);
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    const sana = await screen.findByRole("button", { name: /Sana/ });
+    expect(sana.props.accessibilityHint).toBe("Removes them from the group");
+    expect(screen.queryByRole("button", { name: /Ayesha/ })).toBeNull();
+  });
+
+  it("doesn't offer removing an Owner or Admin to a manager who is a workspace Member", async () => {
+    roster = withAnotherManager;
+    serve(trip, undefined, "member");
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    expect(await screen.findByRole("button", { name: /Sana/ })).toBeTruthy();
+    expect(screen.getByText("Bilal")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Bilal/ })).toBeNull();
+  });
+
+  it("lets an Owner or Admin remove another manager", async () => {
+    roster = withAnotherManager;
+    serve(trip, undefined, "owner");
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    expect(await screen.findByRole("button", { name: /Bilal/ })).toBeTruthy();
   });
 
   it("keeps the group shown when balances fail to load", async () => {
@@ -167,7 +212,20 @@ describe("group people and balances", () => {
     expect(screen.getByRole("button", { name: "Leave group" })).toBeTruthy();
   });
 
-  it("explains why the last manager can't leave", async () => {
+  it("doesn't let the only manager leave, and says why", async () => {
+    serve(trip);
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    expect(
+      await screen.findByText(
+        "You're the only manager, so you can't leave yet. Another manager is needed first: add a workspace Owner or Admin to the group.",
+      ),
+    ).toBeTruthy();
+    const leave = screen.getByRole("button", { name: "Leave group" });
+    expect(leave.props.accessibilityState).toEqual(expect.objectContaining({ disabled: true }));
+  });
+
+  it("explains why the last manager can't leave when the server refuses", async () => {
+    roster = withAnotherManager;
     serve(trip, (path, options) => {
       if (options.method === "POST") throw new ApiError(409, "last_manager", "detail");
       return undefined;
@@ -182,12 +240,14 @@ describe("group people and balances", () => {
   });
 
   it("leaves after confirming and returns to the workspace", async () => {
+    roster = withAnotherManager;
     serve(trip, (path, options) =>
       path === "/workspaces/w1/groups/g1/leave" && options.method === "POST" ? null : undefined,
     );
     const alert = jest.spyOn(Alert, "alert");
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
     await fireEvent.press(await screen.findByRole("button", { name: "Leave group" }));
+    expect(alert.mock.calls[0][1]).toContain("settled or written off first");
     await pressDestructive(alert);
     await waitFor(() => expect(screen).toHavePathname("/workspaces/w1"));
   });
@@ -202,6 +262,7 @@ describe("adding people", () => {
     );
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/add-people" });
     const omar = await screen.findByRole("button", { name: /Omar/ });
+    expect(omar.props.accessibilityHint).toBe("Adds them to the group");
     expect(screen.queryByText("Sana")).toBeNull();
     await fireEvent.press(omar);
     expect(await screen.findByText("Added")).toBeTruthy();
@@ -221,5 +282,34 @@ describe("adding people", () => {
     expect(
       await screen.findByText("Only members of this workspace can be added to a group."),
     ).toBeTruthy();
+  });
+
+  it("says an archived group takes no one, without listing people", async () => {
+    serve({ ...trip, status: "archived" });
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/add-people" });
+    expect(
+      await screen.findByText("The group is archived, so no one can be added."),
+    ).toBeTruthy();
+    expect(requested("/workspaces/w1/members")).toBe(false);
+    expect(requested("/workspaces/w1/groups/g1/participants")).toBe(false);
+  });
+
+  it("says an archived workspace takes no one", async () => {
+    serve(trip, (path, options) =>
+      path === "/workspaces/w1" && !options.method
+        ? { ...workspaceAs("member"), status: "archived" }
+        : undefined,
+    );
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/add-people" });
+    expect(
+      await screen.findByText("The workspace is archived, so no one can be added."),
+    ).toBeTruthy();
+  });
+
+  it("tells someone who doesn't manage the group, without listing people", async () => {
+    serve({ ...trip, is_manager: false });
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/add-people" });
+    expect(await screen.findByText("Only the group's managers can add people.")).toBeTruthy();
+    expect(requested("/workspaces/w1/members")).toBe(false);
   });
 });
