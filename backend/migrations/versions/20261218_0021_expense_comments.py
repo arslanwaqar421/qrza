@@ -17,8 +17,10 @@ the row stays as a placeholder so threads keep their shape.
   never a Viewer, while the expense is active and its group writable.
 - Editing: the author only, under the same conditions; only ``body`` changes
   (column privileges allow ``body``, ``edited_at`` and ``deleted_at``).
-- Deleting: the author only, while they can see the expense. Once deleted, a
-  comment never changes again (no edit, no un-delete).
+- Deleting: the author only, while they can see the expense and its group and
+  workspace are not archived (archived means read-only, PRD 6.6 and 19); a
+  reversed expense's comments can still be deleted. Once deleted, a comment
+  never changes again (no edit, no un-delete).
 - An author who is no longer on the expense's current revision (an edit took
   them off it) but is still in the group may still edit or delete their own
   comments: only their own words, and posting new ones needs them on it again.
@@ -121,6 +123,16 @@ BEGIN
             NEW.deleted_at := now();
             NEW.body := NULL;
             NEW.edited_at := OLD.edited_at;
+            -- Archived groups and workspaces are read-only; a reversed expense
+            -- still lets its authors take their words back.
+            SELECT e.group_id INTO exp FROM qrza.expenses e
+            WHERE e.id = NEW.expense_id AND e.workspace_id = NEW.workspace_id;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'expense not found' USING ERRCODE = 'no_data_found';
+            END IF;
+            IF NOT app.group_is_writable(exp.group_id) THEN
+                RAISE EXCEPTION 'the group is archived' USING ERRCODE = 'check_violation';
+            END IF;
             RETURN NEW;
         END IF;
         NEW.edited_at := now();

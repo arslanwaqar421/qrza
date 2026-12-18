@@ -214,6 +214,25 @@ async def test_reversed_expenses_and_archived_groups_take_no_new_text(api: Api, 
     await api.ok("POST", f"{team.path}/groups/{solo}/archive", team.member)
     assert codes(await say(api, team, team.member, alone)) == [(409, "group_archived")]
     assert codes(await edit(api, team, team.member, note, "Hi")) == [(409, "group_archived")]
+    # Archived is read-only: deleting is refused too, and the comment stays.
+    assert codes(await delete(api, team, team.member, note)) == [(409, "group_archived")]
+    [kept_note] = (await read(api, team, team.member, alone))["items"]
+    assert (kept_note["id"], kept_note["body"]) == (note, "Paid in cash")
+
+
+async def test_an_archived_workspace_takes_no_comment_change(api: Api, team: Team) -> None:
+    mine = (await api.ok("POST", "/workspaces", team.member, {"name": "Mine"}))["id"]
+    me = team.member
+    elsewhere = Team(mine, me, me, me, me, me, team.outsider)
+    solo = await create_group(api, elsewhere, me, "Solo")
+    spent = await expense(api, elsewhere, solo, me, body(me, me))
+    note = await said(api, elsewhere, me, spent)
+    await api.ok("POST", f"/workspaces/{mine}/archive", me)
+
+    assert codes(await edit(api, elsewhere, me, note, "Hi")) == [(409, "group_archived")]
+    assert codes(await delete(api, elsewhere, me, note)) == [(409, "group_archived")]
+    [kept] = (await read(api, elsewhere, me, spent))["items"]
+    assert (kept["id"], kept["body"]) == (note, "Paid in cash")
 
 
 async def test_comments_of_another_workspace_are_not_found(api: Api, team: Team) -> None:
