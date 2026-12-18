@@ -9,10 +9,11 @@ task per notification with just those two ids.
 
 The worker runs ``deliver`` as the recipient: it reads the notification, their
 preferences, devices and, for email, their own profile, all through the same
-row-level security as the API. An account that is not active gets nothing;
-otherwise mandatory categories always go out, push only to devices whose
-sign-in is live, email only to a verified address. A device Expo reports as no
-longer registered is removed.
+row-level security as the API. An account that is not active gets nothing, nor
+does anyone no longer an active member of the notification's workspace (a
+retry can come an hour later); otherwise mandatory categories always go out,
+push only to devices whose sign-in is live, email only to a verified address.
+A device Expo reports as no longer registered is removed.
 Tokens and message text are never logged.
 """
 

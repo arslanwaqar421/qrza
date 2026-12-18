@@ -253,6 +253,26 @@ async def test_an_account_that_is_not_active_gets_nothing(
     assert (push.sent, mail.sent) == ([], [])
 
 
+async def test_someone_removed_from_the_workspace_gets_nothing(
+    api: Api, team: Team, queue: Queue, app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    await devices(api, team.member, count=1)
+    await verify(seed, team.member)
+    await api.ok("PUT", "/me/notification-preferences", team.member, matrix())  # mail on too
+    queue.queued.clear()
+    await api.ok("PATCH", f"{team.path}/members/{team.member.id}", team.owner, {"role": "viewer"})
+    [(note, recipient)] = queue.queued
+    assert recipient == team.member.id
+    push, mail = await send(app_sessions, note, team.member)
+    assert (len(push.sent), len(mail.sent)) == (1, 1)
+
+    removed = await api.call("DELETE", f"{team.path}/members/{team.member.id}", team.owner)
+    assert removed.status_code == 204, removed.text
+    # A retry after the removal sends nothing, by either channel.
+    push, mail = await send(app_sessions, note, team.member)
+    assert (push.sent, mail.sent) == ([], [])
+
+
 class BrokenMail:
     async def send(self, message: EmailMessage) -> None:
         raise ConnectionError(message.to)

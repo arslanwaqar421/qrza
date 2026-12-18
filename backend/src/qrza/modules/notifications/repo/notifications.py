@@ -155,11 +155,13 @@ async def caused(session: AsyncSession) -> list[tuple[uuid.UUID, uuid.UUID]]:
 
 
 async def own(session: AsyncSession, notification_id: uuid.UUID) -> NotificationRow | None:
-    """One of the caller's notifications, whatever their in_app preference."""
+    """One of the caller's notifications, whatever their in_app preference; None
+    once they are no longer an active member of its workspace."""
     result = await session.execute(
         text(
             f"SELECT {_COLUMNS} FROM notifications n"  # noqa: S608
             " WHERE n.id = :id AND n.user_id = app.current_user_id()"
+            " AND (n.workspace_id IS NULL OR app.is_active_member(n.workspace_id, n.user_id))"
         ),
         {"id": notification_id},
     )
