@@ -25,10 +25,11 @@ from qrza.core.config import Settings
 from qrza.core.db import TenantContext, tenant_session
 from qrza.core.signing_keys import SigningKeys, generate_signing_keys
 from qrza.main import create_app
-from qrza.modules.auth.api.routes import LOGIN_PER_EMAIL, REFRESH_PER_IP
+from qrza.modules.auth.api.routes import LOGIN_PER_EMAIL, LOGIN_PER_EMAIL_AND_IP, REFRESH_PER_IP
 from qrza.modules.auth.repo import accounts as accounts_repo
 from qrza.modules.auth.repo import sessions as sessions_repo
 from qrza.modules.auth.service import tokens
+from qrza.modules.auth.service.accounts import REFRESH_GRACE_SECONDS
 from qrza.modules.auth.service.passwords import PasswordWork
 
 pytestmark = pytest.mark.integration
@@ -107,6 +108,41 @@ def comparable(response: httpx2.Response) -> dict[str, Any]:
     body = dict(response.json())
     body.pop("request_id")
     return body
+
+
+async def age_used_tokens(seed: AsyncEngine, user_id: str, seconds: int) -> None:
+    """Move every used refresh token of the user ``seconds`` into the past."""
+    await execute(
+        seed,
+        "UPDATE qrza.auth_refresh_tokens SET used_at = used_at - make_interval(secs => :s)"
+        " WHERE user_id = :u",
+        s=seconds,
+        u=user_id,
+    )
+
+
+async def token_rows(seed: AsyncEngine, user_id: str) -> tuple[Any, ...]:
+    """What the token tables hold for the user: used tokens, current token, revocation."""
+    async with seed.begin() as conn:
+        used = (
+            await conn.execute(
+                text(
+                    "SELECT token_hash, used_at FROM qrza.auth_refresh_tokens"
+                    " WHERE user_id = :u ORDER BY used_at"
+                ),
+                {"u": user_id},
+            )
+        ).all()
+        sessions = (
+            await conn.execute(
+                text(
+                    "SELECT refresh_token_hash, last_used_at, revoked_at, revoked_reason"
+                    " FROM qrza.auth_sessions WHERE user_id = :u ORDER BY created_at"
+                ),
+                {"u": user_id},
+            )
+        ).all()
+    return tuple(map(tuple, used)), tuple(map(tuple, sessions))
 
 
 # ---------------------------------------------------------------- register
@@ -345,6 +381,8 @@ async def test_refresh_rotates_the_token_and_keeps_the_session(api: Api) -> None
 async def test_reusing_a_rotated_token_revokes_the_family(api: Api, seed: AsyncEngine) -> None:
     registered = await api.register()
     rotated = (await api.refresh(registered["refresh_token"])).json()
+    # Past the replay window.
+    await age_used_tokens(seed, registered["user"]["id"], REFRESH_GRACE_SECONDS + 1)
 
     reused = await api.refresh(registered["refresh_token"])
     assert reused.status_code == 401
@@ -360,19 +398,110 @@ async def test_reusing_a_rotated_token_revokes_the_family(api: Api, seed: AsyncE
     assert reason == "reuse_detected"
 
 
-async def test_concurrent_refreshes_with_one_token_let_only_one_through(api: Api) -> None:
+async def test_concurrent_refreshes_with_one_token_get_the_same_successor(
+    api: Api, seed: AsyncEngine
+) -> None:
     registered = await api.register()
     responses = await asyncio.gather(*(api.refresh(registered["refresh_token"]) for _ in range(2)))
-    assert sorted(r.status_code for r in responses) == [200, 401]
-    # Two parties held the same token, so the family is gone, the winner's too.
-    [winner] = [r for r in responses if r.status_code == 200]
-    assert (await api.refresh(winner.json()["refresh_token"])).status_code == 401
+    assert [r.status_code for r in responses] == [200, 200]
+    successors = {r.json()["refresh_token"] for r in responses}
+    assert len(successors) == 1
+    # The family is still live: both access tokens work and the successor rotates.
+    for response in responses:
+        assert (await api.me(response.json()["access_token"])).status_code == 200
+    used, [(_, _, revoked_at, _)] = await token_rows(seed, registered["user"]["id"])
+    assert len(used) == 1
+    assert revoked_at is None
+    assert (await api.refresh(successors.pop())).status_code == 200
+
+
+async def test_repeating_a_just_rotated_token_returns_the_same_successor(
+    api: Api, seed: AsyncEngine
+) -> None:
+    """The app lost the response (or was killed before storing it) and tries again."""
+    registered = await api.register()
+    user_id = registered["user"]["id"]
+    first = await api.refresh(registered["refresh_token"])
+    assert first.status_code == 200
+    before = await token_rows(seed, user_id)
+    await asyncio.sleep(1)
+
+    with capture_logs() as entries:
+        again = await api.refresh(registered["refresh_token"])
+    assert again.status_code == 200
+    assert again.json()["refresh_token"] == first.json()["refresh_token"]
+    assert again.json()["refresh_expires_at"] == first.json()["refresh_expires_at"]
+    assert again.json()["access_token"] != first.json()["access_token"]
+    assert (await api.me(again.json()["access_token"])).status_code == 200
+    assert [e["event"] for e in entries if e["event"].startswith("refresh")] == [
+        "refresh_grace_replay"
+    ]
+    # Nothing was written to the token tables.
+    assert await token_rows(seed, user_id) == before
+    assert (await api.refresh(again.json()["refresh_token"])).status_code == 200
+
+
+async def test_repeating_a_rotated_token_after_the_window_revokes_the_family(
+    api: Api, seed: AsyncEngine
+) -> None:
+    registered = await api.register()
+    rotated = (await api.refresh(registered["refresh_token"])).json()
+    await age_used_tokens(seed, registered["user"]["id"], REFRESH_GRACE_SECONDS + 1)
+
+    assert (await api.refresh(registered["refresh_token"])).status_code == 401
+    assert (await api.refresh(rotated["refresh_token"])).status_code == 401
+    assert (await api.me(rotated["access_token"])).status_code == 401
+    _, [(_, _, _, reason)] = await token_rows(seed, registered["user"]["id"])
+    assert reason == "reuse_detected"
+
+
+@pytest.mark.parametrize("ending", ["/api/v1/auth/logout", "/api/v1/auth/logout-all"])
+async def test_no_replay_after_signing_out(api: Api, seed: AsyncEngine, ending: str) -> None:
+    registered = await api.register()
+    user_id = registered["user"]["id"]
+    rotated = (await api.refresh(registered["refresh_token"])).json()
+    assert (await api.post_authed(ending, rotated["access_token"])).status_code == 204
+    before = await token_rows(seed, user_id)
+
+    replay = await api.refresh(registered["refresh_token"])
+    assert replay.status_code == 401
+    assert replay.json()["code"] == "invalid_refresh_token"
+    assert "access_token" not in replay.json()
+    assert await token_rows(seed, user_id) == before  # nothing issued, reason kept
+
+
+async def test_no_replay_after_a_reuse_revoke(api: Api, seed: AsyncEngine) -> None:
+    registered = await api.register()
+    first = (await api.refresh(registered["refresh_token"])).json()
+    second = (await api.refresh(first["refresh_token"])).json()
+    # The first token's successor was rotated again: presenting it is reuse.
+    assert (await api.refresh(registered["refresh_token"])).status_code == 401
+    # The second token was rotated moments ago, but the family is revoked now.
+    assert (await api.refresh(first["refresh_token"])).status_code == 401
+    assert (await api.refresh(second["refresh_token"])).status_code == 401
+    _, [(_, _, _, reason)] = await token_rows(seed, registered["user"]["id"])
+    assert reason == "reuse_detected"
+
+
+async def test_a_token_three_rotations_back_revokes_the_family_within_the_window(
+    api: Api, seed: AsyncEngine
+) -> None:
+    registered = await api.register()
+    chain = [registered["refresh_token"]]
+    for _ in range(3):
+        chain.append((await api.refresh(chain[-1])).json()["refresh_token"])
+
+    assert (await api.refresh(chain[0])).status_code == 401
+    assert (await api.refresh(chain[-1])).status_code == 401
+    _, [(_, _, _, reason)] = await token_rows(seed, registered["user"]["id"])
+    assert reason == "reuse_detected"
 
 
 async def test_a_token_used_two_rotations_ago_still_revokes_the_family(
     api: Api, seed: AsyncEngine
 ) -> None:
-    """A thief rotates the stolen token twice; the victim's copy still trips reuse."""
+    """A thief rotates the stolen token twice; the victim's copy still trips reuse,
+    even within the replay window, because its successor is no longer current."""
     registered = await api.register()
     t1 = (await api.refresh(registered["refresh_token"])).json()
     t2 = (await api.refresh(t1["refresh_token"])).json()
@@ -401,11 +530,11 @@ async def test_a_token_used_two_rotations_ago_still_revokes_the_family(
     ]
 
 
-async def test_losing_a_rotation_race_revokes_the_family(
+async def test_losing_a_rotation_race_replays_the_winners_successor(
     api: Api, seed: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A request passes the lookup, then another use of the same token rotates it
-    before this one can: no grace window, both lose the session."""
+    before this one can: the loser gets the winner's successor, the family lives."""
     registered = await api.register()
     real_rotate = sessions_repo.rotate
     competitor: list[httpx2.Response] = []
@@ -419,17 +548,14 @@ async def test_losing_a_rotation_race_revokes_the_family(
     loser = await api.refresh(registered["refresh_token"])
 
     assert [r.status_code for r in competitor] == [200]
-    assert loser.status_code == 401
-    assert (await api.refresh(competitor[0].json()["refresh_token"])).status_code == 401
-    assert (await api.me(competitor[0].json()["access_token"])).status_code == 401
-    assert (
-        await scalar(
-            seed,
-            "SELECT revoked_reason FROM qrza.auth_sessions WHERE user_id = :u",
-            u=registered["user"]["id"],
-        )
-        == "reuse_detected"
-    )
+    assert loser.status_code == 200
+    assert loser.json()["refresh_token"] == competitor[0].json()["refresh_token"]
+    assert (await api.me(loser.json()["access_token"])).status_code == 200
+    assert (await api.me(competitor[0].json()["access_token"])).status_code == 200
+    used, [(_, _, revoked_at, _)] = await token_rows(seed, registered["user"]["id"])
+    assert len(used) == 1
+    assert revoked_at is None
+    assert (await api.refresh(loser.json()["refresh_token"])).status_code == 200
 
 
 @pytest.mark.parametrize("token", ["garbage", "A" * 43])
@@ -503,25 +629,56 @@ def one_window(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rate_limit, "time", SimpleNamespace(time=lambda: frozen))
 
 
+def client_at(api: Api, ip: str) -> httpx2.AsyncClient:
+    transport = httpx2.ASGITransport(app=api.app, client=(ip, 40000))
+    return httpx2.AsyncClient(transport=transport, base_url="http://test")
+
+
+async def login_from(http: httpx2.AsyncClient, email: str, password: str) -> httpx2.Response:
+    return await http.post("/api/v1/auth/login", json={"email": email, "password": password})
+
+
 @pytest.mark.usefixtures("one_window")
-async def test_login_is_limited_per_email(api: Api) -> None:
+async def test_login_is_limited_per_email_and_ip(api: Api) -> None:
     email = new_email()
     await api.register(email)
-    for _ in range(10):
+    for _ in range(LOGIN_PER_EMAIL_AND_IP):
         assert (await api.login(email, "wrong password")).status_code == 401
     limited = await api.login(email)
     assert limited.status_code == 429
     assert limited.json()["code"] == "rate_limited"
     assert 1 <= int(limited.headers["retry-after"]) <= 61
+    # A stranger guessing from one address does not lock the owner out elsewhere.
+    async with client_at(api, random_ip()) as owner:
+        assert (await login_from(owner, email, PASSWORD)).status_code == 200
+
+
+@pytest.mark.usefixtures("one_window")
+async def test_login_is_limited_per_email_across_addresses(api: Api) -> None:
+    email = new_email()
+    await api.register(email)
+    addresses = LOGIN_PER_EMAIL // LOGIN_PER_EMAIL_AND_IP
+    for _ in range(addresses):
+        async with client_at(api, random_ip()) as guesser:
+            for _ in range(LOGIN_PER_EMAIL_AND_IP):
+                assert (await login_from(guesser, email, "wrong password")).status_code == 401
+    ip = random_ip()
+    async with client_at(api, ip) as fresh:
+        limited = await login_from(fresh, email, PASSWORD)
+    assert limited.status_code == 429
+    # The refused attempt gave back the per-address hit it reserved first.
+    pair = rate_limit.RateRule("login:email-ip", f"{ip}\n{email}", LOGIN_PER_EMAIL_AND_IP)
+    window = int(rate_limit.time.time() // pair.window_seconds)
+    assert int(await api.app.state.redis.get(pair.key(window)) or 0) == 0
 
 
 @pytest.mark.usefixtures("one_window")
 async def test_successful_logins_do_not_use_up_the_email_budget(api: Api) -> None:
     email = new_email()
     await api.register(email)
-    for _ in range(LOGIN_PER_EMAIL + 2):
+    for _ in range(LOGIN_PER_EMAIL_AND_IP + 2):
         assert (await api.login(email)).status_code == 200
-    for _ in range(LOGIN_PER_EMAIL):
+    for _ in range(LOGIN_PER_EMAIL_AND_IP):
         assert (await api.login(email, "wrong password")).status_code == 401
     assert (await api.login(email)).status_code == 429
 
@@ -550,7 +707,8 @@ async def test_refresh_is_limited_per_ip(api: Api) -> None:
 
 
 async def test_rotation_race_is_decided_by_the_row_lock(api: Api) -> None:
-    """Both callers pass the lookup; the second rotation waits for the first, then misses."""
+    """Both callers pass the lookup; the second rotation waits for the first, then
+    misses, and then sees the first one's successor as a replay."""
     registered = await api.register()
     user_id = uuid.UUID(registered["user"]["id"])
     session_id = uuid.UUID(
@@ -558,10 +716,11 @@ async def test_rotation_race_is_decided_by_the_row_lock(api: Api) -> None:
     )
     presented = tokens.refresh_token_hash(registered["refresh_token"])
     assert presented is not None
+    _, successor = tokens.successor_refresh_token(api.keys, registered["refresh_token"])
     factory = api.app.state.session_factory
     context = TenantContext(user_id=user_id)
     async with tenant_session(factory, context) as first:
-        assert await sessions_repo.rotate(first, session_id, presented, token_bytes(32), None)
+        assert await sessions_repo.rotate(first, session_id, presented, successor, None)
 
         async def second() -> bool:
             async with tenant_session(factory, context) as other:
@@ -573,6 +732,14 @@ async def test_rotation_race_is_decided_by_the_row_lock(api: Api) -> None:
         await asyncio.sleep(0.2)
         assert not waiting.done()  # blocked on the first transaction's row lock
     assert await waiting is False
+    async with tenant_session(factory, context) as session:
+        assert await sessions_repo.rotated_moments_ago(
+            session, session_id, presented, successor, REFRESH_GRACE_SECONDS
+        )
+        # Not for any other successor.
+        assert not await sessions_repo.rotated_moments_ago(
+            session, session_id, presented, token_bytes(32), REFRESH_GRACE_SECONDS
+        )
 
 
 # ---------------------------------------------------------------- passwords
@@ -605,11 +772,11 @@ async def test_sign_in_gets_503_when_no_hashing_slot_frees_up(api: Api) -> None:
             "/api/v1/auth/register",
             json={"email": new_email(), "password": PASSWORD, "display_name": "Ayesha"},
         )
-        statuses = [(await api.login(email)).status_code for _ in range(LOGIN_PER_EMAIL + 1)]
+        statuses = [(await api.login(email)).status_code for _ in range(LOGIN_PER_EMAIL_AND_IP + 1)]
     assert register.status_code == 503
     assert register.json()["code"] == "service_unavailable"
     assert register.headers["retry-after"] == "1"
-    assert statuses == [503] * (LOGIN_PER_EMAIL + 1)
+    assert statuses == [503] * (LOGIN_PER_EMAIL_AND_IP + 1)
     # A refused attempt is not a failed one: the email budget is untouched.
     assert (await api.login(email)).status_code == 200
 

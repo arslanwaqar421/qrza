@@ -128,8 +128,10 @@ def test_previous_key_needs_an_expiry(keys: SigningKeys) -> None:
 @pytest.mark.parametrize(
     "changes",
     [
-        {"exp": datetime.now(UTC) - timedelta(minutes=5)},
-        {"nbf": datetime.now(UTC) + timedelta(minutes=5)},
+        # Offsets from the moment the test runs, not from collection time: a
+        # long suite would otherwise outrun the 30 s leeway.
+        {"exp": -timedelta(minutes=5)},
+        {"nbf": timedelta(minutes=5)},
         {"aud": "someone-else"},
         {"iss": "not-qrza"},
         {"tv": "1"},
@@ -139,6 +141,8 @@ def test_previous_key_needs_an_expiry(keys: SigningKeys) -> None:
     ],
 )
 def test_bad_claims_are_rejected(keys: SigningKeys, changes: dict[str, Any]) -> None:
+    now = datetime.now(UTC)
+    changes = {k: now + v if isinstance(v, timedelta) else v for k, v in changes.items()}
     with pytest.raises(NotAuthenticatedError):
         tokens.verify_access_token(keys, _signed(keys, **changes))
 
@@ -166,3 +170,25 @@ def test_refresh_tokens_are_random_and_hashed() -> None:
 @pytest.mark.parametrize("token", ["", "short", "+" * 43, "A" * 44, "A" * 42 + "="])
 def test_malformed_refresh_tokens_have_no_hash(token: str) -> None:
     assert tokens.refresh_token_hash(token) is None
+
+
+def test_a_successor_is_derived_from_the_token_and_the_signing_key(keys: SigningKeys) -> None:
+    token, _ = tokens.new_refresh_token()
+    successor, digest = tokens.successor_refresh_token(keys, token)
+    assert tokens.successor_refresh_token(keys, token) == (successor, digest)
+    assert successor != token
+    assert tokens.refresh_token_hash(successor) == digest
+    # Another token or another key gives an unrelated successor.
+    other, _ = tokens.new_refresh_token()
+    assert tokens.successor_refresh_token(keys, other)[0] != successor
+    assert tokens.successor_refresh_token(generate_signing_keys(), token)[0] != successor
+    # A chain of successors never repeats a token.
+    chain = [token, successor]
+    for _ in range(3):
+        chain.append(tokens.successor_refresh_token(keys, chain[-1])[0])
+    assert len(set(chain)) == len(chain)
+
+
+def test_a_malformed_token_has_no_successor(keys: SigningKeys) -> None:
+    with pytest.raises(ValueError, match="not a refresh token"):
+        tokens.successor_refresh_token(keys, "short")
