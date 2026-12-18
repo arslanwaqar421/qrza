@@ -8,9 +8,13 @@ on:
 permissions:
   contents: read
 
+# A second run for the same branch waits for the one in progress instead of
+# cancelling it. GitHub sometimes starts two runs for one push, and a cancelled
+# twin marks the PR as failing even when the other run passed. A run that is
+# only waiting is still replaced by a newer push, so stale commits don't queue.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   backend:
