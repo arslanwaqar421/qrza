@@ -292,6 +292,8 @@ def test_the_storage_defaults_are_the_local_ones() -> None:
         "rediss://redis:6380/0",
         "redis://qrza@redis:6379/0",
         "redis://qrza:@redis:6379/0",
+        "redis://redis:6379/0?password=",
+        "unix:///run/redis/redis.sock",
     ],
 )
 def test_deployed_environments_need_a_redis_password(environment: Environment, url: str) -> None:
@@ -300,7 +302,13 @@ def test_deployed_environments_need_a_redis_password(environment: Environment, u
 
 
 @pytest.mark.parametrize(
-    "url", ["redis://:secret@redis:6379/0", "rediss://qrza:secret@redis:6380/0"]
+    "url",
+    [
+        "redis://:secret@redis:6379/0",
+        "rediss://qrza:secret@redis:6380/0",
+        "redis://redis:6379/0?password=secret",
+        "unix:///run/redis/redis.sock?password=secret",
+    ],
 )
 def test_a_redis_url_with_a_password_is_accepted_when_deployed(url: str) -> None:
     assert _deployed(Environment.PRODUCTION, redis_url=url).redis_url == url

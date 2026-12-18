@@ -11,10 +11,10 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import lru_cache
 from typing import Annotated
-from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from redis.connection import parse_url
 from sqlalchemy.engine import make_url
 
 from qrza.core.signing_keys import SigningKeyError, load_configured_keys
@@ -217,7 +217,10 @@ class Settings(BaseSettings):
     def _redis_password_when_deployed(self) -> "Settings":
         if self.is_deployed:
             try:
-                password = urlsplit(self.redis_url).password
+                # redis-py's own parser, so a password given as ?password= (TCP or
+                # unix socket URLs) counts too. redis-py leaves it untyped.
+                options: dict[str, object] = parse_url(self.redis_url)  # type: ignore[no-untyped-call]
+                password = options.get("password")
             except ValueError:
                 password = None
             if not password:
