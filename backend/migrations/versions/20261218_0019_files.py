@@ -28,9 +28,16 @@ Reading: ``app.can_read_file`` decides who sees a row; for now only the
 uploader, in the workspace in context. Attaching files to expenses and
 settlements widens it to whoever can see the parent record by replacing that
 one function. Inserting needs an Owner, Admin or Member of the workspace (a
-Viewer only reads). Reports have no user, so qrza_readonly gets nothing.
+Viewer only reads), and only while the workspace is not archived. Reports have
+no user, so qrza_readonly gets nothing.
 Updating also needs the caller to still be an Owner, Admin or Member there, so
 someone removed or made a Viewer can neither complete nor have a file checked.
+
+Storage quota: ``app.workspace_file_bytes()`` (SECURITY DEFINER, owned by
+qrza_policy) gives an Owner, Admin or Member the bytes the workspace in context
+holds in files that are uploaded, ready, or pending in an open upload window,
+across all uploaders (RLS shows each caller only their own rows). It returns a
+single number, so the API can refuse an upload over the workspace's quota.
 
 Known follow-up: qrza_app deletes nothing, so expired pending rows (and rows
 never completed) stay in the table; no maintenance job removes them yet.
@@ -125,6 +132,22 @@ CREATE TRIGGER guard_file_write BEFORE INSERT OR UPDATE ON qrza.files
     FOR EACH ROW EXECUTE FUNCTION app.guard_file_write();
 """
 
+QUOTA_FN = "app.workspace_file_bytes()"
+
+# Runs as qrza_policy (RLS bypassed): one total for the workspace in context,
+# only for someone who may upload there.
+QUOTA_SQL = """
+CREATE FUNCTION app.workspace_file_bytes() RETURNS bigint
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT coalesce(sum(coalesce(f.actual_size_bytes, f.size_bytes)), 0)::bigint
+    FROM qrza.files f
+    WHERE f.workspace_id = app.current_workspace()
+      AND app.member_role(app.current_workspace()) IN ('owner', 'admin', 'member')
+      AND (f.status IN ('uploaded', 'ready')
+           OR (f.status = 'pending' AND f.upload_expires_at > now()))
+$$;
+"""
+
 POLICIES_SQL = """
 CREATE POLICY files_select ON qrza.files FOR SELECT TO qrza_app
     USING (app.can_read_file(uploader_id, workspace_id));
@@ -133,6 +156,7 @@ CREATE POLICY files_insert ON qrza.files FOR INSERT TO qrza_app
         workspace_id = app.current_workspace()
         AND uploader_id = app.current_user_id()
         AND app.member_role(workspace_id) IN ('owner', 'admin', 'member')
+        AND app.workspace_is_writable(workspace_id)
     );
 CREATE POLICY files_update ON qrza.files FOR UPDATE TO qrza_app
     USING (
@@ -157,6 +181,15 @@ def upgrade() -> None:
     for fn in ("app.can_read_file(uuid, uuid)", "app.guard_file_write()"):
         op.execute(f"REVOKE ALL ON FUNCTION {fn} FROM PUBLIC")
     op.execute("GRANT EXECUTE ON FUNCTION app.can_read_file(uuid, uuid) TO qrza_app")
+    # Same pattern as 0016: qrza_policy needs CREATE on the schema only to take
+    # ownership; grants made before the owner change survive it.
+    op.execute("GRANT SELECT ON qrza.files TO qrza_policy")
+    op.execute("GRANT CREATE ON SCHEMA app TO qrza_policy")
+    _run(QUOTA_SQL)
+    op.execute(f"REVOKE ALL ON FUNCTION {QUOTA_FN} FROM PUBLIC")
+    op.execute(f"GRANT EXECUTE ON FUNCTION {QUOTA_FN} TO qrza_app")
+    op.execute(f"ALTER FUNCTION {QUOTA_FN} OWNER TO qrza_policy")
+    op.execute("REVOKE CREATE ON SCHEMA app FROM qrza_policy")
     _run(POLICIES_SQL)
     op.execute("GRANT SELECT, INSERT ON qrza.files TO qrza_app")
     op.execute(
@@ -166,6 +199,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute(f"DROP FUNCTION {QUOTA_FN}")
+    op.execute("REVOKE SELECT ON qrza.files FROM qrza_policy")
     op.execute("DROP TABLE qrza.files")
     op.execute("DROP FUNCTION app.guard_file_write()")
     op.execute("DROP FUNCTION app.can_read_file(uuid, uuid)")

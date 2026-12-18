@@ -10,7 +10,7 @@ import sys
 
 from qrza.core.config import get_settings
 from qrza.core.db_bootstrap import bootstrap_database
-from qrza.core.storage import ensure_bucket
+from qrza.core.storage import StorageSetupError, ensure_bucket
 
 
 def _bootstrap_db() -> int:
@@ -21,7 +21,11 @@ def _bootstrap_db() -> int:
 
 def _bootstrap_storage() -> int:
     settings = get_settings()
-    created = ensure_bucket(settings)
+    try:
+        created = ensure_bucket(settings)
+    except StorageSetupError as error:
+        print(f"bucket {settings.s3_bucket}: {error}", file=sys.stderr)
+        return 1
     state = "created" if created else "already exists"
     print(f"bucket {settings.s3_bucket}: {state}")
     return 0

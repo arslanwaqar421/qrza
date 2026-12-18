@@ -71,6 +71,10 @@ DEFINER_EXECUTE = {
     "app.group_is_writable": "Policies and guards: a group of this workspace is not archived.",
     "app.workspace_is_writable": "Policies and guards: this workspace is not archived.",
     "app.group_profiles": "Co-participants' id and display_name, for groups the caller can see.",
+    "app.workspace_file_bytes": (
+        "Upload quota: one total of the current workspace's live file sizes, for its"
+        " Owners, Admins and Members only; no row or uploader."
+    ),
     "app.current_user_profile": "The caller's own profile, which column privileges hide.",
     "app.membership_ended": (
         "Participant policies, from a trigger only: someone's membership of the current"
@@ -137,6 +141,7 @@ DEFINER_EXECUTE = {
 # Reports have no user and never sign anyone in.
 NOT_FOR_REPORTS = {
     "app.is_active_member",
+    "app.workspace_file_bytes",
     "app.membership_ended",
     "app.invitation_acceptable",
     "app.invitation_accepted_now",
