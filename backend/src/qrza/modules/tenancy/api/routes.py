@@ -7,11 +7,11 @@ and answers ``next_offset``.
 """
 
 import uuid
-from typing import Annotated
 
-from fastapi import APIRouter, Query, Request, status
+from fastapi import APIRouter, Request, status
 from redis.asyncio import Redis
 
+from qrza.core.paging import Limit, Offset
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.auth.public import CurrentUser
 from qrza.modules.tenancy.api.dependencies import Scope, Sessions, api_error
@@ -31,11 +31,6 @@ router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 WORKSPACE_CREATE_PER_USER = 10
 WORKSPACE_UPDATE_PER_USER = 60
 WORKSPACE_ARCHIVE_PER_USER = 30
-PAGE_MAX = 200
-OFFSET_MAX = 10_000
-
-Limit = Annotated[int, Query(ge=1, le=PAGE_MAX)]
-Offset = Annotated[int, Query(ge=0, le=OFFSET_MAX)]
 
 
 async def _limit(request: Request, user_id: uuid.UUID, action: str, limit: int) -> None:

@@ -8,8 +8,6 @@ from datetime import datetime
 CONTRIBUTOR_ROLES = ("owner", "admin", "member")
 OVERSIGHT_ROLES = ("owner", "admin")
 
-PAGE_MAX = 200
-
 
 @dataclass(frozen=True, slots=True)
 class Page:

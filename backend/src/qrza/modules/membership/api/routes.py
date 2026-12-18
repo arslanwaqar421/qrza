@@ -19,12 +19,12 @@ whose own email is not verified.
 
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated
 
-from fastapi import APIRouter, Query, Request, Response, status
+from fastapi import APIRouter, Request, Response, status
 from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
+from qrza.core.paging import Limit, Offset
 from qrza.core.rate_limit import RateRule, client_key, enforce, refund, reserve
 from qrza.modules.auth.public import CurrentUser
 from qrza.modules.membership.api.schemas import (
@@ -62,12 +62,6 @@ INVITE_PER_WORKSPACE = 30
 HOUR = 3600
 
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
-
-PAGE_MAX = 200
-OFFSET_MAX = 10_000
-
-Limit = Annotated[int, Query(ge=1, le=PAGE_MAX)]
-Offset = Annotated[int, Query(ge=0, le=OFFSET_MAX)]
 
 
 async def _limit(request: Request, user_id: uuid.UUID, action: str, limit: int) -> None:

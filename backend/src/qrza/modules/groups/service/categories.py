@@ -11,6 +11,7 @@ import uuid
 from dataclasses import asdict
 
 from qrza.core.logging import get_logger
+from qrza.core.paging import split_page
 from qrza.modules.groups.domain.errors import (
     CategoryExistsError,
     CategoryNotFoundError,
@@ -31,8 +32,8 @@ def _category(row: repo.CategoryRow) -> Category:
 
 async def list_categories(scope: WorkspaceScope, page: Page) -> tuple[list[Category], int | None]:
     rows = await repo.list_active(scope.session, page.limit + 1, page.offset)
-    more = len(rows) > page.limit
-    return [_category(r) for r in rows[: page.limit]], page.offset + page.limit if more else None
+    found, following = split_page(rows, page.limit, page.offset)
+    return [_category(r) for r in found], following
 
 
 async def create_category(scope: WorkspaceScope, new: NewCategory) -> Category:
