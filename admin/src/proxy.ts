@@ -22,12 +22,10 @@ export function proxy(request: NextRequest): NextResponse {
 export const config = {
   matcher: [
     {
-      // Pages only: API routes, build assets and the favicon keep the static policy.
+      // Pages only: API routes, build assets and the favicon keep the static
+      // policy. Prefetches are matched too, so a nonce never comes from a
+      // header the client sent.
       source: "/((?!api/|_next/static|_next/image|favicon.ico).*)",
-      missing: [
-        { type: "header", key: "next-router-prefetch" },
-        { type: "header", key: "purpose", value: "prefetch" },
-      ],
     },
   ],
 };

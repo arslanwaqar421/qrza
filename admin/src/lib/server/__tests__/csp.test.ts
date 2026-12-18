@@ -87,3 +87,17 @@ describe("proxy", () => {
     expect(pattern.test("/favicon.ico")).toBe(false);
   });
 });
+
+describe("proxy on a prefetch", () => {
+  it("replaces a policy the client sent, so a page nonce never comes from the request", () => {
+    const response = proxy(
+      request("/sign-in", {
+        headers: { purpose: "prefetch", "content-security-policy": "script-src 'nonce-attacker'" },
+      }),
+    );
+    const forwarded = response.headers.get("x-middleware-request-content-security-policy");
+    expect(forwarded).not.toContain("attacker");
+    expect(forwarded).toBe(response.headers.get("content-security-policy"));
+    expect(proxyConfig.matcher[0]).not.toHaveProperty("missing");
+  });
+});
