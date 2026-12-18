@@ -10,6 +10,10 @@ the same 404 as for a workspace that does not exist):
   per user.
 - invitations: Owner and Admin create, list and revoke them. Creating is rate
   limited per workspace and per user, revoking per user.
+- ownership-transfers: the Owner offers ownership to an active member and may
+  cancel the offer; its target accepts (becoming Owner, the previous Owner
+  becoming Admin) or declines. ``pending`` shows the open offer to those two
+  only. Every write is rate limited per user; responses are never cached.
 
 /api/v1/invitations/accept joins the workspace of a token the caller holds. It
 is rate limited per user and per client IP, and every refusal is the same
@@ -19,6 +23,7 @@ whose own email is not verified.
 
 import uuid
 from datetime import UTC, datetime
+from typing import Literal
 
 from fastapi import APIRouter, Request, Response, status
 from redis.asyncio import Redis
@@ -36,10 +41,19 @@ from qrza.modules.membership.api.schemas import (
     InvitationResponse,
     MemberListResponse,
     MemberResponse,
+    OfferTransferRequest,
+    PendingTransferResponse,
+    TransferPersonResponse,
+    TransferResponse,
 )
 from qrza.modules.membership.domain.errors import MembershipError
-from qrza.modules.membership.domain.model import Invitation, Member, NewInvitation
-from qrza.modules.membership.service import invitations, members
+from qrza.modules.membership.domain.model import (
+    Invitation,
+    Member,
+    NewInvitation,
+    OwnershipTransfer,
+)
+from qrza.modules.membership.service import invitations, members, transfers
 from qrza.modules.tenancy.public import (
     Sessions,
     WorkspaceResponse,
@@ -57,11 +71,13 @@ INVITE_REVOKE_PER_USER = 60
 ROLE_CHANGE_PER_USER = 60
 MEMBER_REMOVE_PER_USER = 60
 LEAVE_PER_USER = 30
+TRANSFER_WRITES_PER_USER = 10
 # Per hour.
 INVITE_PER_WORKSPACE = 30
 HOUR = 3600
 
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+PRIVATE_NO_STORE = "private, no-store"
 
 
 async def _limit(request: Request, user_id: uuid.UUID, action: str, limit: int) -> None:
@@ -96,6 +112,19 @@ def _invitation(invitation: Invitation, now: datetime) -> InvitationResponse:
         expires_at=invitation.expires_at,
         created_by=invitation.created_by,
         created_at=invitation.created_at,
+    )
+
+
+def _transfer(transfer: OwnershipTransfer) -> TransferResponse:
+    return TransferResponse(
+        id=transfer.id,
+        workspace_id=transfer.workspace_id,
+        from_user=TransferPersonResponse(id=transfer.from_user_id, display_name=transfer.from_name),
+        to_user=TransferPersonResponse(id=transfer.to_user_id, display_name=transfer.to_name),
+        status=transfer.effective_status(datetime.now(UTC)),
+        expires_at=transfer.expires_at,
+        created_at=transfer.created_at,
+        responded_at=transfer.responded_at,
     )
 
 
@@ -204,6 +233,55 @@ async def revoke_invitation(
     except MembershipError as error:
         raise _api_error(error) from None
     return _invitation(revoked, datetime.now(UTC))
+
+
+# ---------------------------------------------------------------- ownership transfers
+
+_TRANSFERS = "/workspaces/{workspace_id}/ownership-transfers"
+
+
+@router.post(_TRANSFERS, status_code=status.HTTP_201_CREATED, response_model=TransferResponse)
+async def offer_ownership(
+    body: OfferTransferRequest, scope: WorkspaceSession, request: Request, response: Response
+) -> TransferResponse:
+    await _limit(request, scope.user_id, "ownership_transfer_offer", TRANSFER_WRITES_PER_USER)
+    try:
+        offered = await transfers.offer(scope, body.to_user_id)
+    except MembershipError as error:
+        raise _api_error(error) from None
+    response.headers["Cache-Control"] = PRIVATE_NO_STORE
+    return _transfer(offered)
+
+
+@router.get(f"{_TRANSFERS}/pending", response_model=PendingTransferResponse)
+async def pending_ownership_transfer(
+    scope: WorkspaceSession, response: Response
+) -> PendingTransferResponse:
+    found = await transfers.pending_transfer(scope)
+    response.headers["Cache-Control"] = PRIVATE_NO_STORE
+    return PendingTransferResponse(transfer=_transfer(found) if found else None)
+
+
+@router.post(f"{_TRANSFERS}/{{transfer_id}}/{{action}}", response_model=TransferResponse)
+async def respond_to_ownership_transfer(
+    transfer_id: uuid.UUID,
+    action: Literal["accept", "decline", "cancel"],
+    scope: WorkspaceSession,
+    request: Request,
+    response: Response,
+) -> TransferResponse:
+    await _limit(request, scope.user_id, f"ownership_transfer_{action}", TRANSFER_WRITES_PER_USER)
+    respond = {
+        "accept": transfers.accept,
+        "decline": transfers.decline,
+        "cancel": transfers.cancel,
+    }[action]
+    try:
+        ended = await respond(scope, transfer_id)
+    except MembershipError as error:
+        raise _api_error(error) from None
+    response.headers["Cache-Control"] = PRIVATE_NO_STORE
+    return _transfer(ended)
 
 
 @router.post("/invitations/accept", response_model=WorkspaceResponse)
