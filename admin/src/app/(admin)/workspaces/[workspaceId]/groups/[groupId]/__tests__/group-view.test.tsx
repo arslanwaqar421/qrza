@@ -8,7 +8,7 @@ import { group, GROUP_ID } from "@/lib/client/__tests__/group-fixture";
 import type { Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
 
-import { GroupView } from "../group-view";
+import { GroupShell, GroupView } from "../group-view";
 
 let search = "";
 vi.mock("next/navigation", () => ({
@@ -29,7 +29,9 @@ const URL_BASE = `/api/bff/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}`;
 function renderAs(ws: Workspace) {
   render(
     <WorkspaceContext.Provider value={{ workspace: ws, reload: vi.fn() }}>
-      <GroupView />
+      <GroupShell>
+        <GroupView />
+      </GroupShell>
     </WorkspaceContext.Provider>,
   );
 }
@@ -71,5 +73,58 @@ describe("group view", () => {
     renderAs(workspace({ role: "member" }));
     await screen.findByRole("heading", { name: "Hunza trip" });
     expect(calls[0].key).toBe(`GET ${URL_BASE}`);
+  });
+
+  it("lists the group's expenses and links to each one", async () => {
+    stubFetch({
+      [`GET ${URL_BASE}`]: () => Response.json(group()),
+      [`GET ${URL_BASE}/expenses?limit=200`]: () =>
+        Response.json({
+          items: [
+            {
+              id: "e1",
+              group_id: GROUP_ID,
+              status: "reversed",
+              title: "Dinner <b>",
+              amount: { amount: "12000.00", currency: "PKR" },
+              expense_date: "2026-12-17",
+              created_by: { id: "me", display_name: "Arslan" },
+            },
+          ],
+          next_offset: 200,
+        }),
+    });
+    renderAs(workspace());
+    const link = await screen.findByRole("link", { name: "Dinner <b>" });
+    expect(link.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/expenses/e1`);
+    expect(screen.getByText("PKR 12,000.00")).toBeTruthy();
+    expect(screen.getByText("(reversed)")).toBeTruthy();
+    expect(screen.getByText("Showing the first 200.")).toBeTruthy();
+  });
+
+  it("keeps oversight on expense links", async () => {
+    search = "view=oversight";
+    stubFetch({
+      [`GET ${URL_BASE}?oversight=true`]: () => Response.json(group()),
+      [`GET ${URL_BASE}/expenses?oversight=true&limit=200`]: () =>
+        Response.json({
+          items: [
+            {
+              id: "e1",
+              group_id: GROUP_ID,
+              status: "active",
+              title: "Fuel",
+              amount: { amount: "500.00", currency: "PKR" },
+              expense_date: "2026-12-17",
+              created_by: { id: "u2", display_name: null },
+            },
+          ],
+          next_offset: null,
+        }),
+    });
+    renderAs(workspace({ role: "admin" }));
+    const link = await screen.findByRole("link", { name: "Fuel" });
+    expect(link.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/expenses/e1?view=oversight`);
+    expect(screen.getByText("Former member")).toBeTruthy();
   });
 });

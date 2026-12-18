@@ -346,6 +346,47 @@ describe("/api/bff proxy", () => {
     expect(removed.status).toBe(204);
   });
 
+  it("forwards an expense ETag as If-Match and drops anything else", async () => {
+    const api = mockApi(() => json(200, {}, { etag: '"4"' }));
+    const cookies = { qrza_at: "a" };
+    const send = (ifMatch: string) =>
+      proxy.POST(
+        request("/api/bff/x/reverse", { method: "POST", cookies, headers: { ...WRITE, "if-match": ifMatch }, body: "{}" }),
+        params(["x", "reverse"]),
+      );
+    const sent = await send('"3"');
+    expect(sent.headers.get("etag")).toBe('"4"');
+    await send("*");
+    await send('"3", "4"');
+    const forwarded = api.requests.map((call) => new Headers(call.init.headers).get("if-match"));
+    expect(forwarded).toEqual(['"3"', null, null]);
+  });
+
+  it("forwards If-Match only on a write", async () => {
+    const api = mockApi(() => json(200, {}));
+    const cookies = { qrza_at: "a" };
+    await proxyGet(request("/api/bff/x", { cookies, headers: { "if-match": '"3"' } }), params(["x"]));
+    await proxy.DELETE(
+      request("/api/bff/x", { method: "DELETE", cookies, headers: { ...WRITE, "if-match": '"3"' } }),
+      params(["x"]),
+    );
+    await proxy.PATCH(
+      request("/api/bff/x", { method: "PATCH", cookies, headers: { ...WRITE, "if-match": '"3"' }, body: "{}" }),
+      params(["x"]),
+    );
+    await proxyPost(
+      request("/api/bff/x", { method: "POST", cookies, headers: { ...WRITE, "if-match": '"3"' }, body: "{}" }),
+      params(["x"]),
+    );
+    const forwarded = api.requests.map((call) => [call.method, new Headers(call.init.headers).get("if-match")]);
+    expect(forwarded).toEqual([
+      ["GET", null],
+      ["DELETE", null],
+      ["PATCH", null],
+      ["POST", '"3"'],
+    ]);
+  });
+
   it("has no PUT handler", () => {
     expect("PUT" in proxy).toBe(false);
   });

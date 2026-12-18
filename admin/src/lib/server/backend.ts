@@ -13,6 +13,8 @@ export interface BackendCall {
   accessToken?: string;
   body?: string;
   contentType?: string;
+  /** An expense ETag the change was based on, e.g. '"3"'. */
+  ifMatch?: string;
   /** The browser's request, for headers the API should see (client IP, user agent). */
   from?: NextRequest;
 }
@@ -22,6 +24,7 @@ export async function callBackend(call: BackendCall): Promise<Response> {
   const headers = new Headers({ Accept: "application/json" });
   if (call.accessToken) headers.set("Authorization", `Bearer ${call.accessToken}`);
   if (call.body !== undefined) headers.set("Content-Type", call.contentType ?? "application/json");
+  if (call.ifMatch) headers.set("If-Match", call.ifMatch);
   const userAgent = call.from?.headers.get("user-agent");
   if (userAgent) headers.set("User-Agent", userAgent.slice(0, 512));
   const requestId = call.from?.headers.get("x-request-id");
