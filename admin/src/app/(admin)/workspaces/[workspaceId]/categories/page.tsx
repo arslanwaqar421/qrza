@@ -27,7 +27,7 @@ export default function CategoriesPage() {
               <span
                 className="swatch"
                 aria-hidden="true"
-                style={{ background: HEX.test(category.color) ? category.color : "transparent" }}
+                style={{ backgroundColor: HEX.test(category.color) ? category.color : "transparent" }}
               />
               {category.name}
               {category.system && <span className="muted"> · built in</span>}

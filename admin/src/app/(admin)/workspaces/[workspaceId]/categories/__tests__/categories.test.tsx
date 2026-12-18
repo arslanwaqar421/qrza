@@ -38,7 +38,7 @@ describe("categories page", () => {
     await screen.findByText("Fuel");
     expect(screen.getByText("· built in")).toBeTruthy();
     const swatches = document.querySelectorAll<HTMLElement>(".swatch");
-    expect(swatches[1].style.background).toBe("transparent");
+    expect(swatches[1].style.backgroundColor).toBe("transparent");
     expect(screen.queryByRole("form", { name: "Add category" })).toBeNull();
   });
 
