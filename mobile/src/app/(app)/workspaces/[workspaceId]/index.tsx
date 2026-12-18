@@ -48,6 +48,16 @@ export default function WorkspaceHome() {
               <Row title="Currency" detail={workspace.base_currency} />
               <Row title="Payments" detail={policy?.label} />
             </View>
+            <Button
+              title="Members"
+              variant="secondary"
+              onPress={() =>
+                router.push({
+                  pathname: "/workspaces/[workspaceId]/members",
+                  params: { workspaceId: workspace.id },
+                })
+              }
+            />
             {canEditWorkspace(workspace) ? (
               <Button
                 title="Workspace settings"

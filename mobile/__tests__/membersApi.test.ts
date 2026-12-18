@@ -1,0 +1,140 @@
+import {
+  acceptInvitation,
+  canInvite,
+  canLeave,
+  canManageMember,
+  createInvitation,
+  grantableRoles,
+  inviteCodeFrom,
+  listMembers,
+  removeMember,
+  revokeInvitation,
+} from "../src/api/members";
+import type { Workspace } from "../src/api/workspaces";
+
+const mockAuthorized = jest.fn();
+jest.mock("../src/auth/session", () => ({
+  session: { authorized: (...args: unknown[]) => mockAuthorized(...args) },
+}));
+
+const CODE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123-_x";
+
+const workspace: Workspace = {
+  id: "w1",
+  type: "organization",
+  name: "Flat 4B",
+  description: null,
+  base_currency: "PKR",
+  settlement_policy: "automatic",
+  status: "active",
+  archived_at: null,
+  version: 1,
+  created_at: "2026-12-18T00:00:00Z",
+  updated_at: "2026-12-18T00:00:00Z",
+  role: "owner",
+};
+
+afterEach(() => mockAuthorized.mockReset());
+
+describe("members API", () => {
+  it("lists only active members", async () => {
+    mockAuthorized.mockResolvedValue({
+      items: [
+        { id: "u1", display_name: "Ayesha", role: "owner", status: "active" },
+        { id: "u2", display_name: "Bilal", role: "member", status: "left" },
+      ],
+      next_offset: null,
+    });
+    const found = await listMembers("w1");
+    expect(found.map((m) => m.id)).toEqual(["u1"]);
+    expect(mockAuthorized.mock.calls[0][0]).toBe("/workspaces/w1/members");
+    expect(mockAuthorized.mock.calls[0][1].query).toEqual({ limit: 200 });
+  });
+
+  it("follows next_offset pages, up to ten", async () => {
+    const active = (id: string) => ({ id, display_name: id, role: "member", status: "active" });
+    mockAuthorized
+      .mockResolvedValueOnce({ items: [active("u1")], next_offset: 200 })
+      .mockResolvedValueOnce({ items: [active("u2")], next_offset: null });
+    const found = await listMembers("w1");
+    expect(found.map((m) => m.id)).toEqual(["u1", "u2"]);
+    expect(mockAuthorized.mock.calls[1][1].query).toEqual({ limit: 200, offset: 200 });
+
+    mockAuthorized.mockReset();
+    mockAuthorized.mockResolvedValue({ items: [active("u")], next_offset: 1 });
+    expect(await listMembers("w1")).toHaveLength(10);
+    expect(mockAuthorized).toHaveBeenCalledTimes(10);
+  });
+
+  it("encodes ids in paths", async () => {
+    mockAuthorized.mockResolvedValue(undefined);
+    await removeMember("w/1", "../u");
+    expect(mockAuthorized).toHaveBeenCalledWith("/workspaces/w%2F1/members/..%2Fu", {
+      method: "DELETE",
+    });
+    await revokeInvitation("w1", "i?x");
+    expect(mockAuthorized).toHaveBeenLastCalledWith("/workspaces/w1/invitations/i%3Fx/revoke", {
+      method: "POST",
+    });
+  });
+
+  it("creates invitations and accepts codes", async () => {
+    mockAuthorized.mockResolvedValue({});
+    await createInvitation("w1", { kind: "link", role: "member", expires_in_days: 7 });
+    expect(mockAuthorized).toHaveBeenLastCalledWith("/workspaces/w1/invitations", {
+      method: "POST",
+      body: { kind: "link", role: "member", expires_in_days: 7 },
+    });
+    await acceptInvitation(CODE);
+    expect(mockAuthorized).toHaveBeenLastCalledWith("/invitations/accept", {
+      method: "POST",
+      body: { token: CODE },
+    });
+  });
+});
+
+describe("role rules", () => {
+  it("matches the backend's matrix", () => {
+    expect(grantableRoles("owner")).toEqual(["admin", "member", "viewer"]);
+    expect(grantableRoles("admin")).toEqual(["member", "viewer"]);
+    expect(grantableRoles("member")).toEqual([]);
+    expect(canManageMember("owner", "admin")).toBe(true);
+    expect(canManageMember("owner", "owner")).toBe(false);
+    expect(canManageMember("admin", "admin")).toBe(false);
+    expect(canManageMember("admin", "viewer")).toBe(true);
+    expect(canManageMember("member", "viewer")).toBe(false);
+  });
+
+  it("offers invitations only in active organization workspaces", () => {
+    expect(canInvite(workspace)).toBe(true);
+    expect(canInvite({ ...workspace, type: "personal" })).toBe(false);
+    expect(canInvite({ ...workspace, status: "archived" })).toBe(false);
+    expect(canInvite({ ...workspace, role: "member" })).toBe(false);
+  });
+
+  it("lets everyone but the Owner leave an organization workspace", () => {
+    expect(canLeave(workspace)).toBe(false);
+    expect(canLeave({ ...workspace, role: "viewer" })).toBe(true);
+    expect(canLeave({ ...workspace, role: "viewer", type: "personal" })).toBe(false);
+    expect(canLeave({ ...workspace, role: "viewer", status: "archived" })).toBe(false);
+  });
+});
+
+describe("inviteCodeFrom", () => {
+  it("takes the code alone or out of the shared message", () => {
+    expect(inviteCodeFrom(`  ${CODE}\n`)).toBe(CODE);
+    expect(inviteCodeFrom(`Join Flat 4B on QRZA. Enter: ${CODE}.`)).toBe(CODE);
+  });
+
+  it("takes the last code when there are several", () => {
+    const other = CODE.replace("a", "b");
+    expect(inviteCodeFrom(`${other} ${CODE}`)).toBe(CODE);
+  });
+
+  it("refuses text without a code", () => {
+    expect(inviteCodeFrom("hello")).toBeNull();
+    expect(inviteCodeFrom(CODE.slice(1))).toBeNull();
+    expect(inviteCodeFrom(`${CODE}x`)).toBeNull();
+    expect(inviteCodeFrom(`${CODE} ${"y".repeat(2000)}`)).toBeNull();
+  });
+});

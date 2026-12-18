@@ -59,6 +59,7 @@ export default function Home() {
         </View>
       </Loadable>
       <Button title="New workspace" onPress={() => router.push("/workspaces/new")} />
+      <Button title="Join with a code" variant="secondary" onPress={() => router.push("/join")} />
     </Screen>
   );
 }
