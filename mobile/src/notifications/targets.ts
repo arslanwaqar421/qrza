@@ -1,0 +1,54 @@
+/**
+ * Which screen a notification opens, from the ids it carries and nothing else
+ * (pushes carry no personal text). Every id is checked to be a UUID before it
+ * goes into a route, so a payload can't steer the app anywhere unexpected.
+ */
+
+import type { Href } from "expo-router";
+
+import type { UnreadCount } from "../api/notifications";
+import { isUuid } from "../data/ids";
+
+export type NotificationRef = {
+  workspace_id?: unknown;
+  entity_type?: unknown;
+  entity_id?: unknown;
+};
+
+/** The notifications inbox: where anything without a usable target goes. */
+export const INBOX: Href = "/notifications";
+
+export function targetFor(ref: NotificationRef | null | undefined): Href {
+  const workspaceId = ref?.workspace_id;
+  if (!isUuid(workspaceId)) return INBOX;
+  const entityId = ref?.entity_id;
+  if (isUuid(entityId)) {
+    if (ref?.entity_type === "settlement") {
+      return {
+        pathname: "/workspaces/[workspaceId]/payments/[settlementId]",
+        params: { workspaceId, settlementId: entityId },
+      };
+    }
+    if (ref?.entity_type === "expense") {
+      return {
+        pathname: "/workspaces/[workspaceId]/expenses/[expenseId]",
+        params: { workspaceId, expenseId: entityId },
+      };
+    }
+  }
+  return { pathname: "/workspaces/[workspaceId]", params: { workspaceId } };
+}
+
+/** The notification id a push carries, when it is a UUID. */
+export function notificationIdOf(data: unknown): string | null {
+  if (typeof data !== "object" || data === null) return null;
+  const id = (data as { notification_id?: unknown }).notification_id;
+  return isUuid(id) ? id : null;
+}
+
+/** The unread count as shown: nothing at zero, "99+" past 99. */
+export function unreadText(count: UnreadCount | undefined): string | null {
+  if (!count) return null;
+  if (count.more) return "99+";
+  return count.count > 0 ? String(count.count) : null;
+}

@@ -245,6 +245,59 @@ describe("Session", () => {
     expect(store.value).toBeNull();
   });
 
+  it("runs sign-out tasks with a live token before telling the API", async () => {
+    const order: string[] = [];
+    const { session } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      order.push(path);
+      return undefined;
+    });
+    const task = jest.fn(async (token: string | null) => {
+      order.push(`task:${token}`);
+    });
+    session.onSignOut(task);
+    await session.signIn("a@example.com", "pw");
+    await session.signOut();
+    await session.lastRevoke;
+    expect(order).toEqual(["task:access-1", "/auth/logout"]);
+  });
+
+  it("runs sign-out tasks without a token offline, and ignores their failures", async () => {
+    const { session, advance, store } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      throw new NetworkError();
+    });
+    const tokensSeen: (string | null)[] = [];
+    session.onSignOut(async (token) => {
+      tokensSeen.push(token);
+      throw new Error("boom");
+    });
+    await session.signIn("a@example.com", "pw");
+    advance(900_000);
+    await session.signOut();
+    await session.lastRevoke;
+    expect(tokensSeen).toEqual([null]);
+    expect(session.getState()).toEqual({ status: "signedOut" });
+    expect(store.value).toBeNull();
+  });
+
+  it("runs sign-out tasks without a token after signing out everywhere, and stops when removed", async () => {
+    const { session } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      return undefined;
+    });
+    const task = jest.fn(async () => {});
+    const stop = session.onSignOut(task);
+    await session.signIn("a@example.com", "pw");
+    await session.signOutEverywhere();
+    expect(task).toHaveBeenCalledWith(null);
+    stop();
+    await session.signIn("a@example.com", "pw");
+    await session.signOut();
+    await session.lastRevoke;
+    expect(task).toHaveBeenCalledTimes(1);
+  });
+
   it("signs out everywhere only after the API confirms", async () => {
     let statusDuringCall: string | undefined;
     const { session, store, calls } = setup(({ path }) => {

@@ -1,4 +1,4 @@
-import { linkHost, withAppLinks } from "../app.config";
+import { easProjectId, linkHost, withAppLinks, withEasProject } from "../app.config";
 import { resolveApiUrl } from "../src/config";
 
 describe("resolveApiUrl", () => {
@@ -54,4 +54,27 @@ describe("app links", () => {
       expect(() => linkHost(value)).toThrow("QRZA_APP_LINK_HOST");
     },
   );
+});
+
+describe("EAS project id", () => {
+  const base = { name: "QRZA", slug: "qrza", extra: { other: 1 } };
+
+  it("leaves the config alone without one", () => {
+    expect(easProjectId(undefined)).toBeNull();
+    expect(easProjectId(" ")).toBeNull();
+    expect(withEasProject(base, null)).toEqual(base);
+  });
+
+  it("sets extra.eas.projectId and keeps the rest", () => {
+    const id = easProjectId(" 3F2504E0-4F89-41D3-9A0C-0305E82C3301 ");
+    expect(id).toBe("3f2504e0-4f89-41d3-9a0c-0305e82c3301");
+    expect(withEasProject(base, id).extra).toEqual({
+      other: 1,
+      eas: { projectId: "3f2504e0-4f89-41d3-9a0c-0305e82c3301" },
+    });
+  });
+
+  it.each(["not-a-uuid", "3f2504e0-4f89-41d3-9a0c", "../x"])("refuses %p", (value) => {
+    expect(() => easProjectId(value)).toThrow("QRZA_EAS_PROJECT_ID");
+  });
 });

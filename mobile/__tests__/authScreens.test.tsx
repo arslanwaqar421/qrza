@@ -10,6 +10,7 @@ const mockSession = (() => {
   const listeners = new Set<() => void>();
   return {
     getState: () => state,
+    onSignOut: () => () => {},
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => {

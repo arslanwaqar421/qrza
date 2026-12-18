@@ -1,0 +1,99 @@
+/**
+ * The signed-in user's notifications, push devices and notification
+ * preferences (/api/v1/me/...).
+ */
+
+import { session } from "../auth/session";
+import { request, segment } from "./http";
+import type { Page } from "./paging";
+
+export type NotificationCategory =
+  | "expense_added"
+  | "expense_changed"
+  | "settlement_pending"
+  | "settlement_confirmed"
+  | "settlement_rejected"
+  | "invitation"
+  | "role_changed"
+  | "ownership_transfer"
+  | "security"
+  | "recurring_failed";
+
+/**
+ * One notification. `title` and `body` are plain text from fixed templates:
+ * shown as text, never as markup.
+ */
+export type AppNotification = {
+  id: string;
+  workspace_id: string | null;
+  category: string;
+  title: string;
+  body: string;
+  entity_type: string | null;
+  entity_id: string | null;
+  data: Record<string, unknown>;
+  read_at: string | null;
+  created_at: string;
+};
+
+/** Unread notifications; `count` stops at 99 and `more` says there are more. */
+export type UnreadCount = { count: number; more: boolean };
+
+/** One page of the inbox. */
+export const NOTIFICATION_PAGE_LIMIT = 50;
+
+/** The newest notifications across workspaces, a page at a time. */
+export function listNotifications(
+  signal?: AbortSignal,
+  offset = 0,
+  limit = NOTIFICATION_PAGE_LIMIT,
+): Promise<Page<AppNotification>> {
+  return session.authorized<Page<AppNotification>>("/me/notifications", {
+    query: offset ? { limit, offset } : { limit },
+    signal,
+  });
+}
+
+export function unreadCount(signal?: AbortSignal): Promise<UnreadCount> {
+  return session.authorized<UnreadCount>("/me/notifications/unread-count", { signal });
+}
+
+export function markNotificationRead(notificationId: string): Promise<void> {
+  return session.authorized<void>(`/me/notifications/${segment(notificationId)}/read`, {
+    method: "POST",
+  });
+}
+
+export function markAllNotificationsRead(): Promise<void> {
+  return session.authorized<void>("/me/notifications/read-all", { method: "POST" });
+}
+
+export type PushPlatform = "ios" | "android";
+
+export type PushDevice = {
+  id: string;
+  platform: string;
+  app_version: string;
+  created_at: string;
+};
+
+/** Register this phone's Expo push token for the current sign-in. */
+export function registerPushDevice(body: {
+  expo_push_token: string;
+  platform: PushPlatform;
+  app_version: string;
+}): Promise<PushDevice> {
+  return session.authorized<PushDevice>("/me/push-devices", { method: "POST", body });
+}
+
+/**
+ * Remove a push device with a given access token. It is called while signing
+ * out, after the session has already ended on this phone, so it can't go
+ * through `session.authorized`.
+ */
+export function removePushDevice(deviceId: string, accessToken: string): Promise<void> {
+  return request<void>(`/me/push-devices/${segment(deviceId)}`, {
+    method: "DELETE",
+    accessToken,
+  });
+}
