@@ -29,6 +29,7 @@ from qrza.core.logging import get_logger
 
 KEY_PREFIX = "qrza:rl"
 IPV6_CLIENT_PREFIX = 64
+TOO_MANY_REQUESTS = 429
 
 # Give one hit back, only if its window has not expired meanwhile (a DECR on a
 # missing key would create one with no expiry).
@@ -86,6 +87,20 @@ async def enforce(redis: "Redis", rules: Sequence[RateRule]) -> None:
     await _count(redis, rules)
 
 
+async def within_limits(redis: "Redis", rules: Sequence[RateRule]) -> bool:
+    """Count one hit against every rule, as ``enforce`` does, but answer False instead
+    of raising 429 when any is over (503 still, if Redis is down). For limits whose
+    refusal must not show: a 429 keyed on someone else's identifier would let anyone
+    use up their budget and lock them out."""
+    try:
+        await _count(redis, rules)
+    except ApiError as error:
+        if error.status != TOO_MANY_REQUESTS:
+            raise
+        return False
+    return True
+
+
 async def reserve(redis: "Redis", rule: RateRule) -> Reservation:
     """Count one hit against rule, as ``enforce`` does; when it is over the limit the
     hit is given back before 429 is raised, so refused attempts count for nothing."""
@@ -125,7 +140,7 @@ async def _count(
             for key in keys:
                 await refund(redis, Reservation(key))
         raise ApiError(
-            429,
+            TOO_MANY_REQUESTS,
             "rate_limited",
             "Too many requests. Try again later.",
             headers={"Retry-After": str(retry_after)},

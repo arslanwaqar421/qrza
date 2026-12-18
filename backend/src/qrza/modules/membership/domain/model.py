@@ -49,3 +49,25 @@ class IssuedInvitation:
 
     invitation: Invitation
     token: str
+
+
+@dataclass(frozen=True, slots=True)
+class OwnershipTransfer:
+    """An offer of a workspace's ownership from its Owner to one active member."""
+
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    from_user_id: uuid.UUID
+    from_name: str | None
+    to_user_id: uuid.UUID
+    to_name: str | None
+    status: str
+    expires_at: datetime
+    created_at: datetime
+    responded_at: datetime | None
+
+    def effective_status(self, now: datetime) -> str:
+        """'expired' for a pending transfer past its expiry, stored or not."""
+        if self.status == "pending" and self.expires_at <= now:
+            return "expired"
+        return self.status

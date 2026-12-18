@@ -5,6 +5,9 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from qrza.core.mail import plain_address
+from qrza.modules.auth.api.schemas import RegisterRequest
+
 
 class _DownRedis:
     def pipeline(self, transaction: bool = True) -> Any:
@@ -31,6 +34,50 @@ def test_register_rejects_bad_input(client: TestClient, body: dict[str, Any]) ->
     assert response.status_code == 422
     assert response.json()["code"] == "validation_failed"
     assert "x" * 9 not in response.text  # passwords are not echoed back
+
+
+# Addresses the mailer refuses, or that need SMTPUTF8: no account may have one,
+# or it could never get a verification or reset mail.
+_UNMAILABLE_EMAILS = [
+    "a,b@example.com",
+    "a;b@example.com",
+    "a<b@example.com",
+    "a>b@example.com",
+    'a"b@example.com',
+    "a(b)@example.com",
+    "a)b@example.com",
+    "\u00e9t\u00e9@example.com",
+    "a\u0430@example.com",  # Cyrillic a
+]
+
+
+@pytest.mark.parametrize("email", _UNMAILABLE_EMAILS)
+def test_register_refuses_addresses_the_mailer_cannot_send_to(
+    client: TestClient, email: str
+) -> None:
+    response = client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": "x" * 12, "display_name": "A"},
+    )
+    assert (response.status_code, response.json()["code"]) == (422, "validation_failed")
+    assert response.json()["errors"][0]["pointer"] == "email"
+
+
+@pytest.mark.parametrize("email", _UNMAILABLE_EMAILS)
+def test_forgot_refuses_addresses_the_mailer_cannot_send_to(client: TestClient, email: str) -> None:
+    # Refused before the rate limits or any lookup.
+    client.app.state.redis = _DownRedis()  # type: ignore[attr-defined]
+    response = client.post("/api/v1/auth/password/forgot", json={"email": email})
+    assert (response.status_code, response.json()["code"]) == (422, "validation_failed")
+    assert response.json()["errors"][0]["pointer"] == "email"
+
+
+@pytest.mark.parametrize(
+    "email", ["a.b+tag@example.com", "o'brien@example.co.uk", "x_y-z@sub.example.org"]
+)
+def test_addresses_sign_up_accepts_are_ones_the_mailer_sends_to(email: str) -> None:
+    body = RegisterRequest(email=email, password="x" * 12, display_name="A")
+    assert plain_address(body.email) == email
 
 
 # As JSON text, so a lone surrogate can be sent at all.
