@@ -25,6 +25,8 @@ x-backend: &backend
     QRZA_DATABASE_URL: postgresql+asyncpg://qrza_app:${QRZA_DATABASE_APP_PASSWORD:-qrza-app-local}@pgbouncer:6432/${POSTGRES_DB:-qrza}
     QRZA_REDIS_URL: redis://redis:6379/0
     QRZA_S3_ENDPOINT_URL: http://rustfs:9000
+    # Presigned upload and download URLs must reach RustFS from the host, not the network.
+    QRZA_S3_PUBLIC_URL: ${QRZA_S3_PUBLIC_URL:-http://localhost:9000}
     QRZA_S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-qrza-local}
     QRZA_S3_SECRET_KEY: ${RUSTFS_SECRET_KEY:-qrza-local-secret}
     QRZA_S3_BUCKET: ${QRZA_S3_BUCKET:-qrza-local}

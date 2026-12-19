@@ -12,6 +12,7 @@ from typing import Any
 
 from celery import Celery, Task
 from celery.signals import worker_init
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 
 from qrza.core.config import get_settings
 from qrza.core.db import (
@@ -31,6 +32,8 @@ from qrza.core.mail import (
     SmtpSender,
 )
 from qrza.core.push import ExpoPushClient, PushTransientError
+from qrza.core.storage import S3ObjectStorage, StorageError
+from qrza.modules.attachments.public import CHECK_QUEUE, CHECK_TASK, CheckRequest, check_upload
 from qrza.modules.notifications.public import DELIVER_TASK, DELIVERY_QUEUE, deliver
 
 QUEUES = ("critical", "notifications", "files", "reports", "scheduled")
@@ -53,6 +56,7 @@ celery_app.conf.update(
     task_routes={
         SEND_EMAIL_TASK: {"queue": MAIL_QUEUE},
         DELIVER_TASK: {"queue": DELIVERY_QUEUE},
+        CHECK_TASK: {"queue": CHECK_QUEUE},
     },
 )
 
@@ -180,6 +184,75 @@ def deliver_notification(self: Task[..., None], notification_id: str, user_id: s
             exc=error,
             countdown=mail_retry_countdown(retries),
             max_retries=PUSH_MAX_RETRIES,
+            **hidden,
+        ) from None
+
+
+# Retries of an upload check after object storage or the database failed in a
+# way that may pass (same backoff as mail).
+CHECK_MAX_RETRIES = 5
+CHECK_RETRYABLE: tuple[type[BaseException], ...] = (
+    StorageError,
+    OperationalError,
+    InterfaceError,
+    OSError,
+)
+
+
+class TransientCheckError(RuntimeError):
+    """A database failure of an upload check, by type only, for Celery's retry."""
+
+
+def _check_retryable(error: BaseException) -> bool:
+    """Storage errors, and database errors of the connection or server rather
+    than of the statement (a dropped connection, a restart, a pooler hiccup)."""
+    if isinstance(error, CHECK_RETRYABLE):
+        return True
+    return isinstance(error, DBAPIError) and error.connection_invalidated
+
+
+def _reason(error: BaseException) -> str:
+    # A storage error carries only a code; a database error's text can carry SQL.
+    return str(error) if isinstance(error, StorageError) else type(error).__name__
+
+
+async def _check(request: CheckRequest) -> None:
+    engine = create_engine(settings)
+    try:
+        await check_upload(
+            create_session_factory(engine), S3ObjectStorage.from_settings(settings), request
+        )
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(name=CHECK_TASK, bind=True, max_retries=CHECK_MAX_RETRIES, ignore_result=True)
+def check_uploaded_file(
+    self: Task[..., None], file_id: str, user_id: str, workspace_id: str
+) -> None:
+    """Check one uploaded file as its uploader and mark it ready or quarantined
+    (queued by the API once the upload's completion committed). Storage errors
+    and transient database errors are retried with backoff; after the last one
+    the file stays uploaded and completing it again queues a new check. Only
+    ids travel, hidden all the same.
+    """
+    request = CheckRequest(uuid.UUID(file_id), uuid.UUID(user_id), uuid.UUID(workspace_id))
+    retries: int = self.request.retries
+    try:
+        asyncio.run(_check(request))
+    except Exception as error:
+        if not _check_retryable(error):
+            raise
+        reason = _reason(error)
+        if retries >= CHECK_MAX_RETRIES:
+            log.error("upload_check_gave_up", error=reason, attempts=retries + 1)
+            return
+        log.warning("upload_check_retrying", error=reason, attempt=retries + 1)
+        hidden: dict[str, Any] = {"argsrepr": "()", "kwargsrepr": "{...}"}
+        raise self.retry(
+            exc=error if isinstance(error, StorageError) else TransientCheckError(reason),
+            countdown=mail_retry_countdown(retries),
+            max_retries=CHECK_MAX_RETRIES,
             **hidden,
         ) from None
 

@@ -60,6 +60,20 @@ defaults to `local`. Staging and production also need, among others:
   more than an hour ahead is refused at startup.
 - `QRZA_REDIS_URL` with a password (`redis://:password@host:6379/0`).
 - `QRZA_S3_ACCESS_KEY`, `QRZA_S3_SECRET_KEY`: the local defaults are refused.
+- `QRZA_S3_PUBLIC_URL`: the https base (scheme, host, port) of object storage
+  as phones and browsers reach it, used in the presigned upload and download
+  URLs. Leave it unset when `QRZA_S3_ENDPOINT_URL` is itself that https address;
+  set it when the API reaches storage at an internal address. The bucket's
+  CORS must allow the admin origin to POST uploads from a browser. The URL
+  must be https when deployed (staging and production refuse anything else). The
+  reverse proxy in front of RustFS should add `X-Content-Type-Options: nosniff`
+  to every response, so browsers never guess a download's type. Clients
+  upload under `uploads/` and the worker copies each file out of there before
+  checking it; `python -m qrza.cli bootstrap-storage` sets a lifecycle rule
+  that expires `uploads/` after a day (if the storage does not support
+  lifecycle rules it logs a warning, and leftovers must be cleaned by hand).
+  Known follow-up: expired or never-completed upload rows in `qrza.files` are
+  not deleted yet; no maintenance job removes them.
 - `QRZA_TRUSTED_PROXY_IPS`: the reverse proxies (addresses or networks, comma
   separated) whose `X-Forwarded-For` gunicorn trusts. Empty trusts none; `*` is
   refused.

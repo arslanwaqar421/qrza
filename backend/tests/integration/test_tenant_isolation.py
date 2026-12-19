@@ -70,6 +70,10 @@ DEFINER_EXECUTE = {
     "app.group_is_writable": "Policies and guards: a group of this workspace is not archived.",
     "app.workspace_is_writable": "Policies and guards: this workspace is not archived.",
     "app.group_profiles": "Co-participants' id and display_name, for groups the caller can see.",
+    "app.workspace_file_bytes": (
+        "Upload quota: one total of the current workspace's live file sizes, for its"
+        " Owners, Admins and Members only; no row or uploader."
+    ),
     "app.current_user_profile": "The caller's own profile, which column privileges hide.",
     "app.membership_ended": (
         "Participant policies, from a trigger only: someone's membership of the current"
@@ -136,6 +140,7 @@ DEFINER_EXECUTE = {
 # Reports have no user and never sign anyone in.
 NOT_FOR_REPORTS = {
     "app.is_active_member",
+    "app.workspace_file_bytes",
     "app.membership_ended",
     "app.invitation_acceptable",
     "app.invitation_accepted_now",
@@ -427,6 +432,8 @@ OWNER_ROWS = (
     "INSERT INTO qrza.ownership_transfers (id, workspace_id, from_user_id, to_user_id,"
     " expires_at) VALUES (gen_random_uuid(), :ws, :me, :ali, now() + interval '7 days')",
     "UPDATE qrza.ownership_transfers SET status = 'cancelled' WHERE workspace_id = :ws",
+    "INSERT INTO qrza.files (workspace_id, purpose, content_type, size_bytes)"
+    " VALUES (:ws, 'expense_receipt', 'image/jpeg', 1024)",
 )
 
 
@@ -554,6 +561,7 @@ async def test_every_table_has_rows_for_each_tenant(
         "notifications",
         "notification_preferences",
         "push_devices",
+        "files",
     }
     for t in world.values():
         async with seed.connect() as conn:
@@ -922,6 +930,13 @@ INSERTS = {
         " 'android', '2.0')",
         {"actor": DENIED, "parent": DENIED},
         lambda t: {"uid": t.owner, "sid": t.session},
+    ),
+    # The guard sets the uploader to the caller; only Owners, Admins and Members of
+    # the current workspace upload, into it.
+    "files": InsertCase(
+        "INSERT INTO qrza.files (workspace_id, purpose, content_type, size_bytes)"
+        " VALUES (:ws, 'settlement_proof', 'image/png', 2048)",
+        {"actor": DENIED, "workspace": DENIED},
     ),
 }
 NOT_INSERTED = {
