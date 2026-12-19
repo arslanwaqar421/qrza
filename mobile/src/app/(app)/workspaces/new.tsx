@@ -2,7 +2,7 @@ import { Stack, useRouter } from "expo-router";
 import { useRef, useState } from "react";
 import { AccessibilityInfo, StyleSheet, Text } from "react-native";
 
-import { messageFor } from "../../../api/errors";
+import { ApiError, messageFor } from "../../../api/errors";
 import {
   createWorkspace,
   CURRENCIES,
@@ -15,12 +15,14 @@ import {
   workspaceDescriptionError,
   workspaceNameError,
 } from "../../../data/workspaceForm";
+import { useSession } from "../../../auth/useSession";
 import { Button } from "../../../ui/Button";
 import { Choice } from "../../../ui/Choice";
 import { Notice } from "../../../ui/Notice";
 import { Screen } from "../../../ui/Screen";
 import { TextField } from "../../../ui/TextField";
 import { colors } from "../../../ui/theme";
+import { VerifyEmailBanner } from "../../../ui/VerifyEmailBanner";
 
 const CURRENCY_OPTIONS = CURRENCIES.map((code) => ({ value: code, label: code }));
 
@@ -33,7 +35,10 @@ export default function NewWorkspace() {
   const [errors, setErrors] = useState<{ name?: string; description?: string }>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [needsVerifiedEmail, setNeedsVerifiedEmail] = useState(false);
   const inFlight = useRef(false);
+  const state = useSession();
+  const email = state.status === "signedIn" ? state.user.email : null;
 
   async function submit() {
     if (inFlight.current) return;
@@ -43,6 +48,7 @@ export default function NewWorkspace() {
     };
     setErrors(found);
     setNotice(null);
+    setNeedsVerifiedEmail(false);
     if (found.name || found.description) {
       AccessibilityInfo.announceForAccessibility((found.name ?? found.description) as string);
       return;
@@ -58,6 +64,14 @@ export default function NewWorkspace() {
       });
       router.replace({ pathname: "/workspaces/[workspaceId]", params: { workspaceId: created.id } });
     } catch (error) {
+      if (error instanceof ApiError && error.code === "email_not_verified" && email) {
+        // The API creates workspaces only for a verified email address.
+        setNeedsVerifiedEmail(true);
+        AccessibilityInfo.announceForAccessibility("Verify your email to create a workspace.");
+        inFlight.current = false;
+        setBusy(false);
+        return;
+      }
       const message = messageFor(error);
       setNotice(message);
       AccessibilityInfo.announceForAccessibility(message);
@@ -73,6 +87,9 @@ export default function NewWorkspace() {
         A workspace holds the groups and people you share expenses with, like a family or a flat.
       </Text>
       <Notice message={notice} />
+      {needsVerifiedEmail && email ? (
+        <VerifyEmailBanner email={email} purpose="create a workspace" />
+      ) : null}
       <TextField
         label="Name"
         value={name}

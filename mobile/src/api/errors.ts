@@ -121,6 +121,7 @@ const MESSAGES = new Map<string, string>(
       "This invitation was sent to another email address. Sign in with that address to answer it.",
     already_workspace_member:
       "You're already a member of this workspace. Ask a group manager to add you to the group.",
+    invalid_current_password: "The current password is incorrect.",
     // Not an API code: the add-expense screen's name for idempotency_key_reused.
     expense_already_saved:
       "An expense from this screen was already saved. Check the group's expenses before adding another.",

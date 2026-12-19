@@ -14,13 +14,20 @@ export type Account = {
   display_name: string;
   email_verified_at: string | null;
   last_active_workspace_id: string | null;
+  /**
+   * Null until the person has finished the first-run welcome. Only the full
+   * profile (GET /me) carries it; a sign-in answer leaves it out.
+   */
+  onboarding_completed_at?: string | null;
 };
+
+export type Locale = "en" | "ur";
 
 export type SignInResponse = TokenResponse & { user: Account };
 
 export type Profile = Account & {
   phone_e164: string | null;
-  locale: string;
+  locale: Locale;
   onboarding_completed_at: string | null;
   created_at: string;
   updated_at: string;

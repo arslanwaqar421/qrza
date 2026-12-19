@@ -1,8 +1,9 @@
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import { canCreateGroup, listGroups } from "../../../../api/groups";
+import { rememberWorkspace } from "../../../../api/profile";
 import { canEditWorkspace, getWorkspace, ROLE_LABELS } from "../../../../api/workspaces";
 import { useQuery } from "../../../../data/useQuery";
 import { POLICY_OPTIONS } from "../../../../data/workspaceForm";
@@ -29,6 +30,15 @@ export default function WorkspaceHome() {
   const workspace = query.data;
   const groups = groupsQuery.data ?? [];
   const policy = POLICY_OPTIONS.find((option) => option.value === workspace?.settlement_policy);
+  const openedId = workspace?.id;
+
+  // Once the workspace has loaded (so it is really one of the person's), it is
+  // the one the app opens next time, also when coming back to it from another.
+  useFocusEffect(
+    useCallback(() => {
+      if (openedId) void rememberWorkspace(openedId).catch(() => undefined);
+    }, [openedId]),
+  );
 
   return (
     <Screen>

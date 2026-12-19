@@ -107,6 +107,25 @@ export class Session {
   }
 
   /**
+   * Forget the access token, so the next request refreshes first. After a
+   * password change the API stops accepting it; the refresh token stays valid.
+   */
+  expireAccessToken(): void {
+    this.access = null;
+  }
+
+  /**
+   * Take in a profile the API just answered with (GET or PATCH /me). One for
+   * anyone but the person signed in now (an answer that arrived after a
+   * sign-out and a new sign-in) is dropped.
+   */
+  acceptProfile(profile: Profile): void {
+    if (this.state.status !== "signedIn" || !isAccount(profile)) return;
+    if (profile.id !== this.state.user.id) return;
+    this.updateUser(toAccount(profile));
+  }
+
+  /**
    * Read the signed-in person's profile again, for example once their email
    * is verified. A profile that arrives after the session changed is dropped.
    */
@@ -468,6 +487,7 @@ function toAccount(profile: Profile): Account {
     display_name: profile.display_name,
     email_verified_at: profile.email_verified_at,
     last_active_workspace_id: profile.last_active_workspace_id,
+    onboarding_completed_at: profile.onboarding_completed_at,
   };
 }
 

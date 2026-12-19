@@ -1,4 +1,4 @@
-import { Stack } from "expo-router";
+import { Stack, useRouter } from "expo-router";
 import { useState } from "react";
 import { Alert, StyleSheet, Text, View } from "react-native";
 
@@ -13,6 +13,7 @@ import { colors, space } from "../../ui/theme";
 const EVERYWHERE_FAILED = "Couldn't sign out your other devices. Check your connection and try again.";
 
 export default function Account() {
+  const router = useRouter();
   const state = useSession();
   const [busy, setBusy] = useState<"signOut" | "everywhere" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -56,6 +57,18 @@ export default function Account() {
         {user.email ? <Text style={styles.muted}>{user.email}</Text> : null}
       </View>
       <Notice message={notice} />
+      <Button
+        title="Edit profile"
+        variant="secondary"
+        disabled={busy !== null}
+        onPress={() => router.push("/profile")}
+      />
+      <Button
+        title="Change password"
+        variant="secondary"
+        disabled={busy !== null}
+        onPress={() => router.push("/change-password")}
+      />
       <Button
         title="Sign out"
         variant="secondary"
