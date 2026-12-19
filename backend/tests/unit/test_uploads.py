@@ -168,6 +168,11 @@ class StubClient:
         if self.copy_error is not None:
             raise self.copy_error
 
+    def put_object(self, **kwargs: Any) -> None:
+        self.calls.append(("put_object", kwargs))
+        if self.copy_error is not None:
+            raise self.copy_error
+
     def head_object(self, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(("head_object", kwargs))
         return {"ContentLength": 104, "ContentType": "image/png", "ETag": '"abc"'}
@@ -185,20 +190,28 @@ class Body:
         self.closed = True
 
 
-UPLOADS_RULE = {
+LIFECYCLE = {
     "Rules": [
         {
             "ID": "expire-uploads",
             "Filter": {"Prefix": "uploads/"},
             "Status": "Enabled",
             "Expiration": {"Days": 1},
-        }
+        },
+        {
+            "ID": "expire-exports",
+            "Filter": {"Prefix": "exports/"},
+            "Status": "Enabled",
+            "Expiration": {"Days": 1},
+        },
     ]
 }
 
 
 @pytest.mark.parametrize("exists", [True, False])
-def test_the_bucket_expires_leftover_uploads_after_a_day(settings: Settings, exists: bool) -> None:
+def test_the_bucket_expires_leftover_uploads_and_exports_after_a_day(
+    settings: Settings, exists: bool
+) -> None:
     client = StubClient(exists=exists)
     assert ensure_bucket(settings, client) is not exists  # type: ignore[arg-type]
     names = [name for name, _ in client.calls]
@@ -208,7 +221,7 @@ def test_the_bucket_expires_leftover_uploads_after_a_day(settings: Settings, exi
     assert names == expected
     assert client.calls[-1][1] == {
         "Bucket": settings.s3_bucket,
-        "LifecycleConfiguration": UPLOADS_RULE,
+        "LifecycleConfiguration": LIFECYCLE,
     }
 
 
@@ -254,6 +267,26 @@ def test_reading_a_prefix_closes_the_body() -> None:
     assert stored.read_prefix("ws/a/b", 4) == b"\x89PNG"
     assert client.body.closed
     assert client.calls == [("get_object", {"Bucket": "b", "Key": "ws/a/b", "Range": "bytes=0-3"})]
+
+
+def test_a_put_stores_the_bytes_with_their_type() -> None:
+    client = StubClient()
+    stored = S3ObjectStorage(client, client, "b")  # type: ignore[arg-type]
+    stored.put("exports/ws/a/b.csv", b"x,y\r\n", "text/csv; charset=utf-8")
+    assert client.calls == [
+        (
+            "put_object",
+            {
+                "Bucket": "b",
+                "Key": "exports/ws/a/b.csv",
+                "Body": b"x,y\r\n",
+                "ContentType": "text/csv; charset=utf-8",
+            },
+        )
+    ]
+    client.copy_error = client_error("AccessDenied", 403)
+    with pytest.raises(StorageError):
+        stored.put("exports/ws/a/b.csv", b"", "text/csv")
 
 
 def test_a_head_reads_size_type_and_etag() -> None:

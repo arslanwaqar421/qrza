@@ -21,14 +21,12 @@ The default ``to`` is today in Asia/Karachi (see ``domain.reports``).
 
 import uuid
 from datetime import date
-from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, Response
 from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
-from qrza.core.money import currency_exponent
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.groups.public import GroupsError
 from qrza.modules.reporting.api.schemas import (
@@ -48,6 +46,7 @@ from qrza.modules.reporting.api.schemas import (
     WorkspaceReportResponse,
 )
 from qrza.modules.reporting.domain.errors import ReportError
+from qrza.modules.reporting.domain.exports import amount
 from qrza.modules.reporting.domain.reports import (
     Breakdown,
     Category,
@@ -86,25 +85,20 @@ async def _start(
         raise _api_error(error) from None
 
 
-def _text(units: int, currency: str) -> str:
-    text = str(Decimal(abs(units)).scaleb(-currency_exponent(currency)))
-    return f"-{text}" if units < 0 else text
-
-
 def _category(category: Category) -> CategoryRef:
     return CategoryRef(id=category.id, name=category.name)
 
 
 def _paid_share(value: PaidShare, currency: str) -> dict[str, str]:
     return {
-        "paid": _text(value.paid, currency),
-        "share": _text(value.share, currency),
-        "net": _text(value.net, currency),
+        "paid": amount(value.paid, currency),
+        "share": amount(value.share, currency),
+        "net": amount(value.net, currency),
     }
 
 
 def _spent(value: Spent, currency: str) -> dict[str, object]:
-    return {"expense_count": value.expenses, "amount": _text(value.amount, currency)}
+    return {"expense_count": value.expenses, "amount": amount(value.amount, currency)}
 
 
 def _spending(spending: Breakdown[Spent], currency: str) -> dict[str, object]:
@@ -155,13 +149,13 @@ async def personal_report(
                 for c, v in spending.by_category
             ],
             "settled": SettledResponse(
-                paid=_text(found.settled_paid, currency),
-                received=_text(found.settled_received, currency),
+                paid=amount(found.settled_paid, currency),
+                received=amount(found.settled_received, currency),
             ),
             "outstanding": OutstandingResponse(
-                owed_to_me=_text(found.owed_to_me, currency),
-                i_owe=_text(found.i_owe, currency),
-                net=_text(found.owed_to_me - found.i_owe, currency),
+                owed_to_me=amount(found.owed_to_me, currency),
+                i_owe=amount(found.i_owe, currency),
+                net=amount(found.owed_to_me - found.i_owe, currency),
             ),
         }
     )
@@ -222,6 +216,6 @@ async def workspace_report(
         {
             **_period(period, currency),
             **_spending(found.spending, currency),
-            "open_balances": _text(found.open_balances, currency),
+            "open_balances": amount(found.open_balances, currency),
         }
     )

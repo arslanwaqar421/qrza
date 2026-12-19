@@ -2,9 +2,10 @@
 where they are a net."""
 
 import uuid
-from datetime import date
+from datetime import date, datetime
+from typing import Literal, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 
 class CategoryRef(BaseModel):
@@ -86,3 +87,50 @@ class WorkspaceReportResponse(_Report):
     by_month: list[MonthSpent]
     by_category: list[CategorySpent]
     open_balances: str = Field(description="Outstanding on open debts of these groups")
+
+
+class ExportFilters(BaseModel):
+    """What to export: ``group_id`` for, and only for, a group export; the
+    period as for the report; ``oversight`` as for the group and workspace
+    reports (a personal export never uses it)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    group_id: uuid.UUID | None = None
+    date_from: date | None = Field(default=None, alias="from")
+    date_to: date | None = Field(default=None, alias="to")
+    oversight: StrictBool = False
+
+
+class ExportRequest(BaseModel):
+    """A report to export (API spec 11.3); ``filters`` may be left out."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    scope: Literal["personal", "group", "workspace"]
+    format: Literal["csv", "pdf"]
+    filters: ExportFilters = Field(default_factory=ExportFilters)
+
+    @model_validator(mode="after")
+    def _matches_scope(self) -> Self:
+        if (self.scope == "group") != (self.filters.group_id is not None):
+            raise ValueError("filters.group_id goes with a group export, and only with one")
+        if self.scope == "personal" and self.filters.oversight:
+            raise ValueError("a personal export never uses oversight")
+        return self
+
+
+class ExportCreated(BaseModel):
+    export_id: uuid.UUID
+
+
+class ExportResponse(BaseModel):
+    id: uuid.UUID
+    scope: str
+    format: str
+    status: str = Field(description="queued, running, ready, failed, or expired")
+    created_at: datetime
+    finished_at: datetime | None
+    error_code: str | None
+    download_url: str | None = Field(default=None, description="Valid 5 minutes")
+    download_expires_at: datetime | None = None

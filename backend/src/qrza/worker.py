@@ -1,7 +1,10 @@
 """Celery application shared by the worker and beat containers (SAD section 7.1).
 
-Start a worker with ``celery -A qrza.worker worker -Q critical,notifications,files,scheduled``
-and the scheduler with ``celery -A qrza.worker beat``.
+Start a worker with
+``celery -A qrza.worker worker -Q critical,notifications,files,scheduled``, a
+separate one for report exports with ``celery -A qrza.worker worker -Q reports``
+(so a slow build never holds up a password-reset mail), and the scheduler with
+``celery -A qrza.worker beat``.
 """
 
 import asyncio
@@ -12,6 +15,7 @@ from functools import cache
 from typing import Any
 
 from celery import Celery, Task
+from celery.exceptions import SoftTimeLimitExceeded
 from celery.signals import worker_init
 from redis import Redis
 from redis.exceptions import RedisError
@@ -56,6 +60,16 @@ from qrza.modules.recurring.public import (
     record_gave_up,
 )
 from qrza.modules.recurring.public import QUEUE as RECURRING_QUEUE
+from qrza.modules.reporting.public import (
+    BUILD_FAILED,
+    BUILD_TASK,
+    BUILD_TIMED_OUT,
+    EXPORT_QUEUE,
+    STORAGE_UNAVAILABLE,
+    ExportJob,
+    build_export,
+    fail_export,
+)
 
 QUEUES = ("critical", "notifications", "files", "reports", "scheduled")
 
@@ -80,6 +94,7 @@ celery_app.conf.update(
         CHECK_TASK: {"queue": CHECK_QUEUE},
         RUN_TASK: {"queue": RECURRING_QUEUE},
         OCCURRENCE_TASK: {"queue": RECURRING_QUEUE},
+        BUILD_TASK: {"queue": EXPORT_QUEUE},
     },
     beat_schedule={
         "recurring-expenses": {
@@ -287,9 +302,6 @@ def check_uploaded_file(
         ) from None
 
 
-# Retries of a recurring occurrence after a database or connection error (same
-# backoff as mail); a business refusal is counted by ``post_due`` instead.
-RECURRING_MAX_RETRIES = 5
 # Serialization failure and deadlock: the transaction may pass when run again.
 _RETRYABLE_STATES = frozenset({"40001", "40P01"})
 
@@ -298,6 +310,83 @@ def transient(error: BaseException) -> bool:
     if isinstance(error, (OperationalError, InterfaceError, OSError)):
         return True
     return isinstance(error, DBAPIError) and sqlstate(error) in _RETRYABLE_STATES
+
+
+# Retries of an export build after object storage or the database failed in a
+# way that may pass (same backoff as mail).
+EXPORT_MAX_RETRIES = 5
+# Seconds one try of a build may take: past the soft limit the export is failed
+# with build_timed_out; the hard limit ends the worker process if even that hangs.
+EXPORT_SOFT_TIME_LIMIT = 120
+EXPORT_TIME_LIMIT = 150
+
+
+async def _export(job: ExportJob) -> None:
+    engine = create_engine(settings)
+    try:
+        await build_export(
+            create_session_factory(engine), S3ObjectStorage.from_settings(settings), job
+        )
+    finally:
+        await engine.dispose()
+
+
+async def _export_failed(job: ExportJob, code: str) -> None:
+    engine = create_engine(settings)
+    try:
+        await fail_export(create_session_factory(engine), job, code)
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(
+    name=BUILD_TASK,
+    bind=True,
+    max_retries=EXPORT_MAX_RETRIES,
+    ignore_result=True,
+    soft_time_limit=EXPORT_SOFT_TIME_LIMIT,
+    time_limit=EXPORT_TIME_LIMIT,
+)
+def build_report_export(
+    self: Task[..., None], export_id: str, user_id: str, workspace_id: str
+) -> None:
+    """Build one report export as its requester (queued by the API once the
+    request committed). Storage errors and transient database errors (a lost
+    connection, a serialization failure or deadlock) are retried with backoff;
+    after the last one, or any other error, the export is marked failed. Only
+    ids travel, hidden all the same. A try that runs past
+    ``EXPORT_SOFT_TIME_LIMIT`` fails the export with ``build_timed_out``."""
+    job = ExportJob(uuid.UUID(export_id), uuid.UUID(user_id), uuid.UUID(workspace_id))
+    retries: int = self.request.retries
+    try:
+        asyncio.run(_export(job))
+    except SoftTimeLimitExceeded:
+        log.error("export_timed_out", attempts=retries + 1)
+        asyncio.run(_export_failed(job, BUILD_TIMED_OUT))
+    except Exception as error:
+        storage = isinstance(error, StorageError)
+        if not (storage or transient(error)):
+            asyncio.run(_export_failed(job, BUILD_FAILED))
+            raise
+        # A database error's text can hold SQL and values: only its type is logged.
+        detail = str(error) if storage else type(error).__name__
+        if retries >= EXPORT_MAX_RETRIES:
+            log.error("export_gave_up", error=detail, attempts=retries + 1)
+            asyncio.run(_export_failed(job, STORAGE_UNAVAILABLE if storage else BUILD_FAILED))
+            return
+        log.warning("export_retrying", error=detail, attempt=retries + 1)
+        hidden: dict[str, Any] = {"argsrepr": "()", "kwargsrepr": "{...}"}
+        raise self.retry(
+            exc=error,
+            countdown=mail_retry_countdown(retries),
+            max_retries=EXPORT_MAX_RETRIES,
+            **hidden,
+        ) from None
+
+
+# Retries of a recurring occurrence after a database or connection error (same
+# backoff as mail); a business refusal is counted by ``post_due`` instead.
+RECURRING_MAX_RETRIES = 5
 
 
 def _recurring_sessions(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
