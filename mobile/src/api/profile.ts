@@ -59,6 +59,20 @@ export function completeOnboarding(): Promise<void> {
   return session.authorized<void>("/me/onboarding/complete", { method: "POST" });
 }
 
+/**
+ * Mark the first-run welcome as done and stop showing it at once. The profile
+ * is read again in the background for the API's own time.
+ */
+export async function finishOnboarding(): Promise<void> {
+  const before = session.getState();
+  await completeOnboarding();
+  const after = session.getState();
+  if (before.status !== "signedIn" || after.status !== "signedIn") return;
+  if (after.user.id !== before.user.id) return;
+  session.updateUser({ ...after.user, onboarding_completed_at: new Date().toISOString() });
+  void session.refreshUser().catch(() => undefined);
+}
+
 /** Every workspace of the person's, with unread counts, in the API's order. */
 export function listMyWorkspaces(signal?: AbortSignal): Promise<MyWorkspace[]> {
   return allPages<MyWorkspace>("/me/workspaces", signal);

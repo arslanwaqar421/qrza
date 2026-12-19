@@ -226,6 +226,21 @@ describe("workspace switcher", () => {
     );
   });
 
+  it("keeps the welcome and says so when recording it fails", async () => {
+    mockState.user.onboarding_completed_at = null;
+    mockApi.handler = (path, options) => {
+      if (path === "/me/workspaces") return { items: [], next_offset: null };
+      if (path === "/notifications/unread-count") return { count: 0, more: false };
+      if (path === "/me/onboarding/complete") throw new ApiError(503, "service_unavailable", null);
+      throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
+    };
+    await renderRouter("src/app", { initialUrl: "/" });
+    await fireEvent.press(await screen.findByRole("button", { name: "Get started" }));
+    expect(await screen.findByText("QRZA is busy right now. Try again shortly.")).toBeTruthy();
+    expect(screen.getByText("Welcome to QRZA")).toBeTruthy();
+    expect(mockSession.updateUser).not.toHaveBeenCalled();
+  });
+
   it("doesn't ask again for the workspace already remembered", async () => {
     mockState.user.last_active_workspace_id = "w1";
     mockApi.handler = (path, options) => {
@@ -256,7 +271,11 @@ describe("first run", () => {
     expect(await screen.findByText("Welcome to QRZA")).toBeTruthy();
     await fireEvent.press(screen.getByRole("button", { name: "Get started" }));
     await waitFor(() => expect(calls("POST", "/me/onboarding/complete")).toHaveLength(1));
-    expect(mockSession.refreshUser).toHaveBeenCalled();
+    await waitFor(() =>
+      expect(mockSession.updateUser).toHaveBeenCalledWith(
+        expect.objectContaining({ onboarding_completed_at: expect.any(String) }),
+      ),
+    );
   });
 
   it("reads the profile when a sign-in didn't say whether the welcome was seen", async () => {

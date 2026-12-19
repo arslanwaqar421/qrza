@@ -1,5 +1,5 @@
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect } from "react";
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useCallback } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import { canCreateGroup, listGroups } from "../../../../api/groups";
@@ -33,10 +33,12 @@ export default function WorkspaceHome() {
   const openedId = workspace?.id;
 
   // Once the workspace has loaded (so it is really one of the person's), it is
-  // the one the app opens next time.
-  useEffect(() => {
-    if (openedId) void rememberWorkspace(openedId).catch(() => undefined);
-  }, [openedId]);
+  // the one the app opens next time, also when coming back to it from another.
+  useFocusEffect(
+    useCallback(() => {
+      if (openedId) void rememberWorkspace(openedId).catch(() => undefined);
+    }, [openedId]),
+  );
 
   return (
     <Screen>

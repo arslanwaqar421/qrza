@@ -4,7 +4,7 @@ import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
 
 import { messageFor, SignedOutError } from "../../api/errors";
 import { unreadCount } from "../../api/notifications";
-import { completeOnboarding, listMyWorkspaces, type MyWorkspace, workspaceUnread } from "../../api/profile";
+import { finishOnboarding, listMyWorkspaces, type MyWorkspace, workspaceUnread } from "../../api/profile";
 import { ROLE_LABELS } from "../../api/workspaces";
 import { unreadText } from "../../notifications/targets";
 import { session } from "../../auth/session";
@@ -120,8 +120,8 @@ function Welcome() {
     setBusy(true);
     setNotice(null);
     try {
-      await completeOnboarding();
-      await session.refreshUser();
+      // The welcome goes away once the session shows it as done.
+      await finishOnboarding();
     } catch (error) {
       if (error instanceof SignedOutError) return;
       const message = messageFor(error);
