@@ -26,8 +26,10 @@ addresses (invitee emails are masked).
 Nobody changes or deletes a row (no grant, and a trigger refuses it even for
 the owner). qrza_app may insert directly only an ``oversight.read`` event, as
 an Owner or Admin reading with oversight on; everything else comes from the
-triggers. Owners and Admins read the whole log of their workspace; group
-participants read the events of their groups (the group activity timeline).
+triggers. Owners and Admins read the workspace-wide events; a group's events
+are read only by whoever can open the group (its participants, or an Owner or
+Admin reading with oversight, which is itself audited and shown to every Owner
+and Admin), so the log is never a way round the oversight switch.
 
 ``workspaces.oversight_enabled`` (off by default) is the Owner's switch for
 oversight (API spec 3.2): ``app.can_access_group`` now honours ``app.oversight``
@@ -141,8 +143,10 @@ POLICIES_SQL = """
 CREATE POLICY audit_events_select ON qrza.audit_events FOR SELECT TO qrza_app
     USING (
         workspace_id = app.current_workspace()
-        AND (app.has_role(ARRAY['owner', 'admin'])
-             OR (group_id IS NOT NULL AND app.can_access_group(group_id)))
+        AND CASE WHEN group_id IS NULL THEN app.has_role(ARRAY['owner', 'admin'])
+                 ELSE app.can_access_group(group_id)
+                      OR (action = 'oversight.read' AND app.has_role(ARRAY['owner', 'admin']))
+            END
     );
 -- The audit triggers write any event, as the caller; a direct insert is only an
 -- Owner's or Admin's own oversight read, while oversight is on.

@@ -18,7 +18,8 @@ def _event(row: repo.EventRow) -> AuditEvent:
 async def audit_log(
     scope: WorkspaceScope, found: AuditFilter, limit: int, offset: int
 ) -> tuple[list[AuditEvent], int | None]:
-    """Owner or Admin: the workspace's events, newest first."""
+    """Owner or Admin: the workspace-wide events and those of the caller's
+    groups, newest first (row-level security keeps other groups out)."""
     if scope.role not in LOG_ROLES:
         raise AuditForbiddenError
     rows = await repo.list_events(scope.session, asdict(found), limit + 1, offset)

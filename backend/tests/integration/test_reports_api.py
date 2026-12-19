@@ -243,6 +243,8 @@ async def test_reports_never_cross_workspaces(api: Api, team: Team) -> None:
     group = await scenario(api, team)
     elsewhere = (await api.ok("POST", "/workspaces", team.outsider, {"name": "Elsewhere"}))["id"]
     base = f"/workspaces/{elsewhere}/reports"
+    switched = {"oversight_enabled": True}
+    await api.ok("PATCH", f"/workspaces/{elsewhere}", team.outsider, switched)
     own = await api.ok("GET", f"{base}/workspace", team.outsider, oversight="true")
     assert own["totals"] == {"expense_count": 0, "amount": "0.00"}
     assert (own["by_month"], own["by_category"], own["open_balances"]) == ([], [], "0.00")

@@ -1,7 +1,9 @@
 """Audit log (API spec 11.2), under /api/v1/workspaces/{workspace_id}:
 
 - ``GET /audit-events`` -> 200 page, newest first, for Owners and Admins (403
-  forbidden for anyone else). Filters: ``actor_id``, ``action``,
+  forbidden for anyone else). It holds the workspace-wide events and the events
+  of the groups the caller is in; another group's events are read through that
+  group's activity with ``?oversight=true``, which is audited. Filters: ``actor_id``, ``action``,
   ``entity_type``, ``entity_id``, ``group_id``, ``from`` (inclusive) and ``to``
   (exclusive), timestamps with a time zone.
 

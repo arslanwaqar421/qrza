@@ -1,7 +1,8 @@
 """Reading audit events, and writing the one kind the application writes itself.
 
-Row-level security decides what the caller sees: Owners and Admins the whole
-log of the current workspace, group participants their groups' events.
+Row-level security decides what the caller sees: Owners and Admins the
+workspace-wide events, and a group's events only whoever can open the group
+(participants, or an Owner or Admin with oversight on).
 """
 
 import uuid

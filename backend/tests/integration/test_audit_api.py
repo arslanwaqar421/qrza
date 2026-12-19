@@ -92,7 +92,7 @@ async def test_the_log_records_who_did_what_newest_first(api: Api, team: Team) -
     assert made["summary"] == 'Member added "Groceries" (PKR 300.00)'
     assert page["next_offset"] == 5
     # The workspace's own history goes back to the members joining.
-    everything = await log(api, team, team.admin, limit=200)
+    everything = await log(api, team, team.owner, limit=200)
     assert "member.joined" in actions(everything)
     assert "group.created" in actions(everything)
 
@@ -266,6 +266,52 @@ async def test_oversight_needs_the_owners_switch(api: Api, team: Team) -> None:
     ]
 
 
+async def test_the_owner_switches_oversight_through_the_api(api: Api, team: Team) -> None:
+    path = team.path
+    current = await api.ok("GET", path, team.admin)
+    assert current["oversight_enabled"] is True
+    for who in (team.admin, team.member):
+        refused = await api.call("PATCH", path, who, {"oversight_enabled": False})
+        assert codes(refused) == [(403, "forbidden")], who
+    # An Admin's other changes still go through when the switch is not touched.
+    renamed = await api.ok("PATCH", path, team.admin, {"name": "Renamed"})
+    assert renamed["oversight_enabled"] is True
+    null = await api.call("PATCH", path, team.owner, {"oversight_enabled": None})
+    assert null.status_code == 422
+    off = await api.ok("PATCH", path, team.owner, {"oversight_enabled": False})
+    assert off["oversight_enabled"] is False
+    group = await trip(api, team)
+    refused = await api.call("GET", f"{path}/groups/{group}", team.admin, oversight="true")
+    assert codes(refused) == [(403, "oversight_disabled")]
+    page = await log(api, team, team.admin, action="workspace.oversight_changed")
+    assert page["items"][0]["summary"] == "Owner turned oversight off"
+
+
+async def test_the_log_is_no_way_round_oversight(api: Api, team: Team) -> None:
+    """Owners and Admins outside a group never read its events in the log; they
+    open its activity with oversight, which is audited and shown in the log."""
+    private = await create_group(api, team, team.member, "Private")
+    await add(api, team, private, team.member, team.other)
+    created = await post(
+        api, team, private, team.member, body(team.member, team.member, team.other)
+    )
+    assert created.status_code == 201, created.text
+    for who in (team.owner, team.admin):
+        page = await log(api, team, who, limit=200)
+        assert all(e["group_id"] != private for e in page["items"]), who
+        filtered = await log(api, team, who, group_id=private)
+        assert filtered["items"] == [], who
+        hidden = await api.call("GET", f"{team.path}/groups/{private}/activity", who)
+        assert codes(hidden) == [(404, "not_found")], who
+    overseen = await activity(api, team, private, team.admin, oversight="true")
+    assert "expense.created" in actions(overseen)
+    # The read itself shows to every Owner and Admin, though the group's other events do not.
+    page = await log(api, team, team.owner, limit=200)
+    reads = [e for e in page["items"] if e["group_id"] == private]
+    assert [e["action"] for e in reads] == ["oversight.read"]
+    assert reads[0]["summary"] == "Admin viewed the group with oversight"
+
+
 async def test_events_carry_the_request_id(api: Api, team: Team) -> None:
     request_id = f"req-{uuid.uuid4().hex}"
     made = await api.http.post(
@@ -357,7 +403,7 @@ async def test_reversals_removals_and_ownership_transfers_are_recorded(
     )
     await api.ok("POST", f"{team.path}/ownership-transfers/{offered['id']}/accept", team.admin)
 
-    page = await log(api, team, team.admin, limit=6)
+    page = await log(api, team, team.owner, limit=6)  # now an Admin, still in the group
     # Events of one transaction keep the order they were written in.
     assert [e["summary"] for e in page["items"]] == [
         "Owner handed over ownership and is now admin",

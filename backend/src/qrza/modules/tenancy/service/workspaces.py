@@ -91,7 +91,7 @@ async def get_workspace(scope: WorkspaceScope) -> Workspace:
 
 async def update_workspace(scope: WorkspaceScope, changes: WorkspaceChanges) -> Workspace:
     """Owner or Admin: name, description, settlement policy and (until the first
-    expense) the base currency."""
+    expense) the base currency. Only the Owner turns oversight on or off."""
     if not scope.is_manager:
         raise WorkspaceForbiddenError
     current = await get_workspace(scope)
@@ -104,6 +104,8 @@ async def update_workspace(scope: WorkspaceScope, changes: WorkspaceChanges) -> 
     }
     if not columns:
         return current
+    if "oversight_enabled" in columns and not scope.is_owner:
+        raise WorkspaceForbiddenError
     with translated():
         updated = await repo.update(scope.session, scope.workspace_id, columns)
     if not updated:  # pragma: no cover - RLS agrees with the role read above

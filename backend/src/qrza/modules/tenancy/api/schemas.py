@@ -54,6 +54,8 @@ class UpdateWorkspaceRequest(_Body):
     description: str | None = Field(default=None, max_length=DESCRIPTION_MAX)
     base_currency: str | None = None
     settlement_policy: SettlementPolicy | None = None
+    # Owner only: lets Owners and Admins read, audited, groups they are not in.
+    oversight_enabled: bool | None = None
 
     _clean = field_validator("name", "description", mode="before")(clean_text)
     _currency = field_validator("base_currency", mode="before")(supported_currency)
@@ -62,7 +64,7 @@ class UpdateWorkspaceRequest(_Body):
     def _something_to_change(self) -> Self:
         if not self.model_fields_set:
             raise ValueError("send at least one field to change")
-        for required in ("name", "base_currency", "settlement_policy"):
+        for required in ("name", "base_currency", "settlement_policy", "oversight_enabled"):
             if required in self.model_fields_set and getattr(self, required) is None:
                 raise ValueError(f"{required} cannot be null")
         return self
@@ -75,6 +77,7 @@ class WorkspaceResponse(BaseModel):
     description: str | None
     base_currency: str
     settlement_policy: SettlementPolicy
+    oversight_enabled: bool
     status: Literal["active", "archived"]
     archived_at: datetime | None
     version: int
