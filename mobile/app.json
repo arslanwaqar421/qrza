@@ -24,7 +24,8 @@
     "scheme": "qrza",
     "plugins": [
       ["expo-secure-store", { "faceIDPermission": false }],
-      "expo-router"
+      "expo-router",
+      ["expo-notifications", { "color": "#0f766e" }]
     ]
   }
 }
