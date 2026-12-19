@@ -86,8 +86,9 @@ class DeliveryHook:
         self.queue = queue
 
     async def __call__(self, session: AsyncSession, context: TenantContext) -> AfterCommit | None:
-        # Notifications are only written with a user and a workspace in context.
-        if context.user_id is None or context.workspace_id is None:
+        # Notifications are only written with a user in context: most with a
+        # workspace too, security notices (a device that moved) without one.
+        if context.user_id is None:
             return None
         caused = await repo.caused(session)
         if not caused:

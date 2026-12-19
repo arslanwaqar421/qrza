@@ -21,7 +21,12 @@ had their role lowered, and nobody could then manage it again.
   ends or their role changes, every group of theirs left without a manager is
   handed to the workspace Owner, who becomes (or again becomes) a participant
   and so manages it. Archived groups too, so they can still be restored. Groups
-  with nobody left in them are left alone. ``app.groups_to_check_for_handover``
+  with nobody left in them are left alone. A new participation says so: it is
+  ``joined_via = 'handover'`` with the Owner as ``added_by`` (never the person
+  who left, was removed or demoted); an Owner whose earlier participation is
+  made active again keeps that row's first provenance (participant history
+  does not change), and the transaction's ``qrza.handover_group`` mark tells
+  the two apart from any other addition. ``app.groups_to_check_for_handover``
   and ``app.lock_unmanaged_group`` (SECURITY DEFINER, only from a trigger) list
   the person's groups and take each one's participant lock before checking it,
   so two changes made at once cannot both miss a group left unmanaged. A
@@ -29,6 +34,13 @@ had their role lowered, and nobody could then manage it again.
 - ``participants_*_handover`` let that trigger (and nothing at depth 0) read,
   add and reactivate exactly that participation, and ``guard_participant_write``
   allows it.
+
+Push devices: when a token another account registered moves to the caller,
+``notify_push_device_moved`` (AFTER UPDATE on push_devices, as the caller) gives
+that other account a mandatory ``security`` notification without a workspace,
+saying only that one of its devices stopped getting its notifications.
+``notifications_insert_security`` admits exactly such a row from a trigger,
+for the one account the trigger marked (``qrza.security_notice_for``).
 
 Shared links: ``revoke_removed_member_invitations`` no longer revokes the link a
 removed member joined through, which other people still use. The removed account
@@ -152,9 +164,10 @@ BEGIN
         UPDATE qrza.group_participants p SET status = 'active'
         WHERE p.group_id = g AND p.user_id = owner_id AND p.status <> 'active';
         IF NOT FOUND THEN
+            -- Recorded as a handover, not as an addition by whoever caused it.
             INSERT INTO qrza.group_participants
                 (workspace_id, group_id, user_id, participant_type, added_by, joined_via)
-            VALUES (OLD.workspace_id, g, owner_id, 'member', app.current_user_id(), 'direct');
+            VALUES (OLD.workspace_id, g, owner_id, 'member', owner_id, 'handover');
         END IF;
         PERFORM set_config('qrza.handover_group', '', true);
     END LOOP;
@@ -163,6 +176,53 @@ END $$;
 """
 
 INVOKER_FUNCTIONS = ("app.hand_over_unmanaged_groups()",)
+
+# A handover participation says so (it was 'direct' attributed to the caller).
+JOINED_VIA_SQL = """
+ALTER TABLE qrza.group_participants DROP CONSTRAINT group_participants_joined_via_check;
+ALTER TABLE qrza.group_participants ADD CONSTRAINT group_participants_joined_via_check
+    CHECK (joined_via IN ('creator', 'direct', 'invitation', 'handover'));
+"""
+
+# NOT VALID: handover rows written while this revision was in place stay.
+PREVIOUS_JOINED_VIA_SQL = """
+ALTER TABLE qrza.group_participants DROP CONSTRAINT group_participants_joined_via_check;
+ALTER TABLE qrza.group_participants ADD CONSTRAINT group_participants_joined_via_check
+    CHECK (joined_via IN ('creator', 'direct', 'invitation')) NOT VALID;
+"""
+
+# Runs as the caller (the account the token moves to): the account it moved
+# from is told, with fixed text that says nothing about the other account.
+DEVICE_MOVED_SQL = """
+CREATE FUNCTION app.notify_push_device_moved() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    PERFORM set_config('qrza.security_notice_for', OLD.user_id::text, true);
+    INSERT INTO qrza.notifications (user_id, workspace_id, category, title, body)
+    VALUES (OLD.user_id, NULL, 'security', 'A device stopped getting your notifications',
+            'Another account registered one of your devices for notifications, so QRZA'
+            || ' no longer sends yours to it. If that was not you or someone you know,'
+            || ' sign out of your other sessions and change your password.');
+    PERFORM set_config('qrza.security_notice_for', '', true);
+    RETURN NULL;
+END $$;
+
+CREATE TRIGGER notify_push_device_moved AFTER UPDATE OF user_id ON qrza.push_devices
+    FOR EACH ROW
+    WHEN (OLD.user_id IS DISTINCT FROM NEW.user_id AND OLD.removed_at IS NULL)
+    EXECUTE FUNCTION app.notify_push_device_moved();
+
+-- Only from a trigger, never with a workspace, only security notices, and only
+-- for the one account that trigger marked for this statement.
+CREATE POLICY notifications_insert_security ON qrza.notifications FOR INSERT TO qrza_app
+    WITH CHECK (
+        pg_trigger_depth() > 0
+        AND workspace_id IS NULL
+        AND category = 'security'
+        AND actor_user_id = app.current_user_id()
+        AND user_id::text = current_setting('qrza.security_notice_for', true)
+    );
+"""
 
 # Only for the app, and only from a trigger: hand_over_unmanaged_groups.
 POLICIES_SQL = """
@@ -178,8 +238,8 @@ CREATE POLICY participants_insert_handover ON qrza.group_participants FOR INSERT
         AND pg_trigger_depth() > 0
         AND status = 'active'
         AND participant_type = 'member'
-        AND joined_via = 'direct'
-        AND added_by = app.current_user_id()
+        AND joined_via = 'handover'
+        AND added_by = user_id
         AND app.is_handover_target(group_id, user_id)
     );
 CREATE POLICY participants_update_handover ON qrza.group_participants FOR UPDATE TO qrza_app
@@ -437,9 +497,12 @@ def upgrade() -> None:
     op.execute("SET LOCAL ROLE qrza_owner")
     op.execute("REVOKE CREATE ON SCHEMA app FROM qrza_policy")
 
+    _run(JOINED_VIA_SQL)
     _run(INVOKER_SQL)
     for fn in INVOKER_FUNCTIONS:
         op.execute(f"REVOKE ALL ON FUNCTION {fn} FROM PUBLIC")
+    _run(DEVICE_MOVED_SQL)
+    op.execute("REVOKE ALL ON FUNCTION app.notify_push_device_moved() FROM PUBLIC")
     _run(GUARD_PARTICIPANT_WRITE_SQL)
     _run(REVOKE_SQL)
     _run(POLICIES_SQL)
@@ -447,6 +510,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("DROP POLICY notifications_insert_security ON qrza.notifications")
+    op.execute("DROP TRIGGER notify_push_device_moved ON qrza.push_devices")
+    op.execute("DROP FUNCTION app.notify_push_device_moved()")
     op.execute("DROP TRIGGER hand_over_unmanaged_groups ON qrza.workspace_members")
     for name in ("update", "insert", "select"):
         op.execute(f"DROP POLICY participants_{name}_handover ON qrza.group_participants")
@@ -454,3 +520,4 @@ def downgrade() -> None:
     _run(PREVIOUS_GUARD_PARTICIPANT_WRITE_SQL)
     for fn in (*INVOKER_FUNCTIONS, *reversed(DEFINER_FUNCTIONS)):
         op.execute(f"DROP FUNCTION {fn}")
+    _run(PREVIOUS_JOINED_VIA_SQL)
