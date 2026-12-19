@@ -1,0 +1,246 @@
+/** Response bodies of the QRZA API (API Specification), as the admin uses them. */
+
+export type WorkspaceRole = "owner" | "admin" | "member" | "viewer";
+export type SettlementPolicy = "automatic" | "recipient_confirmation";
+
+export interface Workspace {
+  id: string;
+  type: "personal" | "organization";
+  name: string;
+  description: string | null;
+  base_currency: string;
+  settlement_policy: SettlementPolicy;
+  status: "active" | "archived";
+  archived_at: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  role: WorkspaceRole;
+}
+
+export interface Page<T> {
+  items: T[];
+  next_offset: number | null;
+}
+
+export interface Member {
+  id: string;
+  display_name: string;
+  role: WorkspaceRole;
+  status: "active" | "left" | "removed";
+  joined_at: string;
+}
+
+export type GrantableRole = Exclude<WorkspaceRole, "owner">;
+
+export interface Invitation {
+  id: string;
+  kind: "email" | "link";
+  email: string | null;
+  role: GrantableRole;
+  max_uses: number | null;
+  use_count: number;
+  status: "pending" | "accepted" | "rejected" | "revoked" | "expired" | "exhausted";
+  expires_at: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface CreatedInvitation extends Invitation {
+  /** Shown once, when the invitation is created. Never stored. */
+  token: string;
+}
+
+export interface Group {
+  id: string;
+  name: string;
+  description: string | null;
+  status: "active" | "archived";
+  created_by: string;
+  archived_at: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  /** True when the current user may rename, archive and change participants. */
+  is_manager: boolean;
+}
+
+export interface Participant {
+  user_id: string;
+  display_name: string;
+  role: "manager" | "member" | "viewer" | "external";
+  status: "active" | "left" | "removed";
+  joined_at: string;
+}
+
+export interface Balance {
+  user_id: string;
+  display_name: string | null;
+  /** Signed decimal: positive when the person is owed, negative when they owe. */
+  net: string;
+}
+
+export interface GroupBalances {
+  currency: string;
+  items: Balance[];
+}
+
+export interface Category {
+  id: string;
+  name: string;
+  icon: string;
+  color: string;
+  system: boolean;
+}
+
+export type SplitMethod = "equal" | "exact" | "percentage" | "shares";
+
+export interface Money {
+  /** Decimal text with the currency's decimals, e.g. "6000.00". */
+  amount: string;
+  currency: string;
+}
+
+export interface Person {
+  id: string;
+  display_name: string | null;
+}
+
+export interface ExpenseSummary {
+  id: string;
+  group_id: string;
+  status: "active" | "reversed";
+  title: string;
+  amount: Money;
+  category: { id: string; name: string | null };
+  expense_date: string;
+  split_method: SplitMethod;
+  /** The expense's ETag is this number in quotes; edits and reversals send it as If-Match. */
+  revision_no: number;
+  version: number;
+  created_by: Person;
+  my_share: string;
+  /** What the current user paid minus their share; negative when they owe. */
+  my_net: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExpensePayer {
+  user_id: string;
+  amount: string;
+}
+
+export interface ExpenseSplit {
+  user_id: string;
+  share: string;
+  amount: string | null;
+  percent: string | null;
+  shares: string | null;
+}
+
+export interface ExpenseDebt {
+  id: string;
+  debtor_id: string;
+  creditor_id: string;
+  original: string;
+  outstanding: string;
+  status: string;
+}
+
+export interface Expense extends ExpenseSummary {
+  description: string | null;
+  payers: ExpensePayer[];
+  splits: ExpenseSplit[];
+  debts: ExpenseDebt[];
+  has_completed_settlements: boolean;
+}
+
+export interface ExpenseRevision {
+  revision_no: number;
+  kind: "original" | "edit" | "correction" | "reversal";
+  title: string;
+  description: string | null;
+  amount: Money;
+  category_id: string;
+  expense_date: string;
+  split_method: SplitMethod;
+  reason: string | null;
+  created_by: Person;
+  created_at: string;
+  payers: ExpensePayer[];
+  splits: ExpenseSplit[];
+}
+
+export type SettlementMethod = "bank_transfer" | "jazzcash" | "easypaisa" | "sadapay" | "nayapay" | "cash" | "other";
+export type SettlementStatus = "pending" | "completed" | "rejected" | "cancelled";
+
+export interface Settlement {
+  id: string;
+  group_id: string;
+  debt_id: string;
+  expense_id: string;
+  payer: Person;
+  recipient: Person;
+  recorded_by: string;
+  amount: Money;
+  method: SettlementMethod;
+  note: string | null;
+  status: SettlementStatus;
+  policy_applied: "automatic" | "recipient_confirmation";
+  created_at: string;
+  completed_at: string | null;
+  responded_at: string | null;
+  response_note: string | null;
+}
+
+export type DebtStatus = "open" | "partially_settled" | "settled" | "superseded" | "written_off";
+
+/** One debt between two people from an expense (API spec 9.1). */
+export interface Debt {
+  id: string;
+  group_id: string;
+  expense_id: string;
+  expense_title: string | null;
+  debtor: Person;
+  creditor: Person;
+  original: Money;
+  current: Money;
+  outstanding: Money;
+  status: DebtStatus;
+  created_at: string;
+  settled_at: string | null;
+}
+
+export interface LedgerEntry {
+  entry_type: "origination" | "settlement" | "supersede" | "write_off";
+  /** Signed decimal: "-50.00" pays the debt down. */
+  amount: string;
+  outstanding_after: string;
+  settlement_id: string | null;
+  actor_id: string;
+  created_at: string;
+}
+
+export interface DebtSettlement {
+  id: string;
+  amount: string;
+  method: string;
+  status: string;
+  created_at: string;
+}
+
+export interface DebtDetail extends Debt {
+  entries: LedgerEntry[];
+  settlements: DebtSettlement[];
+}
+
+export interface MyBalances {
+  currency: string;
+  owed_to_me: string;
+  i_owe: string;
+  /** Signed: positive when others owe the current user more than they owe. */
+  net: string;
+  /** Signed per person: positive when they owe the current user. */
+  people: { person: Person; net: string }[];
+}
