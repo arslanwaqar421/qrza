@@ -14,6 +14,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.db import TenantContext, db_constraint, tenant_session
+from qrza.core.logging import get_logger
 from qrza.modules.audit.public import record_payment_account_reveal
 from qrza.modules.auth.public import AuthenticatedUser, signed_in_recently
 from qrza.modules.payment_accounts.domain.errors import (
@@ -26,6 +27,7 @@ from qrza.modules.payment_accounts.domain.errors import (
     PaymentAccountLimitError,
     PaymentAccountNotFoundError,
     PaymentAccountsHiddenError,
+    PaymentAccountUnavailableError,
     ReauthenticationRequiredError,
     VersionConflictError,
 )
@@ -49,10 +51,16 @@ from qrza.modules.payment_accounts.domain.validation import (
 )
 from qrza.modules.payment_accounts.repo import accounts as repo
 from qrza.modules.payment_accounts.repo import providers as providers_repo
-from qrza.modules.payment_accounts.service.crypto import IBAN, NUMBER, PaymentCipher
+from qrza.modules.payment_accounts.service.crypto import (
+    IBAN,
+    NUMBER,
+    PaymentCipher,
+    UndecryptableError,
+)
 from qrza.modules.tenancy.public import WorkspaceScope
 
 Sessions = async_sessionmaker[AsyncSession]
+log = get_logger(__name__)
 REVEAL_ROLES = ("owner", "admin", "member")
 
 
@@ -225,14 +233,23 @@ async def deactivate(
 def _open(
     cipher: PaymentCipher, owner: uuid.UUID, account_id: uuid.UUID, sealed: repo.Secret
 ) -> Revealed:
-    number = cipher.decrypt(
-        sealed.account_number_ct, owner=owner, field=NUMBER, key_id=sealed.key_id
-    )
-    iban = (
-        cipher.decrypt(sealed.iban_ct, owner=owner, field=IBAN, key_id=sealed.key_id)
-        if sealed.iban_ct is not None
-        else None
-    )
+    try:
+        number = cipher.decrypt(
+            sealed.account_number_ct, owner=owner, field=NUMBER, key_id=sealed.key_id
+        )
+        iban = (
+            cipher.decrypt(sealed.iban_ct, owner=owner, field=IBAN, key_id=sealed.key_id)
+            if sealed.iban_ct is not None
+            else None
+        )
+    except UndecryptableError:
+        log.error(
+            "payment_account_undecryptable",
+            payment_account_id=str(account_id),
+            key_id=sealed.key_id,
+            configured_key_id=cipher.key_id,
+        )
+        raise PaymentAccountUnavailableError from None
     return Revealed(id=account_id, account_number=number, iban=iban)
 
 

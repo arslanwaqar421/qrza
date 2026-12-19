@@ -209,6 +209,21 @@ async def test_owners_reveal_only_soon_after_signing_in(api: Api, seed: AsyncEng
     assert "0000001234567890" not in stale.text
 
 
+async def test_a_number_sealed_with_another_key_is_never_shown(
+    api: Api, seed: AsyncEngine
+) -> None:
+    who = await api.person("Ali")
+    wallet = await added(api, who, "jazzcash", account_number="03001234567")
+    async with seed.begin() as conn:
+        await conn.execute(
+            text("UPDATE qrza.payment_accounts SET key_id = 2 WHERE id = :id"),
+            {"id": wallet["id"]},
+        )
+    refused = await api.call("POST", f"{ME}/{wallet['id']}/reveal", who)
+    assert codes(refused) == [(503, "payment_account_unavailable")]
+    assert "03001234567" not in refused.text
+
+
 async def test_reveals_are_rate_limited(api: Api) -> None:
     who = await api.person("Ali")
     wallet = await added(api, who, "jazzcash", account_number="03001234567")

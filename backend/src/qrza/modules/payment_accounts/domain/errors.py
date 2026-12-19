@@ -80,3 +80,12 @@ class PaymentAccountForbiddenError(PaymentAccountError):
     status = 403
     code = "forbidden"
     message = "viewers cannot see full account numbers"
+
+
+class PaymentAccountUnavailableError(PaymentAccountError):
+    """The stored number cannot be decrypted with the configured key (a changed
+    QRZA_PAYMENT_ACCOUNT_KEY or key id); nothing about the value is shown."""
+
+    status = 503
+    code = "payment_account_unavailable"
+    message = "this payment account cannot be shown right now"
