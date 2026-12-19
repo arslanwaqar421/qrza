@@ -26,6 +26,9 @@ for active workspace members only (external participants get 404):
 Pause, resume, skip and end are for the creator, an Owner or an Admin in the
 group: 404 when the group cannot be seen, 403 otherwise, 409 once ended.
 Answers carry the ETag and are never cached; writes are rate limited per user.
+Across its groups, a workspace holds at most 200 templates that have not ended
+(409 ``recurring_workspace_limit``), and one creator at most 30 of them (409
+``recurring_workspace_creator_limit``).
 """
 
 import re

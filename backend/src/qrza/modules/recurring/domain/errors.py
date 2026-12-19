@@ -73,6 +73,18 @@ class CreatorLimitError(RecurringError):
     message = "you have the most recurring expenses you can have in this group"
 
 
+class WorkspaceLimitError(RecurringError):
+    status = 409
+    code = "recurring_workspace_limit"
+    message = "this workspace has the most recurring expenses it can have"
+
+
+class WorkspaceCreatorLimitError(RecurringError):
+    status = 409
+    code = "recurring_workspace_creator_limit"
+    message = "you have the most recurring expenses you can have in this workspace"
+
+
 class NotCreatorError(RecurringForbiddenError):
     message = "only its creator can change what it posts and when"
 

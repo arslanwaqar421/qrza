@@ -7,8 +7,10 @@ from typing import Any
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from qrza.modules.recurring import public as recurring_public
 from qrza.modules.recurring.public import Job, due_jobs, post_due
 from tests.conftest import run_alembic
 
@@ -329,6 +331,120 @@ async def test_a_deactivated_creator_gets_it_paused_without_a_notice(
 
 async def archive(api: Api, team: Team, seed: AsyncEngine, job: Job) -> None:
     await api.ok("POST", f"{team.path}/groups/{await group_of(seed, job)}/archive", team.owner)
+
+
+# Where the scheduler looks up the expenses module's create path.
+CREATE_EXPENSE = "qrza.modules.recurring.service.scheduler.create_expense"
+
+
+def refused_by_the_database(errcode: str) -> Any:
+    """A stand-in for creating the expense that the database refuses with ``errcode``
+    and a message no module translates."""
+
+    async def create(scope: Any, group_id: Any, draft: Any) -> Any:
+        await scope.session.execute(
+            text(
+                "DO $$ BEGIN RAISE EXCEPTION 'a check nobody knows'"
+                f" USING ERRCODE = '{errcode}'; END $$"
+            )
+        )
+        raise AssertionError("not reached")
+
+    return create
+
+
+@pytest.mark.parametrize("errcode", ["check_violation", "raise_exception", "division_by_zero"])
+async def test_a_refusal_the_modules_do_not_name_still_counts_and_pauses_it(
+    api: Api,
+    team: Team,
+    seed: AsyncEngine,
+    app_sessions: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    errcode: str,
+) -> None:
+    job = await recurring(api, team)
+    monkeypatch.setattr(CREATE_EXPENSE, refused_by_the_database(errcode))
+    for attempt in (1, 2, 3):
+        await post_due(app_sessions, job)
+        found = await state(seed, job)
+        assert (found["failure_count"], found["last_error_code"]) == (attempt, "database_refused")
+        assert found["status"] == ("paused" if attempt == 3 else "active")
+    assert await posted(seed, job) == []
+    assert await notices(seed, job) == 1
+    assert job not in await due_jobs(app_sessions, limit=1000)
+
+
+async def test_connection_and_serialization_errors_still_propagate_for_a_retry(
+    api: Api,
+    team: Team,
+    seed: AsyncEngine,
+    app_sessions: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job = await recurring(api, team)
+    monkeypatch.setattr(CREATE_EXPENSE, refused_by_the_database("40001"))
+    with pytest.raises(DBAPIError):
+        await post_due(app_sessions, job)
+    found = await state(seed, job)
+    assert (found["status"], found["failure_count"]) == ("active", 0)
+
+
+async def test_a_task_that_gave_up_counts_a_failure_and_the_third_pauses_it(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    job = await recurring(api, team)
+    for attempt in (1, 2, 3):
+        await recurring_public.record_gave_up(app_sessions, job)
+        found = await state(seed, job)
+        assert (found["failure_count"], found["last_error_code"]) == (
+            attempt,
+            "retries_exhausted",
+        )
+        assert found["next_occurrence"] == today()
+        assert found["status"] == ("paused" if attempt == 3 else "active")
+    assert await notices(seed, job) == 1
+    # Paused, or not its creator's job: nothing more is counted.
+    await recurring_public.record_gave_up(app_sessions, job)
+    owners = Job(job.recurring_id, team.id, team.owner.id)
+    await recurring_public.record_gave_up(app_sessions, owners)
+    assert (await state(seed, job))["failure_count"] == 3
+    assert await notices(seed, job) == 1
+
+
+async def test_a_template_not_due_yet_counts_no_failure_when_a_task_gave_up(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    job = await recurring(api, team, start=today() + timedelta(days=2))
+    await recurring_public.record_gave_up(app_sessions, job)
+    assert (await state(seed, job))["failure_count"] == 0
+
+
+async def archive_workspace(api: Api, team: Team, seed: AsyncEngine, job: Job) -> None:
+    await api.ok("POST", f"/workspaces/{team.ws}/archive", team.owner)
+
+
+@pytest.mark.parametrize(
+    ("event", "code"), [(archive, "group_archived"), (archive_workspace, "workspace_archived")]
+)
+async def test_an_archived_group_or_workspace_pauses_it_at_once_without_a_notice(
+    api: Api,
+    team: Team,
+    seed: AsyncEngine,
+    app_sessions: Sessions,
+    *,
+    event: Any,
+    code: str,
+) -> None:
+    job = await recurring(api, team)
+    await event(api, team, seed, job)
+    await post_due(app_sessions, job)
+    found = await state(seed, job)
+    assert (found["status"], found["last_error_code"]) == ("paused", code)
+    assert (found["failure_count"], found["next_occurrence"]) == (0, today())
+    assert await posted(seed, job) == []
+    assert await notices(seed, job) == 0
+    assert job not in await due_jobs(app_sessions, limit=1000)
 
 
 @pytest.mark.parametrize(

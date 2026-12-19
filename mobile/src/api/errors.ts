@@ -1,0 +1,165 @@
+/**
+ * Errors the API client raises. Screens branch on `code` (the API's stable
+ * Problem Details code), never on `title` or `detail`, which are for people.
+ */
+
+export type FieldError = { pointer: string; message: string };
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly fieldErrors: FieldError[];
+  readonly requestId: string | null;
+
+  constructor(
+    status: number,
+    code: string,
+    detail: string | null,
+    fieldErrors: FieldError[] = [],
+    requestId: string | null = null,
+  ) {
+    super(detail ?? code);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.fieldErrors = fieldErrors;
+    this.requestId = requestId;
+  }
+}
+
+/** The request never got an answer: offline, DNS, TLS or a timeout. */
+export class NetworkError extends Error {
+  constructor(message = "network_unavailable") {
+    super(message);
+    this.name = "NetworkError";
+  }
+}
+
+/** The caller cancelled the request (for example, the screen went away). Screens ignore it. */
+export class AbortedError extends Error {
+  constructor() {
+    super("aborted");
+    this.name = "AbortedError";
+  }
+}
+
+/** The session ended (signed out, or the refresh token was refused). */
+export class SignedOutError extends Error {
+  constructor() {
+    super("signed_out");
+    this.name = "SignedOutError";
+  }
+}
+
+/**
+ * A list was longer than the app reads in one go. It is refused rather than
+ * shown cut short, because a partial list (of debts, say) would mislead.
+ */
+export class TooManyItemsError extends Error {
+  readonly code = "too_many_items";
+
+  constructor() {
+    super("too_many_items");
+    this.name = "TooManyItemsError";
+  }
+}
+
+// A Map, so a code such as "constructor" can never match an inherited property.
+const MESSAGES = new Map<string, string>(
+  Object.entries({
+    invalid_credentials: "The email or password is incorrect.",
+    email_unavailable: "This email can't be used to create an account.",
+    rate_limited: "Too many attempts. Wait a minute and try again.",
+    service_unavailable: "QRZA is busy right now. Try again shortly.",
+    validation_failed: "Some details aren't right. Check the form and try again.",
+    not_found: "We couldn't find that. It may have been removed, or you no longer have access.",
+    forbidden: "You don't have permission to do that.",
+    conflict: "That changed while you were working. Refresh and try again.",
+    workspace_archived: "This workspace is archived, so it can't be changed.",
+    currency_locked: "The currency can't change once the workspace has expenses.",
+    personal_workspace: "Your personal workspace can't be archived or shared.",
+    owner_cannot_leave: "The Owner can't leave or be removed from the workspace.",
+    open_balances: "Open balances have to be settled or written off first.",
+    group_archived: "This group is archived, so it can't be changed.",
+    already_participant: "This person is already in the group.",
+    not_workspace_member: "Only members of this workspace can be added to a group.",
+    remove_self: "To take yourself out of a group, leave it instead.",
+    last_manager: "The group needs another manager before its last manager leaves.",
+    invitation_not_pending: "Only a pending invitation can be revoked.",
+    invitation_invalid: "This invitation code isn't valid. Ask for a new one.",
+    email_unverified:
+      "This invitation couldn't be accepted. Email invitations need a verified email address.",
+    expense_not_found:
+      "We couldn't find that expense. It may have been removed, or you no longer have access.",
+    version_conflict:
+      "Someone changed this expense. It has been reloaded, so check it and try again.",
+    precondition_required: "This expense needs reloading before it can change. Try again.",
+    settlements_exist:
+      "Money has already been settled against this expense, so it can't be changed.",
+    expense_reversed: "This expense has been reversed, so it can't be changed.",
+    invalid_expense: "Some details of this expense aren't right. Check them and try again.",
+    invalid_money: "An amount isn't right. Check the amounts and try again.",
+    debt_not_found:
+      "We couldn't find that debt. It may have been removed, or you no longer have access.",
+    debt_not_open: "This debt is already settled or closed.",
+    pending_settlements_exist:
+      "A payment on this debt is waiting for an answer. It has to be confirmed, rejected or cancelled first.",
+    settlement_not_found:
+      "We couldn't find that payment. It may have been removed, or you no longer have access.",
+    settlement_not_pending: "This payment has already been answered or cancelled.",
+    settlement_exceeds_outstanding:
+      "That's more than is still owed on this debt, counting payments waiting to be confirmed.",
+    not_settlement_recipient:
+      "Only the person receiving the money can confirm or reject this payment.",
+    not_settlement_payer: "Only the person who recorded this payment can cancel it.",
+    invalid_settlement: "Some details of this payment aren't right. Check them and try again.",
+    idempotency_key_reused:
+      "A payment from this screen was already saved. Check Settle up before recording another.",
+    token_invalid: "This link is invalid or has expired. Ask for a new one.",
+    email_not_verified: "Verify your email address first, then answer the invitation.",
+    invitation_email_mismatch:
+      "This invitation was sent to another email address. Sign in with that address to answer it.",
+    already_workspace_member:
+      "You're already a member of this workspace. Ask a group manager to add you to the group.",
+    // Not an API code: the add-expense screen's name for idempotency_key_reused.
+    expense_already_saved:
+      "An expense from this screen was already saved. Check the group's expenses before adding another.",
+  }),
+);
+
+/**
+ * Words to show a person for any error. Server `detail` text is not shown,
+ * because a screen should not echo whatever an unexpected response carried.
+ */
+export function messageFor(error: unknown): string {
+  if (error instanceof NetworkError) {
+    return "Can't reach QRZA. Check your connection and try again.";
+  }
+  if (error instanceof AbortedError) {
+    return "Cancelled.";
+  }
+  if (error instanceof SignedOutError) {
+    return "Your session ended. Sign in again.";
+  }
+  if (error instanceof TooManyItemsError) {
+    return "This list is too long for the app to show in full, so it isn't shown.";
+  }
+  if (error instanceof ApiError) {
+    return MESSAGES.get(error.code) ?? "Something went wrong. Try again.";
+  }
+  return "Something went wrong. Try again.";
+}
+
+/**
+ * Which fields the API refused, by the last part of their JSON pointer, e.g.
+ * "email". Only the names are given: the server's wording is never shown.
+ */
+export function failedFields(error: unknown): string[] {
+  if (!(error instanceof ApiError)) return [];
+  const out = new Set<string>();
+  for (const item of error.fieldErrors) {
+    const key = item.pointer.split("/").filter(Boolean).pop();
+    if (key) out.add(key);
+  }
+  return [...out];
+}

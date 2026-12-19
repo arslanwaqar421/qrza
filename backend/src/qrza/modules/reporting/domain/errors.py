@@ -33,3 +33,9 @@ class TooManyExportsError(ReportError):
     status = 429
     code = "too_many_exports"
     message = "Wait for your other exports to finish first."
+
+
+class ReportTimeoutError(ReportError):
+    status = 503
+    code = "report_timeout"
+    message = "The report took too long. Try a shorter period."

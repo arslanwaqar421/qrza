@@ -13,7 +13,9 @@ workspace that does not exist):
   hour, or expired a day after it was ready) and, while ready, a 5-minute
   download link served as an attachment named
   ``qrza-report-{scope}-{from}-{to}.{csv|pdf}``. Only the requester finds it;
-  anyone else gets 404.
+  anyone else gets 404. A ready export whose requester can no longer read the
+  report (checked again on every read) shows failed with ``access_lost`` and
+  no link. One whose build could not be queued is failed with ``build_failed``.
 
 Requests are rate limited per user (10 an hour); answers are never cached and
 never logged with their links.
@@ -31,6 +33,7 @@ from qrza.core.storage import ObjectStorage
 from qrza.modules.groups.public import GroupsError
 from qrza.modules.reporting.api.schemas import ExportCreated, ExportRequest, ExportResponse
 from qrza.modules.reporting.domain.errors import ReportError
+from qrza.modules.reporting.domain.exports import BUILD_FAILED
 from qrza.modules.reporting.domain.reports import report_period, today
 from qrza.modules.reporting.service import exports
 from qrza.modules.tenancy.public import WorkspaceSession
@@ -55,11 +58,18 @@ async def _limit(request: Request, rule: RateRule) -> None:
 
 
 async def _queue_build(request: Request, job: exports.ExportJob) -> None:
+    """Queue the build. The export has committed already, so if the broker
+    refuses, it is marked failed (``build_failed``) at once: nothing would ever
+    build it, and it would hold one of the caller's open export slots."""
     queue: exports.ExportQueue = request.app.state.export_builds
     try:
         await queue.enqueue(job)
-    except Exception as error:  # committed already; the export stays queued
+    except Exception as error:
         log.error("export_enqueue_failed", error=type(error).__name__)
+        try:
+            await exports.fail_export(request.app.state.session_factory, job, BUILD_FAILED)
+        except Exception as failed:  # the database too: it times out within the hour
+            log.error("export_enqueue_unmarked", error=type(failed).__name__)
 
 
 @router.post("", status_code=status.HTTP_202_ACCEPTED, response_model=ExportCreated)
