@@ -245,6 +245,92 @@ describe("Session", () => {
     expect(store.value).toBeNull();
   });
 
+  it("runs sign-out tasks with a live token before telling the API", async () => {
+    const order: string[] = [];
+    const { session } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      order.push(path);
+      return undefined;
+    });
+    session.onSignOut(() => {
+      order.push(`start:${session.getState().status}`);
+      return async (token) => {
+        order.push(`task:${token}`);
+      };
+    });
+    await session.signIn("a@example.com", "pw");
+    await session.signOut();
+    await session.lastRevoke;
+    // Started while the sign-in was still in place, finished with its token.
+    expect(order).toEqual(["start:signedIn", "task:access-1", "/auth/logout"]);
+  });
+
+  it("runs sign-out tasks without a token offline, and ignores their failures", async () => {
+    const { session, advance, store } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      throw new NetworkError();
+    });
+    const tokensSeen: (string | null)[] = [];
+    session.onSignOut(() => async (token) => {
+      tokensSeen.push(token);
+      throw new Error("boom");
+    });
+    session.onSignOut(() => {
+      throw new Error("boom at the start");
+    });
+    await session.signIn("a@example.com", "pw");
+    advance(900_000);
+    await session.signOut();
+    await session.lastRevoke;
+    expect(tokensSeen).toEqual([null]);
+    expect(session.getState()).toEqual({ status: "signedOut" });
+    expect(store.value).toBeNull();
+  });
+
+  it("runs sign-out tasks without a token after signing out everywhere, and stops when removed", async () => {
+    const { session } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      return undefined;
+    });
+    const finish = jest.fn(async () => {});
+    const task = jest.fn(() => finish);
+    const stop = session.onSignOut(task);
+    await session.signIn("a@example.com", "pw");
+    await session.signOutEverywhere();
+    expect(finish).toHaveBeenCalledWith(null, expect.anything());
+    stop();
+    await session.signIn("a@example.com", "pw");
+    await session.signOut();
+    await session.lastRevoke;
+    expect(task).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells a late sign-out task when a newer sign-in started meanwhile", async () => {
+    let releaseRefresh: () => void = () => {};
+    const { session, advance } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      if (path === "/auth/refresh") {
+        return new Promise((resolve) => {
+          releaseRefresh = () => resolve(tokens(2));
+        });
+      }
+      return undefined;
+    });
+    const seen: { token: string | null; superseded: boolean }[] = [];
+    session.onSignOut(() => async (token, ended) => {
+      seen.push({ token, superseded: ended.superseded() });
+    });
+    await session.signIn("a@example.com", "pw");
+    advance(900_000);
+    await session.signOut();
+    // The logout's refresh is still out when the person signs in again.
+    await session.signIn("a@example.com", "pw");
+    releaseRefresh();
+    await session.lastRevoke;
+    expect(seen).toEqual([{ token: "access-2", superseded: true }]);
+    expect(session.getState().status).toBe("signedIn");
+  });
+
   it("signs out everywhere only after the API confirms", async () => {
     let statusDuringCall: string | undefined;
     const { session, store, calls } = setup(({ path }) => {

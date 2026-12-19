@@ -6,6 +6,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { session } from "../auth/session";
 import { useSession } from "../auth/useSession";
 import { pendingLinks } from "../links/pendingLinks";
+import { enablePush, startPush } from "../notifications/push";
 import { Button } from "../ui/Button";
 import { colors, space } from "../ui/theme";
 
@@ -18,6 +19,7 @@ export default function RootLayout() {
   useEffect(() => {
     void session.restore();
   }, []);
+  useEffect(() => startPush(), []);
 
   const router = useRouter();
   const signedIn = state.status === "signedIn";
@@ -25,6 +27,11 @@ export default function RootLayout() {
     // Back to the group invitation that sent the person to sign in.
     if (signedIn && pendingLinks.takeInviteResume()) router.navigate("/group-invite");
   }, [signedIn, router]);
+  const userId = signedIn ? state.user.id : null;
+  useEffect(() => {
+    // Only a permission granted earlier counts here: nothing is asked at launch.
+    if (userId) void enablePush({ ask: false });
+  }, [userId]);
 
   async function retry() {
     setRetrying(true);
