@@ -1,9 +1,10 @@
 """/api/v1/me: the signed-in user's own profile and workspaces (API spec 5.2).
 
 GET and PATCH /me answer the profile. PATCH changes only the fields sent:
-display name, phone (E.164, ``null`` clears it) and locale. A phone another
-account has is refused with one generic code, and phone changes have their own
-hourly limit so the endpoint is no way to test which numbers have accounts.
+display name, phone (E.164, ``null`` clears it) and locale. The phone is
+display-only and not unique until phone verification exists (two accounts may
+show the same number; nobody can claim a number first or learn whether one has
+an account), and phone changes have their own hourly limit.
 PUT /me/active-workspace remembers the workspace to open next time; a workspace
 the caller is not an active member of is 404, whether or not it exists. POST
 /me/onboarding/complete stamps onboarding as done (a repeat keeps the first
@@ -29,7 +30,7 @@ from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.auth.public import CurrentUser, get_own_profile
 from qrza.modules.notifications.public import unread_counts
 from qrza.modules.tenancy.public import list_workspaces
-from qrza.modules.users.domain.errors import PhoneUnavailableError, WorkspaceNotFoundError
+from qrza.modules.users.domain.errors import WorkspaceNotFoundError
 from qrza.modules.users.domain.model import ProfileChanges
 from qrza.modules.users.service import profile as profile_service
 
@@ -185,10 +186,7 @@ async def update_me(
         phone_e164=body.phone_e164,
         locale=body.locale,
     )
-    try:
-        await profile_service.update_profile(sessions, user.user_id, changes)
-    except PhoneUnavailableError:
-        raise ApiError(409, "phone_unavailable", "This phone number cannot be used.") from None
+    await profile_service.update_profile(sessions, user.user_id, changes)
     response.headers["Cache-Control"] = NO_STORE
     return await _profile(sessions, user.user_id)
 

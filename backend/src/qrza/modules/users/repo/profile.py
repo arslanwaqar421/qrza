@@ -15,7 +15,6 @@ _UPDATABLE = {
     "phone_e164": "phone_e164 = :phone_e164",
     "locale": "locale = :locale",
 }
-PHONE_TAKEN_CONSTRAINT = "users_phone_e164_key"
 
 
 async def update_own(session: AsyncSession, values: Mapping[str, object]) -> None:

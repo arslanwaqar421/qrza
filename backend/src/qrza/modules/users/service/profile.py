@@ -5,11 +5,10 @@ auth module (``get_own_profile``), the one read path for it.
 
 import uuid
 
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from qrza.core.db import TenantContext, db_constraint, tenant_session
-from qrza.modules.users.domain.errors import PhoneUnavailableError, WorkspaceNotFoundError
+from qrza.core.db import TenantContext, tenant_session
+from qrza.modules.users.domain.errors import WorkspaceNotFoundError
 from qrza.modules.users.domain.model import ProfileChanges
 from qrza.modules.users.repo import profile as repo
 
@@ -21,6 +20,8 @@ def _own(user_id: uuid.UUID) -> TenantContext:
 
 
 async def update_profile(sessions: Sessions, user_id: uuid.UUID, changes: ProfileChanges) -> None:
+    """The phone is display-only and not unique until it can be verified, so no
+    number is refused for being someone else's (migration 0026)."""
     values: dict[str, object] = {
         name: getattr(changes, name)
         for name in ("display_name", "phone_e164", "locale")
@@ -28,13 +29,8 @@ async def update_profile(sessions: Sessions, user_id: uuid.UUID, changes: Profil
     }
     if not values:
         return
-    try:
-        async with tenant_session(sessions, _own(user_id)) as session:
-            await repo.update_own(session, values)
-    except IntegrityError as error:
-        if db_constraint(error) == repo.PHONE_TAKEN_CONSTRAINT:
-            raise PhoneUnavailableError from None
-        raise
+    async with tenant_session(sessions, _own(user_id)) as session:
+        await repo.update_own(session, values)
 
 
 async def set_active_workspace(

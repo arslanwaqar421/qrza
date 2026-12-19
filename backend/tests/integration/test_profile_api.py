@@ -13,6 +13,7 @@ from qrza.core.db import sqlstate
 
 from .helpers import Sessions, run
 from .test_groups_api import Api, Person, Team, api, codes, team
+from .test_notifications_api import INBOX
 from .test_workspaces_api import API, PASSWORD
 
 pytestmark = pytest.mark.integration
@@ -23,7 +24,7 @@ NEW_PASSWORD = "another horse battery"  # noqa: S105 - a test password
 
 
 def phone() -> str:
-    """A number no other test run has used (phones are unique across accounts)."""
+    """A random Pakistani mobile-style number."""
     return f"+92{uuid.uuid4().int % 10**10:010d}"
 
 
@@ -66,13 +67,15 @@ async def test_patch_me_refuses_bad_bodies(api: Api, body: dict[str, Any]) -> No
     assert response.status_code == 422, response.text
 
 
-async def test_a_phone_another_account_has_is_refused_generically(api: Api) -> None:
+async def test_a_phone_is_display_only_and_not_unique(api: Api) -> None:
+    """Until phones are verified, nobody can claim a number first, and setting one
+    never tells whether another account has it (migration 0026)."""
     first, second = await api.person("First"), await api.person("Second")
     number = phone()
     await api.ok("PATCH", "/me", first, {"phone_e164": number})
-    refused = await api.call("PATCH", "/me", second, {"phone_e164": number})
-    assert codes(refused) == [(409, "phone_unavailable")]
-    assert (await profile(api, second))["phone_e164"] is None
+    same = await api.ok("PATCH", "/me", second, {"phone_e164": number})
+    assert same["phone_e164"] == number
+    assert (await profile(api, first))["phone_e164"] == number
 
 
 async def test_phone_changes_have_an_hourly_limit(api: Api) -> None:
@@ -203,10 +206,18 @@ async def test_changing_the_password_ends_every_other_sign_in(api: Api) -> None:
         f"{API}/auth/refresh", json={"refresh_token": account["refresh_token"]}
     )
     assert kept.status_code == 200, kept.text
-    me = await api.http.get(f"{API}/me", headers=_bearer(kept.json()["access_token"]))
+    fresh = _bearer(kept.json()["access_token"])
+    me = await api.http.get(f"{API}/me", headers=fresh)
     assert me.status_code == 200
     assert (await _login(api, account["email"], PASSWORD)).status_code == 401
     assert (await _login(api, account["email"], NEW_PASSWORD)).status_code == 200
+    # The change was recorded as a mandatory security notification, once (signing
+    # in again records nothing).
+    notes = await api.http.get(f"{API}{INBOX}", headers=fresh)
+    assert notes.status_code == 200, notes.text
+    [note] = notes.json()["items"]
+    assert (note["category"], note["workspace_id"]) == ("security", None)
+    assert note["title"] == "Your password was changed"
 
 
 async def test_a_wrong_current_password_changes_nothing_and_is_limited(api: Api) -> None:
@@ -221,6 +232,8 @@ async def test_a_wrong_current_password_changes_nothing_and_is_limited(api: Api)
     assert (await _login(api, account["email"], PASSWORD)).status_code == 200
     me = await api.http.get(f"{API}/me", headers=headers)
     assert me.status_code == 200
+    notes = await api.http.get(f"{API}{INBOX}", headers=headers)
+    assert notes.json()["items"] == []
 
 
 @pytest.mark.parametrize(

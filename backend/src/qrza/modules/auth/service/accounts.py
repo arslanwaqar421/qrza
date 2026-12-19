@@ -314,7 +314,8 @@ async def change_password(
     """Replace the caller's password after checking the current one, then end every
     other sign-in: all sessions but the caller's own are revoked, every access
     token already issued stops working (the caller refreshes theirs) and any live
-    reset link is retired. Hashing runs outside a transaction; the write checks
+    reset link is retired, and the user gets a security notification, all in one
+    transaction. Hashing runs outside a transaction; the write checks
     the hash it verified is still the stored one, so a concurrent change wins."""
     async with tenant_session(sessions, _context(user.user_id)) as session:
         profile = await accounts_repo.own_profile(session)
@@ -341,6 +342,7 @@ async def change_password(
             raise NotAuthenticatedError
         if again.password_hash != stored:
             raise WrongCurrentPasswordError
+        await accounts_repo.mark_password_change(session)
         await accounts_repo.replace_password_hash(session, password_hash)
         await accounts_repo.set_token_version(session, profile.token_version + 1)
         await sessions_repo.revoke_all_but_family(session, user.session_id, "password_change")
