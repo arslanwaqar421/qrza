@@ -269,6 +269,13 @@ export default function SettleUp() {
     );
   }
 
+  function openDebt(debt: DebtView) {
+    router.push({
+      pathname: "/workspaces/[workspaceId]/debts/[debtId]",
+      params: { workspaceId, debtId: debt.id },
+    });
+  }
+
   function pay(debt: DebtView) {
     router.push({
       pathname: "/workspaces/[workspaceId]/settle/pay/[debtId]",
@@ -490,6 +497,8 @@ export default function SettleUp() {
                               debt.outstanding.amount,
                               debt.outstanding.currency,
                             )}
+                            onPress={() => openDebt(debt)}
+                            accessibilityHint="Opens the debt and its history"
                           />
                           {canAct && archivedGroups.has(debt.group_id) ? (
                             <Text style={styles.muted}>{GROUP_ARCHIVED_PAYMENTS}</Text>
