@@ -7,7 +7,8 @@ themselves are written by database triggers on the tables whose changes they
 report (migration 0017), so other modules call nothing here: the app installs
 ``DeliveryHook`` on its session factory, which queues push and email delivery
 of every notification a transaction caused once it commits, and the worker runs
-``deliver`` for each.
+``deliver`` for each. ``unread_counts`` gives the user's unread count per
+workspace (GET /me/workspaces).
 """
 
 from qrza.modules.notifications.api.routes import router
@@ -19,13 +20,16 @@ from qrza.modules.notifications.service.delivery import (
     DeliveryQueue,
     deliver,
 )
+from qrza.modules.notifications.service.notifications import UNREAD_COUNT_CAP, unread_counts
 
 __all__ = [
     "DELIVERY_QUEUE",
     "DELIVER_TASK",
+    "UNREAD_COUNT_CAP",
     "CeleryDeliveryQueue",
     "DeliveryHook",
     "DeliveryQueue",
     "deliver",
     "router",
+    "unread_counts",
 ]

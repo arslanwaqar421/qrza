@@ -1,7 +1,8 @@
 """Access tokens (ES256 JWTs) and opaque refresh tokens.
 
 Access tokens live 15 minutes and carry sub, sid (auth session), tv (the user's
-token_version), jti, iat, nbf, exp, iss and aud. jti only makes each token
+token_version), jti, iat, nbf, exp, iss and aud, and their header names the
+signing key (kid, the key's JWK thumbprint). jti only makes each token
 unique; nothing looks it up, and revocation goes through sid and tv.
 Verification accepts ES256 only, requires every claim and allows a small clock
 skew; any failure is one ``NotAuthenticatedError``. Refresh tokens are 32 bytes in
@@ -26,7 +27,7 @@ from typing import Any
 
 import jwt
 
-from qrza.core.signing_keys import SigningKeys
+from qrza.core.signing_keys import SigningKeys, key_id
 from qrza.modules.auth.domain.errors import NotAuthenticatedError
 
 ALGORITHM = "ES256"
@@ -69,7 +70,9 @@ def issue_access_token(
         "iss": ISSUER,
         "aud": AUDIENCE,
     }
-    return jwt.encode(claims, keys.private_key, algorithm=ALGORITHM)
+    return jwt.encode(
+        claims, keys.private_key, algorithm=ALGORITHM, headers={"kid": key_id(keys.public_key)}
+    )
 
 
 def verify_access_token(keys: SigningKeys, token: str) -> AccessClaims:

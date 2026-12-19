@@ -107,6 +107,23 @@ async def unread_count(session: AsyncSession, cap: int) -> int:
     return int(result.scalar_one())
 
 
+async def unread_counts_by_workspace(
+    session: AsyncSession, workspace_ids: Sequence[uuid.UUID], cap: int
+) -> dict[uuid.UUID, int]:
+    """For each workspace, its unread rows shown in the inbox, counting no further
+    than ``cap`` in any one."""
+    result = await session.execute(
+        text(
+            "SELECT w.id, (SELECT count(*) FROM (SELECT 1 FROM notifications n"  # noqa: S608
+            f" WHERE {_SHOWN} AND n.read_at IS NULL AND n.workspace_id = w.id"
+            " LIMIT :cap) unread) AS unread"
+            " FROM unnest(CAST(:ids AS uuid[])) AS w(id)"
+        ),
+        {"ids": list(workspace_ids), "cap": cap},
+    )
+    return {r.id: int(r.unread) for r in result}
+
+
 async def mark_read(session: AsyncSession, notification_id: uuid.UUID) -> bool:
     """Mark one read (keeping the first time); False if the caller has no such one."""
     result = await session.execute(

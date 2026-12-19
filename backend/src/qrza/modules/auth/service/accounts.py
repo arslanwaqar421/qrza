@@ -23,6 +23,7 @@ from qrza.modules.auth.domain.errors import (
     InvalidCredentialsError,
     InvalidRefreshTokenError,
     NotAuthenticatedError,
+    WrongCurrentPasswordError,
 )
 from qrza.modules.auth.domain.model import (
     AccountSummary,
@@ -32,6 +33,7 @@ from qrza.modules.auth.domain.model import (
 )
 from qrza.modules.auth.repo import accounts as accounts_repo
 from qrza.modules.auth.repo import sessions as sessions_repo
+from qrza.modules.auth.repo import tokens as tokens_repo
 from qrza.modules.auth.repo.accounts import OwnProfile
 from qrza.modules.auth.service import tokens, verification
 from qrza.modules.auth.service.passwords import PasswordWork, needs_rehash
@@ -299,6 +301,53 @@ async def logout_all(sessions: Sessions, user: AuthenticatedUser) -> None:
         await accounts_repo.set_token_version(session, profile.token_version + 1)
         await sessions_repo.revoke_all(session, "logout_all")
     log.info("logout_all", user_id=str(user.user_id))
+
+
+async def change_password(
+    sessions: Sessions,
+    work: PasswordWork,
+    user: AuthenticatedUser,
+    *,
+    current_password: str,
+    new_password: str,
+) -> None:
+    """Replace the caller's password after checking the current one, then end every
+    other sign-in: all sessions but the caller's own are revoked, every access
+    token already issued stops working (the caller refreshes theirs) and any live
+    reset link is retired, and the user gets a security notification, all in one
+    transaction. Hashing runs outside a transaction; the write checks
+    the hash it verified is still the stored one, so a concurrent change wins."""
+    async with tenant_session(sessions, _context(user.user_id)) as session:
+        profile = await accounts_repo.own_profile(session)
+        found = (
+            await accounts_repo.find_login(session, profile.email)
+            if profile is not None and profile.email is not None
+            else None
+        )
+    stored = found.password_hash if found is not None and found.user_id == user.user_id else None
+    # A dummy verify runs when there is no hash, so an account without a password
+    # answers no faster than a wrong one.
+    if not await work.verify(stored, current_password) or stored is None:
+        raise WrongCurrentPasswordError
+    password_hash = await work.hash(new_password)
+    async with tenant_session(sessions, _context(user.user_id)) as session:
+        await accounts_repo.lock_own_row(session)
+        profile = await accounts_repo.own_profile(session)
+        again = (
+            await accounts_repo.find_login(session, profile.email)
+            if profile is not None and profile.email is not None
+            else None
+        )
+        if profile is None or profile.status != "active" or again is None:
+            raise NotAuthenticatedError
+        if again.password_hash != stored:
+            raise WrongCurrentPasswordError
+        await accounts_repo.mark_password_change(session)
+        await accounts_repo.replace_password_hash(session, password_hash)
+        await accounts_repo.set_token_version(session, profile.token_version + 1)
+        await sessions_repo.revoke_all_but_family(session, user.session_id, "password_change")
+        await tokens_repo.retire_live(session, tokens_repo.PASSWORD_RESET)
+    log.info("password_changed", user_id=str(user.user_id))
 
 
 async def get_own_profile(sessions: Sessions, user_id: uuid.UUID) -> OwnProfile | None:
