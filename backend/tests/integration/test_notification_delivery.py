@@ -9,10 +9,13 @@ from typing import Any
 
 import httpx2
 import pytest
+from sqlalchemy import text as sql
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from structlog.testing import capture_logs
 
 from qrza.core.config import Settings
+from qrza.core.db import TenantContext, tenant_session
 from qrza.core.mail import AppLinks, EmailMessage
 from qrza.core.push import PushMessage, PushTicket
 from qrza.main import create_app
@@ -140,9 +143,20 @@ async def test_push_goes_to_the_recipients_devices_and_mail_only_when_chosen(
     push, mail = await send(app_sessions, note, team.other)
     assert sorted(m.to for m in push.sent) == sorted(tokens)
     message = push.sent[0]
-    assert (message.title, message.body) == ("New expense", 'Member added "Groceries": PKR 300.00')
+    # Generic text only: no name, title or amount reaches a lock screen.
+    assert (message.title, message.body) == ("QRZA", "An expense was added in one of your groups.")
     assert message.data["notification_id"] == str(note)
     assert message.data["category"] == "expense_added"
+    assert set(message.data) == {
+        "notification_id",
+        "category",
+        "workspace_id",
+        "entity_type",
+        "entity_id",
+    }
+    for text in ("Member", "Groceries", "300"):
+        assert all(text not in value for value in (message.title, message.body))
+        assert all(text not in value for value in message.data.values())
     assert mail.sent == []
 
     # Email on, push off.
@@ -455,3 +469,55 @@ async def test_an_external_participant_is_delivered_to_only_while_in_that_group(
     # And the inbox shows group B's alone.
     shown = {n["entity_id"] for n in await inbox(api, me) if n["workspace_id"] == team.ws}
     assert shown == {spent["B"]}
+
+
+async def test_a_device_moving_to_another_account_tells_the_account_it_left(
+    api: Api, queue: Queue, app_sessions: Sessions
+) -> None:
+    """A token another account registers moves to it (migration 0018); the
+    account it moved from gets a mandatory security notice (0025), with fixed
+    text that names nobody, delivered to its remaining devices."""
+    ali, sara = await api.person("Ali"), await api.person("Sara")
+    shared, kept = await devices(api, ali)
+    queue.queued.clear()
+    payload = {"expo_push_token": shared, "platform": "android", "app_version": "2.0"}
+    await api.ok("POST", "/me/push-devices", sara, payload)
+    [(note, recipient)] = queue.queued
+    assert recipient == ali.id
+
+    [shown] = await inbox(api, ali)
+    assert shown["id"] == str(note)
+    assert (shown["category"], shown["workspace_id"]) == ("security", None)
+    assert "Sara" not in shown["title"] + shown["body"]
+    assert await inbox(api, sara) == []
+
+    push, _ = await send(app_sessions, note, ali)
+    assert [m.to for m in push.sent] == [kept]
+    assert push.sent[0].body == "There is a security update about your account."
+
+    # Registering it again as its holder, or a new token, tells nobody.
+    queue.queued.clear()
+    await api.ok("POST", "/me/push-devices", sara, payload)
+    await api.ok("POST", "/me/push-devices", sara, {**payload, "expo_push_token": token()})
+    assert queue.queued == []
+
+
+async def test_a_security_notice_cannot_be_written_outside_its_trigger(
+    api: Api, app_sessions: Sessions
+) -> None:
+    """Even with the trigger's mark set, a plain statement inserts nothing."""
+    ali, sara = await api.person("Ali"), await api.person("Sara")
+    with pytest.raises(DBAPIError):
+        async with tenant_session(app_sessions, TenantContext(user_id=sara.id)) as session:
+            await session.execute(
+                sql("SELECT set_config('qrza.security_notice_for', :to, true)"),
+                {"to": str(ali.id)},
+            )
+            await session.execute(
+                sql(
+                    "INSERT INTO notifications (user_id, category, title, body)"
+                    " VALUES (:uid, 'security', 'Hello', 'Hi')"
+                ),
+                {"uid": ali.id},
+            )
+    assert await inbox(api, ali) == []
