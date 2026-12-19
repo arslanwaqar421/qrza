@@ -128,10 +128,11 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm test
       - run: npm run build
 
   mobile:
-    name: Mobile (lint, types)
+    name: Mobile (lint, types, tests, bundle)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -162,3 +163,8 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm test -- --ci
+      # A release bundle proves the app builds; it is thrown away afterwards.
+      - run: npx expo export --platform android --output-dir "$RUNNER_TEMP/mobile-bundle"
+        env:
+          EXPO_PUBLIC_QRZA_API_URL: https://api.example.invalid
