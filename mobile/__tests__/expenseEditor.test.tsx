@@ -23,6 +23,7 @@ const mockState = {
 const mockSession = {
   getState: () => mockState,
   subscribe: () => () => {},
+  onSignOut: () => () => {},
   restore: jest.fn(async () => {}),
   refreshUser: jest.fn(async () => {}),
   authorized: jest.fn(async (path: string, options: RequestOptions = {}) =>
