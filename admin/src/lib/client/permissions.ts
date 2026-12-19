@@ -121,3 +121,39 @@ export function canWriteOffDebt(
     !debt.settlements.some((s) => s.status === "pending")
   );
 }
+
+/** Only the Owner of an active organization workspace offers ownership (backend transfers service). */
+export function canOfferOwnership(workspace: Workspace): boolean {
+  return active(workspace) && workspace.type === "organization" && workspace.role === "owner";
+}
+
+/**
+ * Anyone but the Owner of an organization workspace may be the target of a
+ * pending ownership offer; they may decline it in an archived workspace too.
+ */
+export function mayBeOfferedOwnership(workspace: Workspace): boolean {
+  return workspace.type === "organization" && workspace.role !== "owner";
+}
+
+/** The target accepts only while the workspace is active. */
+export function canAcceptOwnership(workspace: Workspace): boolean {
+  return active(workspace);
+}
+
+/**
+ * Invite people from outside the workspace to a group: its managers, in an
+ * organization workspace only (backend groups invitations service). Pass
+ * whether the user may change the group (useCanManageGroup).
+ */
+export function canInviteToGroup(workspace: Workspace, managesGroup: boolean): boolean {
+  return managesGroup && seesGroupInvitations(workspace);
+}
+
+/**
+ * A group's managers see its outside invitations in an organization workspace,
+ * unless they are a Viewer (backend require_manager: a creator demoted to Viewer
+ * keeps is_manager but manages nothing).
+ */
+export function seesGroupInvitations(workspace: Workspace): boolean {
+  return workspace.type === "organization" && workspace.role !== "viewer";
+}

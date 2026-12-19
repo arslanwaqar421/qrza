@@ -51,6 +51,37 @@ export interface CreatedInvitation extends Invitation {
   token: string;
 }
 
+export interface TransferPerson {
+  id: string;
+  /** Null once the person is no longer an active member. */
+  display_name: string | null;
+}
+
+/** A workspace ownership transfer (backend membership TransferResponse). */
+export interface OwnershipTransfer {
+  id: string;
+  workspace_id: string;
+  from_user: TransferPerson;
+  to_user: TransferPerson;
+  status: "pending" | "accepted" | "declined" | "cancelled" | "expired";
+  expires_at: string;
+  created_at: string;
+  responded_at: string | null;
+}
+
+/** The pending offer, for the Owner and its target; null for everyone else. */
+export interface PendingTransfer {
+  transfer: OwnershipTransfer | null;
+}
+
+/** An invitation to one group for someone outside the workspace. Never carries its token. */
+export interface GroupInvitation {
+  id: string;
+  email: string;
+  status: "pending" | "accepted" | "rejected" | "revoked" | "expired";
+  expires_at: string;
+}
+
 export interface Group {
   id: string;
   name: string;

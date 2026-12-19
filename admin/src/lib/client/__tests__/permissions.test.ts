@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  canAcceptOwnership,
   canArchiveWorkspace,
+  canInviteToGroup,
+  canOfferOwnership,
+  mayBeOfferedOwnership,
   canEditWorkspace,
   canLeaveWorkspace,
   canManageInvitations,
@@ -103,5 +107,39 @@ describe("debt write-off", () => {
   ])("is not offered for %s", async (_label, ws, d, oversight) => {
     const { canWriteOffDebt } = await import("../permissions");
     expect(canWriteOffDebt(ws, d, "me", oversight)).toBe(false);
+  });
+});
+
+describe("ownership transfer and group invitation permissions", () => {
+  it.each([
+    ["owner", true, false],
+    ["admin", false, true],
+    ["member", false, true],
+    ["viewer", false, true],
+  ] as const)("%s offers=%s may be offered=%s", (role, offers, offered) => {
+    expect(canOfferOwnership(workspace({ role }))).toBe(offers);
+    expect(mayBeOfferedOwnership(workspace({ role }))).toBe(offered);
+  });
+
+  it("never hands over a personal workspace", () => {
+    const personal = workspace({ type: "personal", role: "owner" });
+    expect(canOfferOwnership(personal)).toBe(false);
+    expect(mayBeOfferedOwnership(personal)).toBe(false);
+    expect(canInviteToGroup(personal, true)).toBe(false);
+  });
+
+  it("takes no new offer or acceptance in an archived workspace, but still shows a pending one", () => {
+    const archived = workspace({ status: "archived" });
+    expect(canOfferOwnership(archived)).toBe(false);
+    expect(canAcceptOwnership(archived)).toBe(false);
+    expect(mayBeOfferedOwnership({ ...archived, role: "admin" })).toBe(true);
+    expect(canAcceptOwnership(workspace())).toBe(true);
+  });
+
+  it("lets only a group's managers invite outside people", () => {
+    expect(canInviteToGroup(workspace({ role: "member" }), true)).toBe(true);
+    expect(canInviteToGroup(workspace({ role: "owner" }), false)).toBe(false);
+    // A creator demoted to Viewer keeps is_manager but manages nothing.
+    expect(canInviteToGroup(workspace({ role: "viewer" }), true)).toBe(false);
   });
 });
