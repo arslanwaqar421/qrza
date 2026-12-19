@@ -6,8 +6,15 @@ from decimal import Decimal
 from typing import Any, Protocol
 
 from sqlalchemy import Row, text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.pool import NullPool
 
+from qrza.core.config import Environment, Settings
 from qrza.core.db import TenantContext, tenant_session
 
 Sessions = async_sessionmaker[AsyncSession]
@@ -25,6 +32,24 @@ async def run(
     async with tenant_session(sessions, context) as s:
         result = await s.execute(text(sql), params)
         return list(result.all()) if result.returns_rows else []
+
+
+_admin_engine: AsyncEngine | None = None
+
+
+async def mark_email_verified(user_id: uuid.UUID) -> None:
+    """Setup only: stamp a user's email as verified, as the superuser with triggers
+    off (the app verifies only with a mailed token). Creating a workspace needs it."""
+    global _admin_engine  # noqa: PLW0603 - one engine, a new connection per call
+    if _admin_engine is None:
+        url = Settings(environment=Environment.TEST).database_admin_url
+        assert url, "QRZA_DATABASE_ADMIN_URL is needed for this test"
+        _admin_engine = create_async_engine(url, poolclass=NullPool)
+    async with _admin_engine.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(
+            text("UPDATE qrza.users SET email_verified_at = now() WHERE id = :id"), {"id": user_id}
+        )
 
 
 async def make_user(sessions: Sessions, password_hash: str | None = None) -> uuid.UUID:

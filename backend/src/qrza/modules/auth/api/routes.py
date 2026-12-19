@@ -1,5 +1,5 @@
-"""/api/v1/auth: sign-up, sign-in, token refresh, sign-out, email verification
-and password reset.
+"""/api/v1/auth: sign-up, sign-in, token refresh, sign-out, email verification,
+password reset and change, and the public signing keys.
 
 Sign-up, sign-in and refresh are rate limited per client IP (every attempt
 counts), and sign-in also per email from one client IP (tight) and per email from
@@ -13,11 +13,18 @@ Asking for a password reset answers 202 with no body before anything is looked
 up (the work runs after the response), so neither the answer nor its timing says
 whether the email has an account. An invalid, expired or used verification or
 reset token always gets the same 410.
+
+Changing the password needs the current one (every attempt counts against a
+per-user limit) and ends every other sign-in; the caller's own access token
+stops working too, so the client refreshes it with its refresh token, which
+stays valid. The JWK Set is public and may be cached for a few minutes.
 """
 
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, status
+from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -25,7 +32,7 @@ from qrza.core.errors import ApiError
 from qrza.core.logging import get_logger
 from qrza.core.mail import AppLinks, Mailer
 from qrza.core.rate_limit import RateRule, enforce, refund, reserve, within_limits
-from qrza.core.signing_keys import SigningKeys
+from qrza.core.signing_keys import SigningKeys, jwks
 from qrza.modules.auth.api.dependencies import (
     CurrentUser,
     app_links,
@@ -35,9 +42,11 @@ from qrza.modules.auth.api.dependencies import (
     password_work,
     session_factory,
     signing_keys,
+    unauthenticated,
 )
 from qrza.modules.auth.api.schemas import (
     AccountResponse,
+    ChangePasswordRequest,
     ForgotPasswordRequest,
     LoginRequest,
     RefreshRequest,
@@ -52,7 +61,9 @@ from qrza.modules.auth.domain.errors import (
     InvalidCredentialsError,
     InvalidRefreshTokenError,
     InvalidSingleUseTokenError,
+    NotAuthenticatedError,
     PasswordHashingBusyError,
+    WrongCurrentPasswordError,
 )
 from qrza.modules.auth.domain.model import SignedIn, TokenPair
 from qrza.modules.auth.service import accounts, verification
@@ -75,6 +86,13 @@ EMAIL_FLOW_PER_EMAIL_HOURLY = 10
 HOUR_SECONDS = 3600
 # Verifying needs a token from a mail, so it is only limited per IP.
 VERIFY_PER_IP = 10
+# Changing the password, per user: every attempt counts, so the current password
+# cannot be guessed through it faster than through sign-in.
+PASSWORD_CHANGE_PER_USER = 5
+PASSWORD_CHANGE_PER_USER_HOURLY = 20
+# Clients and proxies may keep the JWK Set this long (seconds); a rotation keeps
+# the previous key verifying far longer than this.
+JWKS_MAX_AGE = 300
 
 Sessions = Annotated[async_sessionmaker[AsyncSession], Depends(session_factory)]
 Keys = Annotated[SigningKeys, Depends(signing_keys)]
@@ -341,3 +359,51 @@ async def reset_password(
     except PasswordHashingBusyError:
         raise _busy() from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/password/change", status_code=status.HTTP_204_NO_CONTENT)
+async def change_password(
+    *,
+    body: ChangePasswordRequest,
+    request: Request,
+    user: CurrentUser,
+    sessions: Sessions,
+    work: Work,
+) -> Response:
+    await enforce(
+        _redis(request),
+        [
+            RateRule("password_change:user", str(user.user_id), PASSWORD_CHANGE_PER_USER),
+            RateRule(
+                "password_change:user:hour",
+                str(user.user_id),
+                PASSWORD_CHANGE_PER_USER_HOURLY,
+                window_seconds=HOUR_SECONDS,
+            ),
+        ],
+    )
+    try:
+        await accounts.change_password(
+            sessions,
+            work,
+            user,
+            current_password=body.current_password,
+            new_password=body.new_password,
+        )
+    except WrongCurrentPasswordError:
+        raise ApiError(
+            400, "invalid_current_password", "The current password is incorrect."
+        ) from None
+    except NotAuthenticatedError:
+        raise unauthenticated(token_given=True) from None
+    except PasswordHashingBusyError:
+        raise _busy() from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers=NO_STORE)
+
+
+@router.get("/.well-known/jwks.json")
+async def signing_keys_jwks(keys: Keys) -> Response:
+    return JSONResponse(
+        jwks(keys, datetime.now(UTC)),
+        headers={"Cache-Control": f"public, max-age={JWKS_MAX_AGE}"},
+    )

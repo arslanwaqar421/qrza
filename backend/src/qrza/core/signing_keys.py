@@ -7,9 +7,14 @@ P-256 keys in PEM form are accepted. Staging and
 production must configure keys (checked in ``Settings``); local and test runs
 generate an ephemeral pair at startup, so tokens die with the process.
 
-Error messages never include key material.
+Error messages never include key material. Public keys are published as a JWK
+Set (``jwks``), each key named by its RFC 7638 thumbprint (``key_id``), which
+access tokens carry in their ``kid`` header.
 """
 
+import base64
+import hashlib
+import json
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -129,3 +134,35 @@ def public_key_pem(key: ec.EllipticCurvePublicKey) -> str:
     return key.public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     ).decode()
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def public_jwk(key: ec.EllipticCurvePublicKey) -> dict[str, str]:
+    """The key's required JWK members (RFC 7518 6.2.1), coordinates padded to 32 bytes."""
+    numbers = key.public_numbers()
+    return {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": _b64url(numbers.x.to_bytes(32, "big")),
+        "y": _b64url(numbers.y.to_bytes(32, "big")),
+    }
+
+
+def key_id(key: ec.EllipticCurvePublicKey) -> str:
+    """The key's RFC 7638 JWK thumbprint (SHA-256), stable across restarts."""
+    canonical = json.dumps(public_jwk(key), separators=(",", ":"), sort_keys=True)
+    return _b64url(hashlib.sha256(canonical.encode()).digest())
+
+
+def jwks(keys: SigningKeys, now: datetime) -> dict[str, list[dict[str, str]]]:
+    """The public keys that verify access tokens at ``now`` as a JWK Set: the
+    current key, then the previous one until it expires. Never a private part."""
+    return {
+        "keys": [
+            {**public_jwk(key), "kid": key_id(key), "use": "sig", "alg": "ES256"}
+            for key in keys.verify_keys(now)
+        ]
+    }

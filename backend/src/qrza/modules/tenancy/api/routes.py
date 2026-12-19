@@ -1,7 +1,8 @@
 """/api/v1/workspaces: list, create, read, edit and archive workspaces.
 
 Who may do what (the database enforces the same): any member reads; Owner and
-Admin edit; only the Owner archives. Archived workspaces are read-only. Writes
+Admin edit; only the Owner archives. Creating a workspace needs a verified email
+(403 ``email_not_verified``). Archived workspaces are read-only. Writes
 are rate limited per user. The list takes ``limit`` (1 to 200) and ``offset``
 and answers ``next_offset``.
 """
@@ -11,9 +12,10 @@ import uuid
 from fastapi import APIRouter, Request, status
 from redis.asyncio import Redis
 
+from qrza.core.errors import ApiError
 from qrza.core.paging import Limit, Offset
 from qrza.core.rate_limit import RateRule, enforce
-from qrza.modules.auth.public import CurrentUser
+from qrza.modules.auth.public import CurrentUser, get_own_profile
 from qrza.modules.tenancy.api.dependencies import Scope, Sessions, api_error
 from qrza.modules.tenancy.api.schemas import (
     CreateWorkspaceRequest,
@@ -58,6 +60,9 @@ async def create_workspace(
     body: CreateWorkspaceRequest, user: CurrentUser, sessions: Sessions, request: Request
 ) -> WorkspaceResponse:
     await _limit(request, user.user_id, "workspace_create", WORKSPACE_CREATE_PER_USER)
+    profile = await get_own_profile(sessions, user.user_id)
+    if profile is None or profile.email_verified_at is None:
+        raise ApiError(403, "email_not_verified", "Verify your email to create a workspace.")
     created = await workspaces.create_workspace(
         sessions,
         user.user_id,

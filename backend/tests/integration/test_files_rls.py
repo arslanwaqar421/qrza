@@ -192,3 +192,65 @@ async def test_an_expired_upload_cannot_be_completed(
         )
     sql = "UPDATE files SET status = 'uploaded' WHERE id = :id"
     assert await refused(app_sessions, sql, ali, ws, id=file_id) == CHECK
+
+
+async def test_no_file_is_inserted_in_an_archived_workspace(
+    app_sessions: Sessions, world: dict[str, uuid.UUID]
+) -> None:
+    ws, owner, ali = world["ws"], world["owner"], world["ali"]
+    await run(
+        app_sessions,
+        "UPDATE workspaces SET status = 'archived', archived_at = now() WHERE id = :ws",
+        user=owner,
+        workspace=ws,
+        ws=ws,
+    )
+    for who in (owner, ali):
+        assert await refused(app_sessions, INSERT, who, ws, ws=ws) == DENIED
+
+
+QUOTA = "SELECT app.workspace_file_bytes() AS used"
+
+
+async def used(sessions: Sessions, who: uuid.UUID, ws: uuid.UUID | None) -> int:
+    [row] = await run(sessions, QUOTA, user=who, workspace=ws)
+    return int(row.used)
+
+
+async def test_the_workspace_total_counts_every_uploaders_live_files(
+    app_sessions: Sessions, seed: AsyncEngine, world: dict[str, uuid.UUID]
+) -> None:
+    ws, ali, sara = world["ws"], world["ali"], world["sara"]
+    elsewhere = await make_workspace(app_sessions, ali)
+    await new_file(app_sessions, ali, elsewhere)  # another workspace: not counted
+    await new_file(app_sessions, ali, ws)  # pending, window open
+    ready = await new_file(app_sessions, sara, ws)
+    quarantined = await new_file(app_sessions, sara, ws)
+    expired = await new_file(app_sessions, ali, ws)
+    async with seed.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(
+            text(
+                "UPDATE qrza.files SET status = 'ready', actual_size_bytes = 60 WHERE id = :ready"
+            ),
+            {"ready": ready},
+        )
+        await conn.execute(
+            text("UPDATE qrza.files SET status = 'quarantined' WHERE id = :id"),
+            {"id": quarantined},
+        )
+        await conn.execute(
+            text(
+                "UPDATE qrza.files SET upload_expires_at = now() - interval '1 second'"
+                " WHERE id = :id"
+            ),
+            {"id": expired},
+        )
+    # 100 declared bytes pending, 60 ready; RLS would show each of them only their own.
+    for who in (ali, sara, world["owner"]):
+        assert await used(app_sessions, who, ws) == 160
+    # Viewers, outsiders and callers with no workspace in context learn nothing.
+    stranger = await make_user(app_sessions)
+    assert await used(app_sessions, world["vic"], ws) == 0
+    assert await used(app_sessions, stranger, ws) == 0
+    assert await used(app_sessions, ali, None) == 0

@@ -1,7 +1,7 @@
 """Append-only audit log, and the workspace switch for Owner/Admin oversight.
 
 Revision ID: 0040
-Revises: 0024
+Revises: 0026
 Create Date: 2026-12-19
 
 ``audit_events`` (DB design 6.6, SAD module 13) records who did what in a
@@ -43,7 +43,7 @@ from alembic import op
 from qrza.core.sql import split_statements
 
 revision: str = "0040"
-down_revision: str | Sequence[str] | None = "0024"
+down_revision: str | Sequence[str] | None = "0026"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

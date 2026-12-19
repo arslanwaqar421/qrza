@@ -214,6 +214,25 @@ async def test_reversed_expenses_and_archived_groups_take_no_new_text(api: Api, 
     await api.ok("POST", f"{team.path}/groups/{solo}/archive", team.member)
     assert codes(await say(api, team, team.member, alone)) == [(409, "group_archived")]
     assert codes(await edit(api, team, team.member, note, "Hi")) == [(409, "group_archived")]
+    # Archived is read-only: deleting is refused too, and the comment stays.
+    assert codes(await delete(api, team, team.member, note)) == [(409, "group_archived")]
+    [kept_note] = (await read(api, team, team.member, alone))["items"]
+    assert (kept_note["id"], kept_note["body"]) == (note, "Paid in cash")
+
+
+async def test_an_archived_workspace_takes_no_comment_change(api: Api, team: Team) -> None:
+    mine = (await api.ok("POST", "/workspaces", team.member, {"name": "Mine"}))["id"]
+    me = team.member
+    elsewhere = Team(mine, me, me, me, me, me, team.outsider)
+    solo = await create_group(api, elsewhere, me, "Solo")
+    spent = await expense(api, elsewhere, solo, me, body(me, me))
+    note = await said(api, elsewhere, me, spent)
+    await api.ok("POST", f"/workspaces/{mine}/archive", me)
+
+    assert codes(await edit(api, elsewhere, me, note, "Hi")) == [(409, "group_archived")]
+    assert codes(await delete(api, elsewhere, me, note)) == [(409, "group_archived")]
+    [kept] = (await read(api, elsewhere, me, spent))["items"]
+    assert (kept["id"], kept["body"]) == (note, "Paid in cash")
 
 
 async def test_comments_of_another_workspace_are_not_found(api: Api, team: Team) -> None:
@@ -333,6 +352,48 @@ async def test_an_external_participant_removed_from_the_group_sees_none_of_its_n
     assert removed.status_code == 204, removed.text
     # In no group of the workspace any more: none of its notifications show.
     assert [n for n in await inbox(api, team.outsider) if n["workspace_id"] == team.ws] == []
+
+
+async def test_a_removed_member_back_as_an_external_sees_only_that_groups_notes(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    kept_group = await create_group(api, team, team.member, "Kept")
+    await add(api, team, kept_group, team.member, team.other)
+    other_group = await create_group(api, team, team.member, "Other")
+    await add(api, team, other_group, team.member, team.other)
+    # Other pays for themselves alone in each: on the expense, owing nothing.
+    kept = await expense(api, team, kept_group, team.member, body(team.other, team.other))
+    gone = await expense(api, team, other_group, team.member, body(team.other, team.other))
+    await said(api, team, team.member, kept)
+    await said(api, team, team.member, gone)
+    await api.ok("PATCH", f"{team.path}/members/{team.other.id}", team.owner, {"role": "viewer"})
+
+    def mine(items: list[dict[str, Any]]) -> list[tuple[str, str | None]]:
+        return sorted(
+            (n["category"], n["data"].get("group_id"))
+            for n in items
+            if n["workspace_id"] == team.ws
+        )
+
+    before = mine(await inbox(api, team.other))
+    assert ("role_changed", None) in before
+    assert ("comment", other_group) in before
+
+    removed = await api.call("DELETE", f"{team.path}/members/{team.other.id}", team.owner)
+    assert removed.status_code == 204, removed.text
+    assert mine(await inbox(api, team.other)) == []
+
+    await verify(seed, team.other)
+    token = await invited_token(api, team, kept_group, team.member, team.other)
+    accepted = await answer(api, "accept", team.other, token)
+    assert accepted.status_code == 200, accepted.text
+    # Only the group they are back in: not the other group's, not the workspace's.
+    assert mine(await inbox(api, team.other)) == [
+        ("comment", kept_group),
+        ("expense_added", kept_group),
+    ]
+    await said(api, team, team.member, kept)
+    assert mine(await inbox(api, team.other)).count(("comment", kept_group)) == 2
 
 
 @pytest.mark.parametrize("how", ["left", "removed"])

@@ -146,6 +146,15 @@ class ResetPasswordRequest(_Body):
     _normalise_password = field_validator("new_password", mode="before")(_normalise_password)
 
 
+class ChangePasswordRequest(_Body):
+    current_password: str = Field(min_length=1, max_length=PASSWORD_MAX_LENGTH)
+    new_password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
+
+    _normalise_password = field_validator("current_password", "new_password", mode="before")(
+        _normalise_password
+    )
+
+
 class TokenResponse(BaseModel):
     token_type: Literal["Bearer"] = "Bearer"  # noqa: S105 - OAuth token type, not a secret
     access_token: str

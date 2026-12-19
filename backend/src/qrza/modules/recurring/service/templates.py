@@ -9,7 +9,8 @@ schedule; an Owner or an Admin who can write in the group may also pause, resume
 skip and end it.
 
 A ``once`` schedule is a scheduled one-off expense: it posts on its start date
-(today or later, on create and on every change), then ends. It takes interval
+(today or later where the user is, so from yesterday in UTC as for recurring
+ones; on create and on every change), then ends. It takes interval
 1 and no end date, and has nothing to skip (end it instead); the creator may
 move its date. Resuming one whose date passed while it was paused ends it, as
 resuming never posts the paused days: move its date first to still post it.
@@ -45,6 +46,8 @@ from qrza.modules.recurring.domain.errors import (
     TemplateLimitError,
     TooManySkipsError,
     VersionConflictError,
+    WorkspaceCreatorLimitError,
+    WorkspaceLimitError,
 )
 from qrza.modules.recurring.domain.model import RecurringExpense
 from qrza.modules.recurring.domain.schedule import MAX_SKIPS, Rule, Schedule
@@ -63,6 +66,9 @@ LATEST_DATE = date(2100, 12, 31)
 # Our own trigger messages (migration 0022), matched exactly.
 _MESSAGES: dict[str, type[RecurringError]] = {
     "group not found": RecurringNotFoundError,
+    "the start date is out of range": InvalidScheduleError,
+    "too many recurring expenses in this workspace": WorkspaceLimitError,
+    "too many recurring expenses of yours in this workspace": WorkspaceCreatorLimitError,
     "the group is archived": GroupArchivedError,
     "the recurring expense has ended": RecurringEndedError,
     "too many recurring expenses in this group": TemplateLimitError,
@@ -120,7 +126,9 @@ async def _write[T](session: AsyncSession, call: Callable[[AsyncSession], Awaita
 
 def _check_schedule(schedule: Schedule, *, new_start: bool) -> None:
     now = datetime.now(UTC)
-    if schedule.rule == "once" and schedule.start < today():
+    # A one-off's date is checked on every change, with the same slack for time
+    # zones as a recurring start: "today" where the user is may be yesterday in UTC.
+    if schedule.rule == "once" and schedule.start < (now - _FURTHEST_BEHIND).date():
         raise InvalidScheduleError("the start date cannot be in the past")
     if new_start and schedule.start < (now - _FURTHEST_BEHIND).date():
         raise InvalidScheduleError("the start date cannot be in the past")

@@ -1,0 +1,86 @@
+import { Link, Stack, useFocusEffect, useRouter } from "expo-router";
+import { useCallback } from "react";
+import { StyleSheet, Text, View } from "react-native";
+
+import { listWorkspaces, ROLE_LABELS } from "../../api/workspaces";
+import { session } from "../../auth/session";
+import { useSession } from "../../auth/useSession";
+import { useQuery } from "../../data/useQuery";
+import { Button } from "../../ui/Button";
+import { Loadable } from "../../ui/Loadable";
+import { Row } from "../../ui/Row";
+import { Screen } from "../../ui/Screen";
+import { colors, space } from "../../ui/theme";
+import { VerifyEmailBanner } from "../../ui/VerifyEmailBanner";
+
+export default function Home() {
+  const router = useRouter();
+  const state = useSession();
+  const name = state.status === "signedIn" ? state.user.display_name : "";
+  const user = state.status === "signedIn" ? state.user : null;
+  const unverifiedEmail = user && !user.email_verified_at ? user.email : null;
+  const workspaces = useQuery(listWorkspaces);
+  const items = workspaces.data ?? [];
+
+  useFocusEffect(
+    useCallback(() => {
+      // An email verified elsewhere (another device, the browser) drops the banner.
+      if (unverifiedEmail) void session.refreshUser().catch(() => undefined);
+    }, [unverifiedEmail]),
+  );
+
+  return (
+    <Screen>
+      <Stack.Screen
+        options={{
+          title: "QRZA",
+          headerRight: () => (
+            <Link href="/account" style={styles.headerLink}>
+              Account
+            </Link>
+          ),
+        }}
+      />
+      <Text style={styles.title}>Salaam, {name}</Text>
+      {unverifiedEmail ? <VerifyEmailBanner email={unverifiedEmail} /> : null}
+      <Text style={styles.heading}>Your workspaces</Text>
+      <Loadable
+        loading={workspaces.loading}
+        error={workspaces.error}
+        hasData={workspaces.data !== undefined}
+        onRetry={workspaces.reload}
+      >
+        <View style={styles.list}>
+          {items.length === 0 ? (
+            <Text style={styles.muted}>No workspaces yet. Create one to start sharing expenses.</Text>
+          ) : (
+            items.map((workspace) => (
+              <Row
+                key={workspace.id}
+                title={workspace.name}
+                subtitle={workspace.status === "archived" ? "Archived" : workspace.base_currency}
+                detail={ROLE_LABELS[workspace.role]}
+                onPress={() =>
+                  router.push({
+                    pathname: "/workspaces/[workspaceId]",
+                    params: { workspaceId: workspace.id },
+                  })
+                }
+              />
+            ))
+          )}
+        </View>
+      </Loadable>
+      <Button title="New workspace" onPress={() => router.push("/workspaces/new")} />
+      <Button title="Join with a code" variant="secondary" onPress={() => router.push("/join")} />
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  title: { fontSize: 24, fontWeight: "700", color: colors.text },
+  heading: { fontSize: 18, fontWeight: "600", color: colors.text },
+  muted: { fontSize: 15, color: colors.muted },
+  list: { gap: space.xs },
+  headerLink: { fontSize: 16, color: colors.primary, padding: space.xs },
+});

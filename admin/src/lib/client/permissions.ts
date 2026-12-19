@@ -1,0 +1,159 @@
+import type { Debt, DebtSettlement, Expense, Workspace, WorkspaceRole } from "./types";
+
+/**
+ * What the UI offers to whom (API Specification, section 3.2). These only hide
+ * buttons; the API and the database decide, and the UI shows their refusals.
+ */
+const ADMINS: readonly WorkspaceRole[] = ["owner", "admin"];
+
+function active(workspace: Workspace): boolean {
+  return workspace.status === "active";
+}
+
+export function canEditWorkspace(workspace: Workspace): boolean {
+  return active(workspace) && ADMINS.includes(workspace.role);
+}
+
+/** Only an organization workspace can be archived; a personal one cannot. */
+export function canArchiveWorkspace(workspace: Workspace): boolean {
+  return active(workspace) && workspace.type === "organization" && workspace.role === "owner";
+}
+
+const GRANTABLE: readonly WorkspaceRole[] = ["admin", "member", "viewer"];
+const ADMIN_MANAGES: readonly WorkspaceRole[] = ["member", "viewer"];
+
+/** Roles the current user may give ``target`` (backend membership/domain/rules.py). */
+export function grantableRoles(workspace: Workspace, target: WorkspaceRole): WorkspaceRole[] {
+  if (!active(workspace) || target === "owner") return [];
+  if (workspace.role === "owner") return [...GRANTABLE];
+  if (workspace.role === "admin" && ADMIN_MANAGES.includes(target)) return [...ADMIN_MANAGES];
+  return [];
+}
+
+export function canRemoveMember(workspace: Workspace, target: WorkspaceRole): boolean {
+  if (!active(workspace) || target === "owner") return false;
+  return workspace.role === "owner" || (workspace.role === "admin" && ADMIN_MANAGES.includes(target));
+}
+
+export function canLeaveWorkspace(workspace: Workspace): boolean {
+  return active(workspace) && workspace.type === "organization" && workspace.role !== "owner";
+}
+
+/** Roles the current user may invite people as (backend can_invite). */
+export function invitableRoles(workspace: Workspace): WorkspaceRole[] {
+  if (!active(workspace) || workspace.type !== "organization") return [];
+  if (workspace.role === "owner") return [...GRANTABLE];
+  if (workspace.role === "admin") return [...ADMIN_MANAGES];
+  return [];
+}
+
+/** Owners and Admins of an organization workspace see the Invitations tab. */
+export function canManageInvitations(workspace: Workspace): boolean {
+  return workspace.type === "organization" && ADMINS.includes(workspace.role);
+}
+
+/**
+ * A pending invitation the current user may revoke: one with a role they could
+ * invite as, so only the Owner revokes an Admin invitation (backend
+ * membership/service/invitations.py).
+ */
+export function canRevokeInvitation(
+  workspace: Workspace,
+  invitation: { role: WorkspaceRole; status: string },
+): boolean {
+  return invitation.status === "pending" && invitableRoles(workspace).includes(invitation.role);
+}
+
+/** Owners, Admins and Members create groups. */
+export function canCreateGroup(workspace: Workspace): boolean {
+  return active(workspace) && workspace.role !== "viewer";
+}
+
+/** Owners and Admins may read every group (?oversight=true); never for writes. */
+export function canOversee(workspace: Workspace): boolean {
+  return ADMINS.includes(workspace.role);
+}
+
+/** Owners, Admins and Members add categories. */
+export function canCreateCategory(workspace: Workspace): boolean {
+  return active(workspace) && workspace.role !== "viewer";
+}
+
+/** Owners, Admins and Members record expenses; a Viewer only reads. */
+export function canRecordExpense(workspace: Workspace): boolean {
+  return active(workspace) && workspace.role !== "viewer";
+}
+
+/**
+ * Edit or reverse an expense: its creator, or an Owner or Admin, while it is
+ * active and no money has moved against it (backend expenses service).
+ */
+export function canChangeExpense(
+  workspace: Workspace,
+  expense: Pick<Expense, "status" | "created_by" | "has_completed_settlements">,
+  userId: string,
+): boolean {
+  return (
+    canRecordExpense(workspace) &&
+    expense.status === "active" &&
+    !expense.has_completed_settlements &&
+    (expense.created_by.id === userId || ADMINS.includes(workspace.role))
+  );
+}
+
+/**
+ * Write off a debt: only the workspace Owner, never on a debt they owe
+ * themselves, only while it is open or partly paid and no payment on it is
+ * waiting for an answer, and never through oversight (backend debts service).
+ */
+export function canWriteOffDebt(
+  workspace: Workspace,
+  debt: Pick<Debt, "status" | "debtor"> & { settlements: Pick<DebtSettlement, "status">[] },
+  userId: string,
+  oversight: boolean,
+): boolean {
+  return (
+    active(workspace) &&
+    workspace.role === "owner" &&
+    !oversight &&
+    debt.debtor.id !== userId &&
+    (debt.status === "open" || debt.status === "partially_settled") &&
+    !debt.settlements.some((s) => s.status === "pending")
+  );
+}
+
+/** Only the Owner of an active organization workspace offers ownership (backend transfers service). */
+export function canOfferOwnership(workspace: Workspace): boolean {
+  return active(workspace) && workspace.type === "organization" && workspace.role === "owner";
+}
+
+/**
+ * Anyone but the Owner of an organization workspace may be the target of a
+ * pending ownership offer; they may decline it in an archived workspace too.
+ */
+export function mayBeOfferedOwnership(workspace: Workspace): boolean {
+  return workspace.type === "organization" && workspace.role !== "owner";
+}
+
+/** The target accepts only while the workspace is active. */
+export function canAcceptOwnership(workspace: Workspace): boolean {
+  return active(workspace);
+}
+
+/**
+ * Invite people from outside the workspace to a group: its managers, in an
+ * organization workspace only (backend groups invitations service). Pass
+ * whether the user may change the group (useCanManageGroup).
+ */
+export function canInviteToGroup(workspace: Workspace, managesGroup: boolean): boolean {
+  return managesGroup && seesGroupInvitations(workspace);
+}
+
+/**
+ * A group's managers see its outside invitations in an organization workspace,
+ * unless they are a Viewer (backend require_manager: a creator demoted to Viewer
+ * keeps is_manager but manages nothing).
+ */
+export function seesGroupInvitations(workspace: Workspace): boolean {
+  return workspace.type === "organization" && workspace.role !== "viewer";
+}
