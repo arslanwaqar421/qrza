@@ -59,6 +59,16 @@ defaults to `local`. Staging and production also need, among others:
   (ISO 8601 with a time zone; the old key stops verifying then). An expiry
   more than an hour ahead is refused at startup.
 - `QRZA_REDIS_URL` with a password (`redis://:password@host:6379/0`).
+- `QRZA_PAYMENT_ACCOUNT_KEYS`: the key ring that encrypts payment account
+  numbers at rest, `id:key,id:key`, each key 32 random bytes, base64
+  (`openssl rand -base64 32`), ids 1 to 32767; and `QRZA_PAYMENT_ACCOUNT_KEY_ID`,
+  the id of the key new numbers are sealed with (optional while the ring holds
+  one key). To rotate, add a key under a new id and point the id at it. Each
+  row remembers its key, so keep every old key in the ring (and backed up)
+  while rows sealed with it exist; re-encrypting old rows is not built yet.
+- `QRZA_PAYMENT_ACCOUNT_INDEX_KEY`: 32 random bytes, base64, different from the
+  keys above, which keys the duplicate-account check. It does not rotate:
+  never change it once accounts exist.
 - `QRZA_S3_ACCESS_KEY`, `QRZA_S3_SECRET_KEY`: the local defaults are refused.
 - `QRZA_S3_PUBLIC_URL`: the https base (scheme, host, port) of object storage
   as phones and browsers reach it, used in the presigned upload and download

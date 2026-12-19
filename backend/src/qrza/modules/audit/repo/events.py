@@ -5,6 +5,7 @@ workspace-wide events, and a group's events only whoever can open the group
 (participants, or an Owner or Admin with oversight on).
 """
 
+import json
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -93,12 +94,16 @@ async def insert_event(
     entity_type: str,
     entity_id: uuid.UUID,
     summary: str,
+    after: Mapping[str, Any] | None = None,
 ) -> None:
+    """One event the application writes itself; the insert policy admits only the
+    kinds it lists (an oversight read, a payment account reveal)."""
     await session.execute(
         text(
             "INSERT INTO audit_events (workspace_id, group_id, actor_user_id, actor_type,"
-            " action, entity_type, entity_id, summary, request_id)"
+            " action, entity_type, entity_id, summary, after, request_id)"
             " VALUES (:ws, :g, :me, 'user', :action, :etype, :eid, :summary,"
+            " CAST(:after AS jsonb),"
             " left(nullif(current_setting('app.request_id', true), ''), 128))"
         ),
         {
@@ -109,6 +114,7 @@ async def insert_event(
             "etype": entity_type,
             "eid": entity_id,
             "summary": summary,
+            "after": json.dumps(dict(after)) if after is not None else None,
         },
     )
 

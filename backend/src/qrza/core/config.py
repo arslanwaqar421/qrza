@@ -6,6 +6,8 @@ backend/, copied from .env.example) and then backend/.env, which wins. Secrets
 never have real defaults here, and QRZA_ENVIRONMENT has no default at all.
 """
 
+import base64
+import binascii
 import ipaddress
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -35,9 +37,50 @@ LOCAL_S3_SECRET_KEYS = frozenset({LOCAL_S3_SECRET_KEY, "qrza-local-secret"})
 # runs only: staging and production must set QRZA_APP_BASE_URL).
 LOCAL_APP_BASE_URL = "http://localhost:3000"
 EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
+# Keys for payment account numbers at rest (key id 1) and for their duplicate
+# check in local and test runs only: public, so staging and production refuse
+# them (32 bytes each, base64).
+LOCAL_PAYMENT_ACCOUNT_KEY = "cXJ6YS1sb2NhbC1wYXltZW50LWtleS1ub3QtcmVhbCE="
+LOCAL_PAYMENT_ACCOUNT_INDEX_KEY = "cXJ6YS1sb2NhbC1wYXltZW50LWluZGV4LWtleS1ubyE="
+PAYMENT_ACCOUNT_KEY_BYTES = 32
+PAYMENT_ACCOUNT_KEY_ID_MAX = 32767  # key_id is a smallint
+# 32 random bytes nearly always hold about 30 different values; a key with
+# fewer than this many was typed or padded, not drawn at random.
+PAYMENT_ACCOUNT_KEY_MIN_DISTINCT_BYTES = 16
 # The previous signing key verifies tokens only while ones it signed can still be
 # live (15 minutes); an expiry further ahead than this is a mistake.
 PREVIOUS_KEY_MAX_AHEAD = timedelta(hours=1)
+
+
+def decode_payment_account_key(value: str, name: str = "payment_account_keys") -> bytes:
+    """32 bytes from base64, or ValueError naming the setting (never the value)."""
+    try:
+        key = base64.b64decode(value.strip(), validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError(f"{name} must be base64") from None
+    if len(key) != PAYMENT_ACCOUNT_KEY_BYTES:
+        raise ValueError(f"{name} must decode to {PAYMENT_ACCOUNT_KEY_BYTES} bytes")
+    return key
+
+
+def parse_payment_account_keys(value: str) -> dict[int, bytes]:
+    """``id:base64,id:base64`` to {key id: 32 bytes}; ids 1..32767, each once."""
+    ring: dict[int, bytes] = {}
+    for entry in value.split(","):
+        key_id, sep, encoded = entry.strip().partition(":")
+        if not sep or not key_id.isdigit():
+            raise ValueError("payment_account_keys must be id:base64 pairs, comma-separated")
+        number = int(key_id)
+        if not 1 <= number <= PAYMENT_ACCOUNT_KEY_ID_MAX:
+            raise ValueError(f"payment_account_keys ids must be 1 to {PAYMENT_ACCOUNT_KEY_ID_MAX}")
+        if number in ring:
+            raise ValueError("payment_account_keys lists a key id twice")
+        ring[number] = decode_payment_account_key(encoded)
+    return ring
+
+
+def _looks_random(key: bytes) -> bool:
+    return len(set(key)) >= PAYMENT_ACCOUNT_KEY_MIN_DISTINCT_BYTES
 
 
 class Environment(StrEnum):
@@ -120,6 +163,18 @@ class Settings(BaseSettings):
     # after the rotation, and not much more. Staging and production refuse one more
     # than an hour ahead when they start.
     jwt_previous_public_key_expires_at: datetime | None = None
+
+    # Encrypt payment account numbers and IBANs at rest (AES-256-GCM): a key ring of
+    # "id:base64,id:base64", each key 32 random bytes (`openssl rand -base64 32`).
+    # New values are sealed with payment_account_key_id (which may be left out when
+    # the ring holds one key); each row stores the id of its key, so a retired key
+    # stays in the ring until its rows are re-encrypted. Required in staging and
+    # production; local and test runs fall back to a public key (id 1).
+    payment_account_keys: SecretStr | None = None
+    payment_account_key_id: int | None = Field(default=None, ge=1, le=PAYMENT_ACCOUNT_KEY_ID_MAX)
+    # Keys the duplicate-account check (an HMAC of the number): 32 random bytes,
+    # base64, separate from the ring and never rotated, or duplicates slip through.
+    payment_account_index_key: SecretStr | None = None
 
     # Comma-separated list of origins allowed to call the API from a browser.
     cors_origins: Annotated[list[str], NoDecode] = Field(
@@ -297,6 +352,36 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _payment_account_keys_are_valid(self) -> "Settings":
+        ring = self.payment_account_key_ring
+        if self.payment_account_current_key_id not in ring:
+            raise ValueError("payment_account_key_id must name a key in payment_account_keys")
+        index_key = self.payment_account_index_key_bytes
+        if not self.is_deployed:
+            return self
+        if self.payment_account_keys is None:
+            raise ValueError(f"payment_account_keys is required in {self.environment}")
+        if self.payment_account_index_key is None:
+            raise ValueError(f"payment_account_index_key is required in {self.environment}")
+        local = {
+            base64.b64decode(LOCAL_PAYMENT_ACCOUNT_KEY),
+            base64.b64decode(LOCAL_PAYMENT_ACCOUNT_INDEX_KEY),
+        }
+        if any(key in local for key in ring.values()):
+            raise ValueError(f"payment_account_keys uses a local default in {self.environment}")
+        if index_key in local:
+            raise ValueError(
+                f"payment_account_index_key uses a local default in {self.environment}"
+            )
+        if not all(_looks_random(key) for key in ring.values()):
+            raise ValueError("payment_account_keys holds a key that is not random bytes")
+        if not _looks_random(index_key):
+            raise ValueError("payment_account_index_key is not random bytes")
+        if index_key in ring.values():
+            raise ValueError("payment_account_index_key must differ from every data key")
+        return self
+
+    @model_validator(mode="after")
     def _no_local_storage_keys_when_deployed(self) -> "Settings":
         if self.is_deployed:
             if self.s3_access_key == LOCAL_S3_ACCESS_KEY:
@@ -391,6 +476,31 @@ class Settings(BaseSettings):
     @property
     def is_deployed(self) -> bool:
         return self.environment in (Environment.STAGING, Environment.PRODUCTION)
+
+    @property
+    def payment_account_key_ring(self) -> dict[int, bytes]:
+        """{key id: key}: the configured ring, or the local key as id 1 where allowed."""
+        given = self.payment_account_keys.get_secret_value() if self.payment_account_keys else None
+        return parse_payment_account_keys(given or f"1:{LOCAL_PAYMENT_ACCOUNT_KEY}")
+
+    @property
+    def payment_account_current_key_id(self) -> int:
+        """The key new values are sealed with: the one named, or the ring's only key."""
+        if self.payment_account_key_id is not None:
+            return self.payment_account_key_id
+        ring = self.payment_account_key_ring
+        if len(ring) != 1:
+            raise ValueError("payment_account_key_id is required when the ring holds several keys")
+        return next(iter(ring))
+
+    @property
+    def payment_account_index_key_bytes(self) -> bytes:
+        """The duplicate-check key, or the local one where that is allowed."""
+        secret = self.payment_account_index_key
+        given = secret.get_secret_value() if secret else None
+        return decode_payment_account_key(
+            given or LOCAL_PAYMENT_ACCOUNT_INDEX_KEY, "payment_account_index_key"
+        )
 
 
 @lru_cache

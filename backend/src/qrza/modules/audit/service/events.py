@@ -6,7 +6,13 @@ from dataclasses import asdict
 
 from qrza.core.paging import split_page
 from qrza.modules.audit.domain.errors import AuditForbiddenError
-from qrza.modules.audit.domain.model import LOG_ROLES, OVERSIGHT_READ, AuditEvent, AuditFilter
+from qrza.modules.audit.domain.model import (
+    LOG_ROLES,
+    OVERSIGHT_READ,
+    PAYMENT_ACCOUNT_REVEALED,
+    AuditEvent,
+    AuditFilter,
+)
 from qrza.modules.audit.repo import events as repo
 from qrza.modules.tenancy.public import WorkspaceScope
 
@@ -77,4 +83,24 @@ async def record_oversight_read(
         entity_type=etype,
         entity_id=eid,
         summary=f"{name} viewed {what} with oversight",
+    )
+
+
+async def record_payment_account_reveal(
+    scope: WorkspaceScope, account_id: uuid.UUID, owner_id: uuid.UUID, last4: str
+) -> None:
+    """Who viewed whose payment account in full, in the revealing transaction; a
+    workspace event (Owners and Admins read it). Only the last four digits."""
+    name = await repo.actor_name(scope.session, scope.user_id) or "Someone"
+    owner = await repo.actor_name(scope.session, owner_id) or "someone"
+    await repo.insert_event(
+        scope.session,
+        action=PAYMENT_ACCOUNT_REVEALED,
+        workspace_id=scope.workspace_id,
+        actor_id=scope.user_id,
+        group_id=None,
+        entity_type="payment_account",
+        entity_id=account_id,
+        summary=f"{name} viewed {owner}'s payment account ending {last4}",
+        after={"owner_user_id": str(owner_id), "last4": last4},
     )

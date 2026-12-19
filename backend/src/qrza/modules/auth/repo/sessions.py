@@ -215,3 +215,19 @@ async def is_live(session: AsyncSession, session_id: uuid.UUID) -> bool:
         )
     ).one_or_none()
     return row is not None
+
+
+async def signed_in_since(session: AsyncSession, session_id: uuid.UUID, seconds: int) -> bool:
+    """The context user's live session began (a sign-in, not a refresh) at most
+    ``seconds`` ago. Refreshing rotates a session in place and never moves this."""
+    row = (
+        await session.execute(
+            text(
+                "SELECT 1 FROM auth_sessions WHERE id = :id AND user_id = app.current_user_id()"
+                " AND revoked_at IS NULL AND expires_at > now()"
+                " AND created_at > now() - make_interval(secs => :seconds)"
+            ),
+            {"id": session_id, "seconds": seconds},
+        )
+    ).one_or_none()
+    return row is not None

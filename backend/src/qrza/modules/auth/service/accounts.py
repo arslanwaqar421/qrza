@@ -354,3 +354,12 @@ async def get_own_profile(sessions: Sessions, user_id: uuid.UUID) -> OwnProfile 
     """The signed-in user's own profile (never the password hash)."""
     async with tenant_session(sessions, _context(user_id)) as session:
         return await accounts_repo.own_profile(session)
+
+
+async def signed_in_recently(
+    session: AsyncSession, user: AuthenticatedUser, within_seconds: int
+) -> bool:
+    """The caller signed in (password, Google or Apple) on this session at most
+    ``within_seconds`` ago: the re-authentication sensitive reads ask for. Runs in
+    the caller's own transaction (their user in context)."""
+    return await sessions_repo.signed_in_since(session, user.session_id, within_seconds)
