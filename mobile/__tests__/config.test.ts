@@ -1,4 +1,11 @@
-import { easProjectId, linkHost, withAppLinks, withEasProject } from "../app.config";
+import {
+  easProjectId,
+  googleServicesFile,
+  linkHost,
+  withAppLinks,
+  withEasProject,
+  withGoogleServices,
+} from "../app.config";
 import { resolveApiUrl } from "../src/config";
 
 describe("resolveApiUrl", () => {
@@ -76,5 +83,26 @@ describe("EAS project id", () => {
 
   it.each(["not-a-uuid", "3f2504e0-4f89-41d3-9a0c", "../x"])("refuses %p", (value) => {
     expect(() => easProjectId(value)).toThrow("QRZA_EAS_PROJECT_ID");
+  });
+});
+
+describe("google-services.json for Android push", () => {
+  const base = { name: "QRZA", slug: "qrza", android: { package: "x" }, extra: { other: 1 } };
+
+  it("leaves the config alone without one, so Android has no push", () => {
+    expect(googleServicesFile(undefined)).toBeNull();
+    expect(googleServicesFile("  ")).toBeNull();
+    expect(withGoogleServices(base, null)).toEqual(base);
+  });
+
+  it("sets android.googleServicesFile and marks Android push as built", () => {
+    const file = googleServicesFile(" /tmp/eas/google-services.json ");
+    const config = withGoogleServices(base, file);
+    expect(config.android).toEqual({ package: "x", googleServicesFile: "/tmp/eas/google-services.json" });
+    expect(config.extra).toEqual({ other: 1, androidPush: true });
+  });
+
+  it.each(["/tmp/google-services.txt", "google-services.json\nx"])("refuses %p", (value) => {
+    expect(() => googleServicesFile(value)).toThrow("QRZA_GOOGLE_SERVICES_FILE");
   });
 });

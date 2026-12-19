@@ -3,7 +3,7 @@ import { useRouter } from "expo-router";
 import { useEffect } from "react";
 
 import { markNotificationRead } from "../api/notifications";
-import { pushConfigured } from "./push";
+import { pushConfigured, takeLaunchResponse } from "./push";
 import { notificationIdOf, targetFor } from "./targets";
 
 /** Pushes already opened in this app run, so none opens twice. */
@@ -11,8 +11,8 @@ const handled = new Set<string>();
 
 /**
  * Opens the screen a tapped push points to, from the ids in its data only,
- * and marks its notification read. Covers a tap that launched the app and
- * taps while it runs. Mounted only while signed in.
+ * and marks its notification read. Covers a recent tap that launched the app
+ * and taps while it runs. Mounted only while signed in.
  */
 export function usePushResponses(): void {
   const router = useRouter();
@@ -32,12 +32,9 @@ export function usePushResponses(): void {
       router.push(targetFor(typeof data === "object" && data !== null ? data : null));
     }
 
-    try {
-      const last = Notifications.getLastNotificationResponse();
-      if (last) open(last);
-    } catch {
-      // No launch response to read.
-    }
+    // Only a recent tap counts; one from while nobody was signed in is gone.
+    const last = takeLaunchResponse();
+    if (last) open(last);
     const subscription = Notifications.addNotificationResponseReceivedListener(open);
     return () => subscription.remove();
   }, [router]);

@@ -57,6 +57,7 @@ jest.mock("../src/notifications/push", () => ({
   pushStatus: async () => mockPush.status,
   enablePush: (options: { ask: boolean }) => mockPush.enablePush(options),
   startPush: () => () => {},
+  takeLaunchResponse: () => mockPush.last,
 }));
 jest.mock("expo-notifications", () => ({
   DEFAULT_ACTION_IDENTIFIER: "expo.modules.notifications.actions.DEFAULT",

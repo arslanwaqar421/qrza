@@ -17,6 +17,13 @@ import type { ConfigContext, ExpoConfig } from "expo/config";
  * to get an Expo push token. A projectId already in app.json's extra.eas is
  * kept when the variable is unset. Without either, the app runs without push
  * and the in-app notifications still work.
+ *
+ * QRZA_GOOGLE_SERVICES_FILE (build time, optional): the path to the Firebase
+ * project's google-services.json for this app (package name from the Firebase
+ * console), which push on Android needs (Firebase Cloud Messaging; the FCM
+ * credentials go to the EAS project too). On EAS, a file environment variable
+ * gives this path. Without it, Android builds run without push (the in-app
+ * notifications still work) and iOS is unaffected.
  */
 
 export const LINK_PATHS = ["/verify-email", "/reset-password", "/group-invite"] as const;
@@ -40,6 +47,28 @@ export function withEasProject(config: ExpoConfig, projectId: string | null): Ex
   const extra = config.extra ?? {};
   const eas = (extra.eas ?? {}) as Record<string, unknown>;
   return { ...config, extra: { ...extra, eas: { ...eas, projectId } } };
+}
+
+/** The validated google-services.json path, or null when none is configured. */
+export function googleServicesFile(raw: string | undefined): string | null {
+  const value = (raw ?? "").trim();
+  if (!value) return null;
+  // Prebuild copies the file and fails the build if it is missing.
+  if (!value.endsWith(".json") || /[\r\n]/.test(value)) {
+    throw new Error("QRZA_GOOGLE_SERVICES_FILE must be the path to google-services.json");
+  }
+  return value;
+}
+
+/** The config with FCM for Android push, or unchanged without a file. */
+export function withGoogleServices(config: ExpoConfig, file: string | null): ExpoConfig {
+  if (!file) return config;
+  return {
+    ...config,
+    android: { ...config.android, googleServicesFile: file },
+    // Tells the app at run time that Android push can work in this build.
+    extra: { ...config.extra, androidPush: true },
+  };
 }
 
 /** The validated link host, or null when none is configured. */
@@ -73,7 +102,10 @@ export function withAppLinks(config: ExpoConfig, host: string | null): ExpoConfi
 }
 
 export default ({ config }: ConfigContext): ExpoConfig =>
-  withEasProject(
-    withAppLinks(config as ExpoConfig, linkHost(process.env.QRZA_APP_LINK_HOST)),
-    easProjectId(process.env.QRZA_EAS_PROJECT_ID),
+  withGoogleServices(
+    withEasProject(
+      withAppLinks(config as ExpoConfig, linkHost(process.env.QRZA_APP_LINK_HOST)),
+      easProjectId(process.env.QRZA_EAS_PROJECT_ID),
+    ),
+    googleServicesFile(process.env.QRZA_GOOGLE_SERVICES_FILE),
   );

@@ -34,7 +34,8 @@ function PushCard() {
       let live = true;
       void (async () => {
         let next = await pushStatus();
-        // Allowed before: register quietly instead of offering a button.
+        // Allowed before: register quietly instead of offering a button (after
+        // a recent failure this doesn't try again, and the button shows).
         if (next === "failed") next = await enablePush({ ask: false });
         if (live) setStatus(next);
       })();
@@ -81,7 +82,7 @@ function PushCard() {
       {status === "failed" ? (
         <>
           <Text style={styles.body}>
-            {"Couldn't set up notifications on this phone. Check your connection and try again."}
+            {"Couldn't set up notifications on this phone just now. You can try again."}
           </Text>
           <Button
             title="Try again"

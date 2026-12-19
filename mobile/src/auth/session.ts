@@ -33,8 +33,21 @@ export type SessionState =
   | { status: "unreachable" }
   | { status: "signedIn"; user: Account };
 
-/** Work to do when the person signs out; see Session.onSignOut. */
-export type SignOutTask = (accessToken: string | null) => Promise<void>;
+/**
+ * Work to do when the person signs out, in two steps; see Session.onSignOut.
+ * The task itself runs synchronously as the sign-out starts and may return the
+ * rest of the work, which runs later.
+ */
+export type SignOutTask = () => SignOutFinish | void;
+
+/**
+ * The rest of a sign-out's work: `accessToken` is still valid for the ended
+ * sign-in when one could be had, or null; `ended.superseded()` turns true once
+ * a newer sign-in has started, whose state must then be left alone.
+ */
+export type SignOutFinish = (accessToken: string | null, ended: EndedSignIn) => Promise<void>;
+
+export type EndedSignIn = { superseded: () => boolean };
 
 export type Requester = <T>(path: string, options?: RequestOptions) => Promise<T>;
 
@@ -169,10 +182,14 @@ export class Session {
   }
 
   /**
-   * Run `task` whenever the person signs out, before the API is told: with an
-   * access token still valid for the ended sign-in when one can be had, or
-   * null when the API can't be reached or already ended every sign-in.
-   * Tasks are best effort: their failures are ignored.
+   * Run `task` whenever the person signs out. It is called synchronously as
+   * the sign-out starts, before anything of a newer sign-in can exist, so it
+   * can take what belongs to the ended sign-in. What it returns runs before
+   * the API is told: with an access token still valid for the ended sign-in
+   * when one can be had (that may take a refresh round trip), or null when the
+   * API can't be reached or already ended every sign-in. A newer sign-in may
+   * have started by then; `ended.superseded()` says so. Tasks are best effort:
+   * their failures are ignored.
    */
   onSignOut(task: SignOutTask): () => void {
     this.signOutTasks.add(task);
@@ -181,11 +198,29 @@ export class Session {
     };
   }
 
-  private async runSignOutTasks(accessToken: string | null): Promise<void> {
+  /** Start every sign-out task now; returns what runs once a token is known. */
+  private startSignOutTasks(): SignOutFinish[] {
+    const finishes: SignOutFinish[] = [];
+    for (const task of this.signOutTasks) {
+      try {
+        const finish = task();
+        if (finish) finishes.push(finish);
+      } catch {
+        // Ignored: signing out goes on.
+      }
+    }
+    return finishes;
+  }
+
+  private async finishSignOutTasks(
+    finishes: SignOutFinish[],
+    accessToken: string | null,
+    ended: EndedSignIn,
+  ): Promise<void> {
     await Promise.all(
-      [...this.signOutTasks].map(async (task) => {
+      finishes.map(async (finish) => {
         try {
-          await task(accessToken);
+          await finish(accessToken, ended);
         } catch {
           // Ignored: signing out goes on.
         }
@@ -209,7 +244,10 @@ export class Session {
     await this.authorized<void>("/auth/logout-all", { method: "POST" });
     if (generation === this.generation) {
       // Every sign-in has ended already, and the API removed their devices.
-      await this.runSignOutTasks(null);
+      const finishes = this.startSignOutTasks();
+      await this.finishSignOutTasks(finishes, null, {
+        superseded: () => this.generation !== generation,
+      });
       await this.endLocally();
     }
   }
@@ -219,14 +257,27 @@ export class Session {
     const access =
       current && current.expiresAt - EXPIRY_MARGIN_MS > this.now() ? current.token : null;
     const refresh = this.refreshToken;
+    // Taken before the session ends, so nothing of a newer sign-in is in reach.
+    const finishes = this.startSignOutTasks();
     const ended = this.endLocally();
+    // endLocally bumped the generation synchronously; a newer sign-in bumps it again.
+    const after = this.generation;
+    const signIn: EndedSignIn = { superseded: () => this.generation !== after };
     this.lastRevoke =
-      access || refresh ? this.revoke(path, access, refresh) : this.runSignOutTasks(null);
+      access || refresh
+        ? this.revoke(path, access, refresh, finishes, signIn)
+        : this.finishSignOutTasks(finishes, null, signIn);
     await ended;
   }
 
   /** Best effort: offline, the refresh token simply expires on its own. */
-  private async revoke(path: string, access: string | null, refresh: string | null): Promise<void> {
+  private async revoke(
+    path: string,
+    access: string | null,
+    refresh: string | null,
+    finishes: SignOutFinish[],
+    signIn: EndedSignIn,
+  ): Promise<void> {
     let token = access;
     try {
       if (!token && refresh) {
@@ -242,7 +293,7 @@ export class Session {
     } catch {
       // Offline or refused: the tasks run without a token.
     }
-    await this.runSignOutTasks(token);
+    await this.finishSignOutTasks(finishes, token, signIn);
     try {
       if (token) await this.http<void>(path, { method: "POST", accessToken: token });
     } catch {

@@ -1,7 +1,8 @@
 /**
  * Which screen a notification opens, from the ids it carries and nothing else
- * (pushes carry no personal text). Every id is checked to be a UUID before it
- * goes into a route, so a payload can't steer the app anywhere unexpected.
+ * (its title and body are never read here). Every id is checked to be a UUID
+ * before it goes into a route, so a payload can't steer the app anywhere
+ * unexpected.
  */
 
 import type { Href } from "expo-router";

@@ -86,14 +86,19 @@ export function registerPushDevice(body: {
   return session.authorized<PushDevice>("/me/push-devices", { method: "POST", body });
 }
 
+/** How long removing a device at sign-out may take: revoking the sign-in waits on it. */
+export const REMOVE_DEVICE_TIMEOUT_MS = 5_000;
+
 /**
  * Remove a push device with a given access token. It is called while signing
  * out, after the session has already ended on this phone, so it can't go
- * through `session.authorized`.
+ * through `session.authorized`. It gives up after a short timeout, so the
+ * logout call that follows is never held up for long.
  */
 export function removePushDevice(deviceId: string, accessToken: string): Promise<void> {
   return request<void>(`/me/push-devices/${segment(deviceId)}`, {
     method: "DELETE",
     accessToken,
+    timeoutMs: REMOVE_DEVICE_TIMEOUT_MS,
   });
 }
