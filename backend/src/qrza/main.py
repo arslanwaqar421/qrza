@@ -33,6 +33,7 @@ from qrza.modules.membership.public import router as membership_router
 from qrza.modules.notifications.public import CeleryDeliveryQueue, DeliveryHook
 from qrza.modules.notifications.public import router as notifications_router
 from qrza.modules.recurring.public import router as recurring_router
+from qrza.modules.reporting.public import router as reporting_router
 from qrza.modules.settlements.public import router as settlements_router
 from qrza.modules.tenancy.public import router as tenancy_router
 from qrza.modules.users.public import router as users_router
@@ -154,6 +155,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         attachments_router,
         comments_router,
         recurring_router,
+        reporting_router,
     ):
         api_v1.include_router(module_router)
     app.include_router(api_v1)
