@@ -10,6 +10,8 @@ export interface Workspace {
   description: string | null;
   base_currency: string;
   settlement_policy: SettlementPolicy;
+  /** Owner's switch: Owners and Admins may read, audited, groups they are not in. */
+  oversight_enabled: boolean;
   status: "active" | "archived";
   archived_at: string | null;
   version: number;
@@ -274,4 +276,30 @@ export interface MyBalances {
   net: string;
   /** Signed per person: positive when they owe the current user. */
   people: { person: Person; net: string }[];
+}
+
+/** Who did something; null display name once the caller can no longer see them. */
+export interface Actor {
+  id: string;
+  display_name: string | null;
+}
+
+/** One entry of a group's activity timeline (API spec 11.2). */
+export interface ActivityItem {
+  id: string;
+  /** Null for something the system did. */
+  actor: Actor | null;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  summary: string;
+  created_at: string;
+}
+
+/** One audit log event; sensitive values in before/after were masked by the API. */
+export interface AuditEvent extends ActivityItem {
+  group_id: string | null;
+  actor_type: string;
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
 }

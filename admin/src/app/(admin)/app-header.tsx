@@ -31,7 +31,9 @@ export function AppHeader() {
       <Link href="/" className="brand">
         QRZA Admin
       </Link>
-      <span className="muted">{account.display_name}</span>
+      <Link href="/account" className="muted">
+        {account.display_name}
+      </Link>
       <button type="button" onClick={handleSignOut} disabled={busy} className="secondary">
         Sign out
       </button>

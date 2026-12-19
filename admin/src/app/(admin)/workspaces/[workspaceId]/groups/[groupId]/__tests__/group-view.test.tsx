@@ -15,6 +15,7 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn() }),
   useParams: () => ({ groupId: GROUP_ID }),
   useSearchParams: () => new URLSearchParams(search),
+  usePathname: () => `/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}`,
 }));
 
 vi.mock("@/lib/client/session", () => ({ useAccount: () => ({ id: "me", display_name: "Arslan" }) }));
@@ -37,6 +38,38 @@ function renderAs(ws: Workspace) {
 }
 
 describe("group view", () => {
+  it("explains that oversight is off instead of a generic error", async () => {
+    search = "view=oversight";
+    stubFetch({
+      [`GET ${URL_BASE}?oversight=true`]: () =>
+        Response.json({ code: "oversight_disabled" }, { status: 403 }),
+    });
+    renderAs(workspace({ role: "admin" }));
+    expect(await screen.findByRole("heading", { name: "Oversight is off" })).toBeTruthy();
+    expect(screen.getByText("Only the workspace Owner can turn it on.")).toBeTruthy();
+    expect(screen.queryByText("You don't have permission to do that.")).toBeNull();
+  });
+
+  it("points the Owner to Settings when oversight is off", async () => {
+    search = "view=oversight";
+    stubFetch({
+      [`GET ${URL_BASE}?oversight=true`]: () =>
+        Response.json({ code: "oversight_disabled" }, { status: 403 }),
+    });
+    renderAs(workspace({ role: "owner" }));
+    const link = await screen.findByRole("link", { name: "Turn oversight on in Settings" });
+    expect(link.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}`);
+  });
+
+  it("shows Overview and Activity tabs that keep the oversight view", async () => {
+    search = "view=oversight";
+    stubFetch({ [`GET ${URL_BASE}?oversight=true`]: () => Response.json(group()) });
+    renderAs(workspace({ role: "admin", oversight_enabled: true }));
+    const activity = await screen.findByRole("link", { name: "Activity" });
+    expect(activity.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/activity?view=oversight`);
+    expect(screen.getByRole("link", { name: "Overview" }).getAttribute("aria-current")).toBe("page");
+  });
+
   it("lets a manager rename the group", async () => {
     const calls = stubFetch({
       [`GET ${URL_BASE}`]: () => Response.json(group()),
@@ -63,7 +96,7 @@ describe("group view", () => {
     search = "view=oversight";
     stubFetch({ [`GET ${URL_BASE}?oversight=true`]: () => Response.json(group({ is_manager: true })) });
     renderAs(workspace({ role: "admin" }));
-    expect(await screen.findByText(/viewing this group as a workspace admin/)).toBeTruthy();
+    expect(await screen.findByText(/viewing this group through oversight/)).toBeTruthy();
     expect(screen.queryByRole("form", { name: "Group details" })).toBeNull();
   });
 

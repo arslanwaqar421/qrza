@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { isOversightOff, OversightOff } from "@/components/oversight-off";
 import { api } from "@/lib/client/api";
 import { canCreateGroup, canOversee } from "@/lib/client/permissions";
 import type { Group, Page } from "@/lib/client/types";
@@ -12,21 +13,30 @@ import { useWorkspace } from "@/lib/client/workspace";
 
 export default function GroupsPage() {
   const { workspace } = useWorkspace();
-  const [oversight, setOversight] = useState(false);
+  const [wantsOversight, setOversight] = useState(false);
+  // Never ask for oversight once the Owner has turned it off.
+  const oversight = wantsOversight && workspace.oversight_enabled && canOversee(workspace);
   const query = oversight ? "&oversight=true" : "";
   const { load, reload } = useLoad<Page<Group>>(`/workspaces/${workspace.id}/groups?limit=200${query}`);
   const base = `/workspaces/${workspace.id}/groups`;
 
   return (
     <section className="stack">
-      {canOversee(workspace) && (
-        <label className="row">
-          <input type="checkbox" checked={oversight} onChange={(e) => setOversight(e.target.checked)} />
-          Show every group in the workspace, not just mine
-        </label>
-      )}
+      {canOversee(workspace) &&
+        (workspace.oversight_enabled ? (
+          <label className="row">
+            <input type="checkbox" checked={oversight} onChange={(e) => setOversight(e.target.checked)} />
+            Show every group in the workspace, not just mine (each view is recorded in the audit log)
+          </label>
+        ) : (
+          <p className="muted">
+            Oversight is off, so you see only the groups you take part in.
+            {workspace.role === "owner" && workspace.type === "organization" && " You can turn it on in Settings."}
+          </p>
+        ))}
       {load.state === "loading" && <p className="muted">Loading…</p>}
-      {load.state === "failed" && <ErrorText error={load.error} />}
+      {load.state === "failed" &&
+        (isOversightOff(load.error) ? <OversightOff workspace={workspace} /> : <ErrorText error={load.error} />)}
       {load.state === "ready" &&
         (load.data.items.length === 0 ? (
           <p className="muted">No groups yet.</p>

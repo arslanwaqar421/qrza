@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useSearchParams } from "next/navigation";
+import { useParams, usePathname, useSearchParams } from "next/navigation";
 import { useState, type FormEvent, type ReactNode } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { isOversightOff, OversightOff } from "@/components/oversight-off";
 import { api } from "@/lib/client/api";
 import { GroupContext, useCanManageGroup, useGroup } from "@/lib/client/group";
 import { isUuid } from "@/lib/client/ids";
@@ -36,7 +37,9 @@ export function GroupShell({ children }: { children: ReactNode }) {
 
   if (!valid) return <p className="fail">That group doesn&apos;t exist.</p>;
   if (load.state === "loading") return <p className="muted">Loading…</p>;
-  if (load.state === "failed") return <ErrorText error={load.error} />;
+  if (load.state === "failed") {
+    return isOversightOff(load.error) ? <OversightOff workspace={workspace} /> : <ErrorText error={load.error} />;
+  }
 
   const group = load.data;
   return (
@@ -49,10 +52,36 @@ export function GroupShell({ children }: { children: ReactNode }) {
           {group.name}
           {group.status === "archived" && <span className="muted"> (archived)</span>}
         </h2>
-        {oversight && <p className="muted">You&apos;re viewing this group as a workspace admin. It is read-only here.</p>}
+        {oversight && (
+          <p className="muted">
+            You&apos;re viewing this group through oversight. It is read-only here, and each view is recorded in the
+            audit log.
+          </p>
+        )}
+        <GroupTabs workspaceId={workspace.id} groupId={group.id} oversight={oversight} />
         {children}
       </section>
     </GroupContext.Provider>
+  );
+}
+
+/** Overview and Activity of the group, keeping an oversight view on both. */
+function GroupTabs({ workspaceId, groupId, oversight }: { workspaceId: string; groupId: string; oversight: boolean }) {
+  const pathname = usePathname();
+  const base = `/workspaces/${workspaceId}/groups/${groupId}`;
+  const view = oversight ? "?view=oversight" : "";
+  const tabs = [
+    { path: base, label: "Overview" },
+    { path: `${base}/activity`, label: "Activity" },
+  ];
+  return (
+    <nav className="tabs" aria-label="Group">
+      {tabs.map((tab) => (
+        <Link key={tab.path} href={`${tab.path}${view}`} aria-current={pathname === tab.path ? "page" : undefined}>
+          {tab.label}
+        </Link>
+      ))}
+    </nav>
   );
 }
 
