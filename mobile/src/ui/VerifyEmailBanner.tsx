@@ -9,9 +9,10 @@ import { colors, space } from "./theme";
 
 /**
  * Shown to someone whose email isn't verified yet, with a way to have the
- * verification mail sent again.
+ * verification mail sent again. `purpose` says what verifying unlocks, when
+ * a step was just refused for it.
  */
-export function VerifyEmailBanner({ email }: { email: string }) {
+export function VerifyEmailBanner({ email, purpose }: { email: string; purpose?: string }) {
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -40,7 +41,9 @@ export function VerifyEmailBanner({ email }: { email: string }) {
       <Text style={styles.body}>
         {sent
           ? `A new link is on its way to ${email}. Open it on this phone.`
-          : `We sent a link to ${email}. Verify it to answer invitations by email and keep your account safe.`}
+          : purpose
+            ? `Verify your email to ${purpose}. We sent a link to ${email}; open it, then try again.`
+            : `We sent a link to ${email}. Verify it to answer invitations by email and keep your account safe.`}
       </Text>
       <Notice message={notice} />
       {sent ? null : (

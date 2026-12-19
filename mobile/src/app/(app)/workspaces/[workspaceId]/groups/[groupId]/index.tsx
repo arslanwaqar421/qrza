@@ -192,6 +192,16 @@ export default function GroupHome() {
                 })
               }
             />
+            <Button
+              title="Activity"
+              variant="secondary"
+              onPress={() =>
+                router.push({
+                  pathname: "/workspaces/[workspaceId]/groups/[groupId]/activity",
+                  params: { workspaceId: workspace.id, groupId: group.id },
+                })
+              }
+            />
             <GroupExpenses
               workspaceId={workspaceId}
               groupId={groupId}

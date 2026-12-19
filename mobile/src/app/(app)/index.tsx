@@ -1,15 +1,18 @@
 import { Link, Stack, useFocusEffect, useRouter } from "expo-router";
-import { useCallback } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { useCallback, useState } from "react";
+import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
 
+import { messageFor, SignedOutError } from "../../api/errors";
 import { unreadCount } from "../../api/notifications";
+import { completeOnboarding, listMyWorkspaces, type MyWorkspace, workspaceUnread } from "../../api/profile";
+import { ROLE_LABELS } from "../../api/workspaces";
 import { unreadText } from "../../notifications/targets";
-import { listWorkspaces, ROLE_LABELS } from "../../api/workspaces";
 import { session } from "../../auth/session";
 import { useSession } from "../../auth/useSession";
 import { useQuery } from "../../data/useQuery";
 import { Button } from "../../ui/Button";
 import { Loadable } from "../../ui/Loadable";
+import { Notice } from "../../ui/Notice";
 import { Row } from "../../ui/Row";
 import { Screen } from "../../ui/Screen";
 import { colors, space } from "../../ui/theme";
@@ -21,7 +24,10 @@ export default function Home() {
   const name = state.status === "signedIn" ? state.user.display_name : "";
   const user = state.status === "signedIn" ? state.user : null;
   const unverifiedEmail = user && !user.email_verified_at ? user.email : null;
-  const workspaces = useQuery(listWorkspaces);
+  // A sign-in answer doesn't say whether the welcome was seen; the profile does.
+  const onboardingUnknown = !!user && user.onboarding_completed_at === undefined;
+  const firstRun = !!user && user.onboarding_completed_at === null;
+  const workspaces = useQuery(listMyWorkspaces);
   const items = workspaces.data ?? [];
   const unread = useQuery(unreadCount);
   const badge = unreadText(unread.data);
@@ -29,8 +35,8 @@ export default function Home() {
   useFocusEffect(
     useCallback(() => {
       // An email verified elsewhere (another device, the browser) drops the banner.
-      if (unverifiedEmail) void session.refreshUser().catch(() => undefined);
-    }, [unverifiedEmail]),
+      if (unverifiedEmail || onboardingUnknown) void session.refreshUser().catch(() => undefined);
+    }, [unverifiedEmail, onboardingUnknown]),
   );
 
   return (
@@ -55,6 +61,7 @@ export default function Home() {
         }}
       />
       <Text style={styles.title}>Salaam, {name}</Text>
+      {firstRun ? <Welcome /> : null}
       {unverifiedEmail ? <VerifyEmailBanner email={unverifiedEmail} /> : null}
       <Text style={styles.heading}>Your workspaces</Text>
       <Loadable
@@ -71,8 +78,9 @@ export default function Home() {
               <Row
                 key={workspace.id}
                 title={workspace.name}
-                subtitle={workspace.status === "archived" ? "Archived" : workspace.base_currency}
+                subtitle={workspaceSubtitle(workspace)}
                 detail={ROLE_LABELS[workspace.role]}
+                accessibilityLabel={workspaceLabel(workspace)}
                 onPress={() =>
                   router.push({
                     pathname: "/workspaces/[workspaceId]",
@@ -90,7 +98,59 @@ export default function Home() {
   );
 }
 
+function workspaceSubtitle(workspace: MyWorkspace): string {
+  const parts = [workspace.status === "archived" ? "Archived" : workspace.base_currency];
+  const unread = workspaceUnread(workspace);
+  if (unread) parts.push(`${unread} unread`);
+  if (workspace.last_active) parts.push("Last opened");
+  return parts.join(" · ");
+}
+
+function workspaceLabel(workspace: MyWorkspace): string {
+  return `${workspace.name}, ${ROLE_LABELS[workspace.role]}, ${workspaceSubtitle(workspace)}`;
+}
+
+/** The first-run welcome, until the person says they've seen it. */
+function Welcome() {
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  async function done() {
+    if (busy) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await completeOnboarding();
+      await session.refreshUser();
+    } catch (error) {
+      if (error instanceof SignedOutError) return;
+      const message = messageFor(error);
+      setNotice(message);
+      AccessibilityInfo.announceForAccessibility(message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <View style={styles.welcome} accessibilityRole="summary">
+      <Text style={styles.heading}>Welcome to QRZA</Text>
+      <Text style={styles.body}>
+        {"Create a workspace for your family, flat or office, start a group for a trip or a bill, add expenses, and QRZA keeps track of who owes whom. Settle up by bank transfer, JazzCash, Easypaisa or cash."}
+      </Text>
+      <Notice message={notice} />
+      <Button title="Get started" onPress={() => void done()} busy={busy} />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  welcome: {
+    gap: space.xs,
+    padding: space.md,
+    borderRadius: 8,
+    backgroundColor: colors.surface,
+  },
+  body: { fontSize: 15, color: colors.text },
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
   heading: { fontSize: 18, fontWeight: "600", color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
