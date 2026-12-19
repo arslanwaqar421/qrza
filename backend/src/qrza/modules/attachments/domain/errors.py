@@ -70,3 +70,63 @@ class FileNotReadyError(FileError):
     status = 409
     code = "file_not_ready"
     message = "the file is not ready"
+
+
+class ExpenseNotFoundError(FileError):
+    status = 404
+    code = "expense_not_found"
+    message = "expense not found"
+
+
+class SettlementNotFoundError(FileError):
+    status = 404
+    code = "settlement_not_found"
+    message = "settlement not found"
+
+
+class AttachmentNotFoundError(FileError):
+    status = 404
+    code = "attachment_not_found"
+    message = "attachment not found"
+
+
+class AttachForbiddenError(FileError):
+    status = 403
+    code = "forbidden"
+    message = "you cannot change attachments here"
+
+
+class WrongPurposeError(FileError):
+    status = 422
+    code = "invalid_file_purpose"
+    message = "the file was uploaded for another purpose"
+
+
+class AttachmentLimitError(FileError):
+    status = 409
+    code = "attachment_limit_reached"
+    message = "no more files can be attached here"
+
+
+class AlreadyAttachedError(FileError):
+    status = 409
+    code = "already_attached"
+    message = "the file is already attached"
+
+
+class ExpenseReversedError(FileError):
+    status = 409
+    code = "expense_reversed"
+    message = "the expense is reversed"
+
+
+class SettlementClosedError(FileError):
+    status = 409
+    code = "settlement_closed"
+    message = "the settlement was cancelled or rejected"
+
+
+class GroupArchivedError(FileError):
+    status = 409
+    code = "group_archived"
+    message = "the group is archived"

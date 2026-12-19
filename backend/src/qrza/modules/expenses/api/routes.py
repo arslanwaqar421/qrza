@@ -12,7 +12,8 @@ else gets the same 404 as for a workspace that does not exist):
 - ``GET /expenses`` and ``GET /groups/{group_id}/expenses`` list what the caller
   can see, newest expense date first. ``GET /expenses/{id}`` gives the current
   revision with payers, splits, live debts, the caller's share and net.
-  ``GET /expenses/{id}/history`` gives every revision.
+  ``GET /expenses/{id}/history`` gives every revision. The detail lists the
+  files attached to it (attached and detached through the attachments module).
 - ``PUT /expenses/{id}`` replaces the expense with a new revision and
   ``POST /expenses/{id}/reverse`` reverses it. Both need ``If-Match`` with the
   ETag (the revision number) last read: 428 without it, 412 when the expense
@@ -43,6 +44,7 @@ from qrza.core.errors import ApiError
 from qrza.core.money import Money, MoneyError
 from qrza.core.paging import Limit, Offset
 from qrza.core.rate_limit import RateRule, enforce
+from qrza.modules.attachments.public import attachment_response
 from qrza.modules.expenses.api.schemas import (
     CategoryRef,
     CreateExpenseRequest,
@@ -288,7 +290,7 @@ def _detail(d: ExpenseDetail) -> ExpenseResponse:
                 for x in d.debts
             ],
             "has_completed_settlements": d.has_settlements,
-            "attachments": [],
+            "attachments": [attachment_response(a) for a in d.attachments],
         }
     )
 

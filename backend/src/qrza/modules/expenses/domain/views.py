@@ -10,6 +10,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from qrza.core.money import Money
+from qrza.modules.attachments.public import Attachment
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +76,7 @@ class ExpenseDetail:
     splits: list[SplitLine]
     debts: list[DebtLine]
     has_settlements: bool
+    attachments: list[Attachment]
 
 
 @dataclass(frozen=True, slots=True)

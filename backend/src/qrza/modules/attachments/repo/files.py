@@ -1,7 +1,8 @@
 """The ``files`` table (migration 0019).
 
-Row-level security shows the caller only files they may read (for now their
-own uploads in the workspace in context), and the guard trigger sets every
+Row-level security shows the caller only files they may read (their own
+uploads in the workspace in context, and files attached to an expense or
+settlement they can see, migration 0020), and the guard trigger sets every
 server-owned value: the uploader, the object key, the status and the times.
 """
 

@@ -32,6 +32,7 @@ from .helpers import (
     make_user,
     make_workspace,
     post_expense,
+    ready_file,
     revise,
     run,
     settle,
@@ -491,6 +492,13 @@ async def build_tenant(sessions: Sessions, seed: AsyncEngine) -> Tenant:
         ali=ali,
     )
     settlement = await settle(sessions, team, ali, debt, "40.00")
+    async with tenant_session(sessions, TenantContext(user_id=owner, workspace_id=ws)) as s:
+        for sql, purpose, parent in (
+            (ATTACH_RECEIPT, "expense_receipt", expense),
+            (ATTACH_PROOF, "settlement_proof", settlement.id),
+        ):
+            file_id = await ready_file(s, ws, purpose)
+            await exec_sql(s, sql, ws=ws, f=file_id, p=parent)
     edited = await post_expense(sessions, team, owner, even_split(owner, ali, sara, "30.00"))
     second = replace(even_split(owner, ali, sara, "20.00"), expense_id=edited)
     edited_revision = await revise(sessions, team, owner, second)
@@ -562,6 +570,8 @@ async def test_every_table_has_rows_for_each_tenant(
         "notification_preferences",
         "push_devices",
         "files",
+        "expense_attachments",
+        "settlement_attachments",
     }
     for t in world.values():
         async with seed.connect() as conn:
@@ -749,11 +759,19 @@ class InsertCase:
     parents: Callable[[Tenant], dict[str, Any]] = field(default=lambda t: {})
     # Made first in the same transaction, as the owner of the tenant it belongs to:
     # 'workspace', a new workspace nobody joined yet, for the row (as :ws);
-    # 'revision', revision 3 of the parent's edited expense (as :r).
+    # 'revision', revision 3 of the parent's edited expense (as :r);
+    # 'expense_receipt' or 'settlement_proof', a ready file of the parent's owner (as :f).
     fresh: str | None = None
     control: str | None = None
 
 
+ATTACH_RECEIPT = (
+    "INSERT INTO qrza.expense_attachments (file_id, workspace_id, expense_id) VALUES (:f, :ws, :p)"
+)
+ATTACH_PROOF = (
+    "INSERT INTO qrza.settlement_attachments (file_id, workspace_id, settlement_id)"
+    " VALUES (:f, :ws, :p)"
+)
 NEXT_REVISION = (
     "INSERT INTO qrza.expense_revisions (id, workspace_id, expense_id, revision_no, kind,"
     " title, amount, currency, category_id, expense_date, split_method, created_by)"
@@ -938,6 +956,20 @@ INSERTS = {
         " VALUES (:ws, 'settlement_proof', 'image/png', 2048)",
         {"actor": DENIED, "workspace": DENIED},
     ),
+    # The guards find neither another tenant's record nor its files, and check that
+    # the row's workspace is the record's.
+    "expense_attachments": InsertCase(
+        ATTACH_RECEIPT,
+        {"actor": P0002, "workspace": P0002, "parent": P0002},
+        lambda t: {"p": t.expense},
+        fresh="expense_receipt",
+    ),
+    "settlement_attachments": InsertCase(
+        ATTACH_PROOF,
+        {"actor": P0002, "workspace": P0002, "parent": P0002},
+        lambda t: {"p": t.settlement},
+        fresh="settlement_proof",
+    ),
 }
 NOT_INSERTED = {
     "users": "A row has no tenant; you insert only your own (test_identity_tenancy_rls).",
@@ -1002,6 +1034,11 @@ async def attempt(
                 params["ws"] = await fresh_workspace(s, row)
             elif case.fresh == "revision":
                 params["r"] = await fresh_revision(s, parent)
+            elif case.fresh is not None:
+                await apply_tenant_context(
+                    s, TenantContext(user_id=parent.owner, workspace_id=parent.ws)
+                )
+                params["f"] = await ready_file(s, parent.ws, case.fresh)
             await apply_tenant_context(
                 s, TenantContext(user_id=actor.owner, workspace_id=context.ws, oversight=True)
             )

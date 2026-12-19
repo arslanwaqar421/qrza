@@ -13,6 +13,7 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from qrza.core.text import clean_multiline, clean_text
+from qrza.modules.attachments.public import AttachmentResponse
 from qrza.modules.expenses.domain.drafts import DESCRIPTION_MAX, REASON_MAX, TITLE_MAX
 
 # API spec 8.2: 1 to 50 people sharing, 1 to 10 payers.
@@ -197,7 +198,7 @@ class ExpenseResponse(ExpenseSummaryResponse):
         description="Money has moved against this expense (a settlement or write-off), "
         "so it can no longer be edited or reversed"
     )
-    attachments: list[uuid.UUID] = Field(default_factory=list)
+    attachments: list[AttachmentResponse]
 
 
 class ExpenseListResponse(BaseModel):

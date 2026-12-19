@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from anyio import to_thread
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 from structlog.testing import capture_logs
 
@@ -491,15 +492,23 @@ async def test_a_member_made_viewer_can_neither_complete_nor_be_checked(
     assert f"uploads/ws/{team.ws}/{checked.file_id}" not in fakes.storage.objects
 
 
-async def test_a_removed_uploader_has_the_upload_deleted_not_checked(
-    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+async def test_a_removed_uploader_has_the_upload_left_unchecked(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions, seed: AsyncEngine
 ) -> None:
     request = await uploaded(api, team, fakes, team.member)
+    posted = set(fakes.storage.objects)
     removed = await api.call("DELETE", f"{team.path}/members/{team.member.id}", team.owner)
     assert removed.status_code == 204, removed.text
+    # They can no longer read the file row, so nothing is copied or recorded; the
+    # posted bytes are never served and expire under the bucket's lifecycle rule.
     assert await check_upload(app_sessions, fakes.storage, request) is None
-    assert await status(app_sessions, request) == ("uploaded", None)
-    assert fakes.storage.objects == {}
+    async with seed.connect() as conn:
+        found = await conn.execute(
+            text("SELECT status FROM qrza.files WHERE id = :id"), {"id": request.file_id}
+        )
+        assert found.scalar_one() == "uploaded"
+    assert set(fakes.storage.objects) == posted
+    assert all(key.startswith("uploads/") for key in posted)
 
 
 async def test_a_check_for_another_user_or_workspace_does_nothing(

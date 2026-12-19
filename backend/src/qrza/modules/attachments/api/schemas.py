@@ -38,3 +38,19 @@ class CompleteResponse(BaseModel):
 class DownloadResponse(BaseModel):
     url: str
     expires_at: datetime
+
+
+class AttachRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    file_id: uuid.UUID
+
+
+class AttachmentResponse(BaseModel):
+    """A file attached to an expense or a settlement; get it with GET /files/{file_id}/url."""
+
+    file_id: uuid.UUID
+    content_type: str
+    size_bytes: int
+    attached_by: uuid.UUID
+    attached_at: datetime
