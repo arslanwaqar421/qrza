@@ -159,8 +159,29 @@ cd admin
 cp .env.example .env.local
 npm install
 npm run dev          # http://localhost:3000
-npm run lint && npm run typecheck && npm run build
+npm run lint && npm run typecheck && npm test && npm run build
 ```
+
+The browser never holds an API token. Sign-in goes through the admin server
+(`/api/session/*`), which keeps the access and refresh tokens in httpOnly,
+SameSite=Strict cookies (`__Host-` and Secure in production) and forwards the
+UI's calls to the API through `/api/bff/*`, adding the bearer token there.
+State-changing calls must come from the admin's own origin with the
+`X-QRZA-CSRF: 1` header. Settings (server-side only, see `admin/.env.example`):
+`QRZA_API_URL`, `QRZA_ADMIN_ORIGIN` and `QRZA_ADMIN_FORWARD_CLIENT_IP`.
+
+In production:
+
+- Serve the admin over HTTPS only. Its cookies are Secure with the `__Host-`
+  prefix, so they are dropped over plain http.
+- Set `QRZA_ADMIN_ORIGIN` to the public origin (e.g. `https://admin.example.pk`)
+  when a reverse proxy terminates TLS, so the CSRF origin check compares the
+  browser's `Origin` with the address users actually open.
+- `QRZA_ADMIN_FORWARD_CLIENT_IP=true` must go with the API's
+  `QRZA_TRUSTED_PROXY_IPS` listing the admin server's address, and the admin
+  must be reachable only through the reverse proxy. Otherwise every admin
+  request reaches the API from one IP, and all admins share the API's sign-in
+  and refresh rate limits.
 
 ## Mobile app
 
@@ -169,7 +190,7 @@ cd mobile
 cp .env.example .env
 npm install
 npx expo start       # open with Expo Go, or press a / i for an emulator
-npm run lint && npm run typecheck
+npm run lint && npm run typecheck && npm test
 ```
 
 On a real phone, set `EXPO_PUBLIC_QRZA_API_URL` to your computer's LAN address
@@ -183,8 +204,8 @@ every pull request:
 
 - Backend: ruff, mypy, import-linter, and pytest against real PostgreSQL and Redis
   (including an Alembic upgrade and downgrade round trip).
-- Admin: ESLint, TypeScript and a production build.
-- Mobile: ESLint and TypeScript.
+- Admin: ESLint, TypeScript, Vitest unit tests and a production build.
+- Mobile: ESLint, TypeScript, Jest and an Android release bundle.
 
 ## Decisions and specs
 

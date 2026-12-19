@@ -1,0 +1,76 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
+import { group } from "@/lib/client/__tests__/group-fixture";
+import type { Workspace } from "@/lib/client/types";
+import { WorkspaceContext } from "@/lib/client/workspace";
+
+import GroupsPage from "../page";
+
+afterEach(cleanup);
+
+const GROUP = group();
+
+const LIST = `GET /api/bff/workspaces/${WORKSPACE_ID}/groups?limit=200`;
+
+function renderAs(ws: Workspace) {
+  render(
+    <WorkspaceContext.Provider value={{ workspace: ws, reload: vi.fn() }}>
+      <GroupsPage />
+    </WorkspaceContext.Provider>,
+  );
+}
+
+describe("groups page", () => {
+  it("says when only the first 200 are shown", async () => {
+    stubFetch({ [LIST]: () => Response.json({ items: [GROUP], next_offset: 200 }) });
+    renderAs(workspace());
+    expect(await screen.findByText("Showing the first 200.")).toBeTruthy();
+  });
+
+  it("lists my groups and lets an Admin switch to every group", async () => {
+    stubFetch({
+      [LIST]: () => Response.json({ items: [GROUP], next_offset: null }),
+      [`${LIST}&oversight=true`]: () =>
+        Response.json({ items: [GROUP, { ...GROUP, id: "g2", name: "Office lunch", is_manager: false }], next_offset: null }),
+    });
+    renderAs(workspace({ role: "admin" }));
+    await screen.findByText("Hunza trip");
+    expect(screen.queryByText("Office lunch")).toBeNull();
+    await userEvent.setup().click(screen.getByLabelText(/Show every group/));
+    const link = await screen.findByRole("link", { name: "Office lunch" });
+    expect(link.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}/groups/g2?view=oversight`);
+  });
+
+  it("hides oversight and group creation from a viewer", async () => {
+    stubFetch({ [LIST]: () => Response.json({ items: [], next_offset: null }) });
+    renderAs(workspace({ role: "viewer" }));
+    await screen.findByText("No groups yet.");
+    expect(screen.queryByLabelText(/Show every group/)).toBeNull();
+    expect(screen.queryByRole("form", { name: "Create group" })).toBeNull();
+  });
+
+  it("creates a group", async () => {
+    const calls = stubFetch({
+      [LIST]: () => Response.json({ items: [], next_offset: null }),
+      [`POST /api/bff/workspaces/${WORKSPACE_ID}/groups`]: () => Response.json(GROUP, { status: 201 }),
+    });
+    renderAs(workspace({ role: "member" }));
+    await screen.findByText("No groups yet.");
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Name"), "Hunza trip");
+    await user.click(screen.getByRole("button", { name: "Create group" }));
+    await waitFor(() => expect(calls.some((c) => c.key.startsWith("POST"))).toBe(true));
+    expect(calls.find((c) => c.key.startsWith("POST"))?.body).toEqual({ name: "Hunza trip", description: null });
+  });
+
+  it("takes the description on one line, as the API refuses line breaks there", async () => {
+    stubFetch({ [LIST]: () => Response.json({ items: [], next_offset: null }) });
+    renderAs(workspace({ role: "member" }));
+    await screen.findByText("No groups yet.");
+    expect(screen.getByLabelText("Description").tagName).toBe("INPUT");
+  });
+});
