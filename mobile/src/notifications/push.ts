@@ -143,6 +143,13 @@ async function run(ask: boolean): Promise<PushStatus> {
   }
 }
 
+/** Take every QRZA notification off the screen and clear the app badge. */
+async function clearShown(): Promise<void> {
+  if (!pushConfigured()) return;
+  await Notifications.dismissAllNotificationsAsync().catch(() => undefined);
+  await Notifications.setBadgeCountAsync(0).catch(() => undefined);
+}
+
 /**
  * On sign-out: forget the registration, take this sign-in's notifications off
  * the screen and remove the device from the API when a token allows it.
@@ -153,10 +160,7 @@ async function onSignOut(accessToken: string | null): Promise<void> {
     (await SecureStore.getItemAsync(DEVICE_KEY, STORE_OPTIONS).catch(() => null));
   registered = null;
   await SecureStore.deleteItemAsync(DEVICE_KEY, STORE_OPTIONS).catch(() => undefined);
-  if (pushConfigured()) {
-    await Notifications.dismissAllNotificationsAsync().catch(() => undefined);
-    await Notifications.setBadgeCountAsync(0).catch(() => undefined);
-  }
+  await clearShown();
   if (accessToken && isUuid(deviceId)) await removePushDevice(deviceId, accessToken);
 }
 
@@ -166,10 +170,17 @@ async function onSignOut(accessToken: string | null): Promise<void> {
  */
 export function startPush(): () => void {
   const stopSignOut = session.onSignOut(onSignOut);
+  let wasSignedIn = session.getState().status === "signedIn";
   const stopState = session.subscribe(() => {
-    // A session that ended without a sign-out (an expired refresh token)
-    // registers again at the next sign-in.
-    if (session.getState().status !== "signedIn") registered = null;
+    const signedIn = session.getState().status === "signedIn";
+    if (!signedIn) {
+      // A session that ended without a sign-out (an expired refresh token)
+      // registers again at the next sign-in.
+      registered = null;
+      // Whoever uses the phone next sees none of the ended sign-in's pushes.
+      if (wasSignedIn) void clearShown();
+    }
+    wasSignedIn = signedIn;
   });
   if (pushConfigured()) {
     Notifications.setNotificationHandler({

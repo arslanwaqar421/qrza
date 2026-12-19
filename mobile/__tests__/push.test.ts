@@ -190,6 +190,19 @@ describe("push", () => {
     expect(mockStore.size).toBe(0);
   });
 
+  it("clears shown pushes when a sign-in ends without a sign-out", async () => {
+    await enablePush({ ask: false });
+    mockSession.state = { status: "signedOut" };
+    mockSession.listeners.forEach((listener) => listener());
+    await Promise.resolve();
+    expect(mockNotifications.dismissAllNotificationsAsync).toHaveBeenCalledTimes(1);
+    expect(await pushStatus()).toBe("failed");
+    // Further changes while signed out clear nothing more.
+    mockSession.listeners.forEach((listener) => listener());
+    await Promise.resolve();
+    expect(mockNotifications.dismissAllNotificationsAsync).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps nothing when the person signed out while registering", async () => {
     mockApi.registerPushDevice.mockImplementationOnce(async () => {
       mockSession.state = { status: "signedOut" };
