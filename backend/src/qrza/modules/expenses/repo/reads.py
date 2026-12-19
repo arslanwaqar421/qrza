@@ -211,6 +211,18 @@ async def expense_exists(session: AsyncSession, expense_id: uuid.UUID) -> bool:
     return bool(rows.scalar_one())
 
 
+async def category_usable(session: AsyncSession, category_id: uuid.UUID) -> bool:
+    """An active system category, or one of the current workspace (as posting checks)."""
+    rows = await session.execute(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM categories c WHERE c.id = :c AND c.status = 'active'"
+            " AND (c.workspace_id IS NULL OR c.workspace_id = app.current_workspace()))"
+        ),
+        {"c": category_id},
+    )
+    return bool(rows.scalar_one())
+
+
 async def payers_of(session: AsyncSession, revision_ids: Sequence[uuid.UUID]) -> list[PayerRow]:
     if not revision_ids:
         return []

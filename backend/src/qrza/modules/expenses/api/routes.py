@@ -51,6 +51,7 @@ from qrza.modules.expenses.api.schemas import (
     DebtResponse,
     EditExpenseRequest,
     ExpenseBody,
+    ExpenseFields,
     ExpenseListResponse,
     ExpenseResponse,
     ExpenseSummaryResponse,
@@ -125,7 +126,7 @@ _STATUS: dict[type[ExpenseError], tuple[int, str]] = {
 }
 
 
-def _api_error(error: ExpenseError | GroupsError) -> ApiError:
+def api_error(error: ExpenseError | GroupsError) -> ApiError:
     if isinstance(error, GroupsError):
         return ApiError(error.status, error.code, error.message)
     found = (500, "expense_error")
@@ -199,18 +200,23 @@ def _ledger(body: LedgerBody) -> tuple[Money, dict[uuid.UUID, Money], list[Parti
     return total, payers, participants
 
 
-def _draft(body: ExpenseBody) -> ExpenseDraft:
+def expense_draft(body: ExpenseFields, expense_date: date) -> ExpenseDraft:
+    """The draft ``body`` describes, dated ``expense_date``; ApiError 422 for bad money."""
     total, payers, participants = _ledger(body)
     return ExpenseDraft(
         title=body.title,
         description=body.description or None,
         amount=total,
         category_id=body.category_id,
-        expense_date=body.expense_date,
+        expense_date=expense_date,
         split_method=SplitMethod(body.split.method),
         payers=payers,
         participants=participants,
     )
+
+
+def _draft(body: ExpenseBody) -> ExpenseDraft:
+    return expense_draft(body, body.expense_date)
 
 
 # ---------------------------------------------------------------- domain -> response
@@ -334,7 +340,7 @@ async def preview_split(
     try:
         preview = await expenses.preview_split(scope, body.group_id, draft)
     except (ExpenseError, GroupsError) as error:
-        raise _api_error(error) from None
+        raise api_error(error) from None
     return SplitPreviewResponse(
         currency=total.currency,
         shares=[PreviewShare(user_id=s.user_id, share=_text(s.amount)) for s in preview.shares],
@@ -365,7 +371,7 @@ async def create_expense(
     try:
         created = await expenses.create_expense(scope, group_id, _draft(body), idempotency)
     except (ExpenseError, GroupsError) as error:
-        raise _api_error(error) from None
+        raise api_error(error) from None
     if created.replayed:
         response.headers["Idempotent-Replayed"] = "true"
     _etag(response, created.detail)
@@ -402,7 +408,7 @@ async def list_expenses(
             scope, filters, limit, offset, oversight=oversight
         )
     except (ExpenseError, GroupsError) as error:
-        raise _api_error(error) from None
+        raise api_error(error) from None
     response.headers["Cache-Control"] = _NO_STORE
     return ExpenseListResponse(items=[_summary(e) for e in found], next_offset=following)
 
@@ -422,7 +428,7 @@ async def list_group_expenses(
             scope, ExpenseFilter(group_id=group_id), limit, offset, oversight=oversight
         )
     except (ExpenseError, GroupsError) as error:
-        raise _api_error(error) from None
+        raise api_error(error) from None
     response.headers["Cache-Control"] = _NO_STORE
     return ExpenseListResponse(items=[_summary(e) for e in found], next_offset=following)
 
@@ -437,7 +443,7 @@ async def get_expense(
     try:
         detail = await expenses.get_expense(scope, expense_id, oversight=oversight)
     except (ExpenseError, GroupsError) as error:
-        raise _api_error(error) from None
+        raise api_error(error) from None
     _etag(response, detail)
     response.headers["Cache-Control"] = _NO_STORE
     return _detail(detail)
@@ -450,7 +456,7 @@ async def expense_history(
     try:
         found = await expenses.expense_history(scope, expense_id, oversight=oversight)
     except (ExpenseError, GroupsError) as error:
-        raise _api_error(error) from None
+        raise api_error(error) from None
     response.headers["Cache-Control"] = _NO_STORE
     return HistoryResponse(items=[_revision(r) for r in found])
 
@@ -472,7 +478,7 @@ async def edit_expense(
             scope, expense_id, expected, _draft(body), body.reason or None
         )
     except (ExpenseError, GroupsError) as error:
-        raise _api_error(error) from None
+        raise api_error(error) from None
     _etag(response, detail)
     return _detail(detail)
 
@@ -492,6 +498,6 @@ async def reverse_expense(
     try:
         detail = await expenses.reverse_expense(scope, expense_id, expected, body.reason)
     except (ExpenseError, GroupsError) as error:
-        raise _api_error(error) from None
+        raise api_error(error) from None
     _etag(response, detail)
     return _detail(detail)

@@ -141,6 +141,15 @@ DEFINER_EXECUTE = {
         "Email verification and password reset: the active user a live single-use token"
         " the caller holds belongs to, before any user is known; nothing else about it."
     ),
+    "app.due_recurring_expenses": (
+        "The scheduler, before any user is known: the id, workspace and creator of each"
+        " active recurring expense due by today; read-only, no other column. Each one is"
+        " then posted as its creator, in its workspace, under RLS."
+    ),
+    "app.recurring_workspace_full": (
+        "The recurring expense guard: whether the current workspace holds its most"
+        " recurring expenses that have not ended; yes or no, nothing else."
+    ),
 }
 # Reports have no user and never sign anyone in.
 NOT_FOR_REPORTS = {
@@ -163,6 +172,8 @@ NOT_FOR_REPORTS = {
     "app.auth_user_for_login",
     "app.auth_session_for_refresh",
     "app.auth_token_owner",
+    "app.due_recurring_expenses",
+    "app.recurring_workspace_full",
 }
 
 
@@ -398,6 +409,7 @@ class Tenant:
     settlement: uuid.UUID
     edited: uuid.UUID  # an expense at revision 2 with nothing settled
     edited_revision: uuid.UUID  # its current revision
+    recurring: uuid.UUID  # the owner's monthly template (never due), linked to ``expense``
 
     @property
     def users(self) -> list[uuid.UUID]:
@@ -508,6 +520,10 @@ async def build_tenant(sessions: Sessions, seed: AsyncEngine) -> Tenant:
     edited = await post_expense(sessions, team, owner, even_split(owner, ali, sara, "30.00"))
     second = replace(even_split(owner, ali, sara, "20.00"), expense_id=edited)
     edited_revision = await revise(sessions, team, owner, second)
+    recurring = uuid.uuid4()
+    async with tenant_session(sessions, TenantContext(user_id=owner, workspace_id=ws)) as s:
+        await exec_sql(s, RECURRING.format(id=":id"), id=recurring, ws=ws, g=group, me=owner)
+        await exec_sql(s, OCCURRENCE.format(day="'2026-12-01'"), ws=ws, rec=recurring, e=expense)
     return Tenant(
         ws=ws,
         group=group,
@@ -522,6 +538,7 @@ async def build_tenant(sessions: Sessions, seed: AsyncEngine) -> Tenant:
         settlement=settlement.id,
         edited=edited,
         edited_revision=edited_revision,
+        recurring=recurring,
     )
 
 
@@ -579,6 +596,8 @@ async def test_every_table_has_rows_for_each_tenant(
         "expense_attachments",
         "settlement_attachments",
         "expense_comments",
+        "recurring_expenses",
+        "recurring_occurrences",
     }
     for t in world.values():
         async with seed.connect() as conn:
@@ -789,6 +808,16 @@ NEXT_REVISION = (
     " title, amount, currency, category_id, expense_date, split_method, created_by)"
     " VALUES ({id}, :ws, :e, 3, 'edit', 'Leak', 1, 'PKR', :cat, '2026-12-18', 'exact', :me)"
 )
+RECURRING = (
+    "INSERT INTO qrza.recurring_expenses (id, workspace_id, group_id, created_by, template,"
+    " rule, interval_count, start_date, next_occurrence) VALUES ({id}, :ws, :g, :me,"
+    " '{{\"title\": \"Rent\"}}', 'monthly', 1, (now() AT TIME ZONE 'UTC')::date + 30,"
+    " (now() AT TIME ZONE 'UTC')::date + 30)"
+)
+OCCURRENCE = (
+    "INSERT INTO qrza.recurring_occurrences (workspace_id, recurring_expense_id,"
+    " occurrence_date, expense_id) VALUES (:ws, :rec, {day}, :e)"
+)
 P0002, DENIED, CHECK = "P0002", "42501", "23514"
 
 INSERTS = {
@@ -981,6 +1010,19 @@ INSERTS = {
         {"actor": P0002, "workspace": P0002, "parent": P0002},
         lambda t: {"p": t.settlement},
         fresh="settlement_proof",
+    ),
+    # The guard sets the creator to the caller, whoever :me names, and admits only
+    # someone who may record expenses in a group of the current workspace.
+    "recurring_expenses": InsertCase(
+        RECURRING.format(id="gen_random_uuid()"),
+        {"actor": DENIED, "workspace": P0002, "parent": DENIED},
+        lambda t: {"g": t.group},
+    ),
+    # Only the template's creator links, an expense they made in its group.
+    "recurring_occurrences": InsertCase(
+        OCCURRENCE.format(day="'2027-01-01'"),
+        {"actor": DENIED, "workspace": DENIED, "parent": DENIED},
+        lambda t: {"rec": t.recurring, "e": t.edited},
     ),
     # The guard finds no other tenant's expense; the row's workspace must be the
     # expense's.

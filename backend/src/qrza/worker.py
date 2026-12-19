@@ -1,6 +1,6 @@
 """Celery application shared by the worker and beat containers (SAD section 7.1).
 
-Start a worker with ``celery -A qrza.worker worker -Q critical,notifications,files``
+Start a worker with ``celery -A qrza.worker worker -Q critical,notifications,files,scheduled``
 and the scheduler with ``celery -A qrza.worker beat``.
 """
 
@@ -8,11 +8,15 @@ import asyncio
 import secrets
 import smtplib
 import uuid
+from functools import cache
 from typing import Any
 
 from celery import Celery, Task
 from celery.signals import worker_init
+from redis import Redis
+from redis.exceptions import RedisError
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from qrza.core.config import get_settings
 from qrza.core.db import (
@@ -20,6 +24,7 @@ from qrza.core.db import (
     assert_role_respects_rls,
     create_engine,
     create_session_factory,
+    sqlstate,
 )
 from qrza.core.logging import get_logger
 from qrza.core.mail import (
@@ -34,7 +39,23 @@ from qrza.core.mail import (
 from qrza.core.push import ExpoPushClient, PushTransientError
 from qrza.core.storage import S3ObjectStorage, StorageError
 from qrza.modules.attachments.public import CHECK_QUEUE, CHECK_TASK, CheckRequest, check_upload
-from qrza.modules.notifications.public import DELIVER_TASK, DELIVERY_QUEUE, deliver
+from qrza.modules.notifications.public import (
+    DELIVER_TASK,
+    DELIVERY_QUEUE,
+    CeleryDeliveryQueue,
+    DeliveryHook,
+    deliver,
+)
+from qrza.modules.recurring.public import (
+    OCCURRENCE_TASK,
+    RUN_EVERY_SECONDS,
+    RUN_TASK,
+    Job,
+    due_jobs,
+    post_due,
+    record_gave_up,
+)
+from qrza.modules.recurring.public import QUEUE as RECURRING_QUEUE
 
 QUEUES = ("critical", "notifications", "files", "reports", "scheduled")
 
@@ -57,6 +78,15 @@ celery_app.conf.update(
         SEND_EMAIL_TASK: {"queue": MAIL_QUEUE},
         DELIVER_TASK: {"queue": DELIVERY_QUEUE},
         CHECK_TASK: {"queue": CHECK_QUEUE},
+        RUN_TASK: {"queue": RECURRING_QUEUE},
+        OCCURRENCE_TASK: {"queue": RECURRING_QUEUE},
+    },
+    beat_schedule={
+        "recurring-expenses": {
+            "task": RUN_TASK,
+            "schedule": RUN_EVERY_SECONDS,
+            "options": {"queue": RECURRING_QUEUE},
+        },
     },
 )
 
@@ -255,6 +285,146 @@ def check_uploaded_file(
             max_retries=CHECK_MAX_RETRIES,
             **hidden,
         ) from None
+
+
+# Retries of a recurring occurrence after a database or connection error (same
+# backoff as mail); a business refusal is counted by ``post_due`` instead.
+RECURRING_MAX_RETRIES = 5
+# Serialization failure and deadlock: the transaction may pass when run again.
+_RETRYABLE_STATES = frozenset({"40001", "40P01"})
+
+
+def transient(error: BaseException) -> bool:
+    if isinstance(error, (OperationalError, InterfaceError, OSError)):
+        return True
+    return isinstance(error, DBAPIError) and sqlstate(error) in _RETRYABLE_STATES
+
+
+def _recurring_sessions(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    # Notifications the occurrences cause (expense_added, recurring_failed) go
+    # out as they do from the API.
+    on = settings.smtp_host or settings.push_on
+    return create_session_factory(
+        engine, [DeliveryHook(CeleryDeliveryQueue(celery_app))] if on else []
+    )
+
+
+async def _due() -> list[Job]:
+    engine = create_engine(settings)
+    try:
+        return await due_jobs(create_session_factory(engine))
+    finally:
+        await engine.dispose()
+
+
+async def _occurrence(job: Job) -> None:
+    engine = create_engine(settings)
+    try:
+        await post_due(_recurring_sessions(engine), job)
+    finally:
+        await engine.dispose()
+
+
+async def _gave_up(job: Job) -> None:
+    engine = create_engine(settings)
+    try:
+        await record_gave_up(_recurring_sessions(engine), job)
+    finally:
+        await engine.dispose()
+
+
+# A due template is queued once, until its task finishes: beat scans every 15
+# minutes, and while the queue is behind, a template still due would otherwise
+# be queued again on every scan. The mark expires by itself in case a task is
+# lost; a retry keeps it.
+QUEUED_MARK_SECONDS = 3600
+_QUEUED_PREFIX = "qrza:recurring:queued:"
+
+
+@cache
+def _marks() -> Redis:
+    return Redis.from_url(settings.redis_url)
+
+
+def _mark_queued(recurring_id: uuid.UUID) -> bool:
+    """Mark the template queued; False when it already is."""
+    key = _QUEUED_PREFIX + str(recurring_id)
+    return bool(_marks().set(key, "1", nx=True, ex=QUEUED_MARK_SECONDS))
+
+
+def _clear_queued(recurring_id: uuid.UUID) -> None:
+    """Its task finished: the next scan may queue it again. Best effort: if Redis
+    is gone, the mark expires by itself."""
+    try:
+        _marks().delete(_QUEUED_PREFIX + str(recurring_id))
+    except (RedisError, OSError) as error:
+        log.warning("recurring_mark_not_cleared", error=type(error).__name__)
+
+
+@celery_app.task(name=RUN_TASK, ignore_result=True)
+def run_recurring() -> None:
+    """Queue one occurrence task per due recurring expense (run by beat), unless
+    one is queued for it already. Only ids travel, hidden from events all the
+    same."""
+    jobs = asyncio.run(_due())
+    queued = 0
+    for job in jobs:
+        if not _mark_queued(job.recurring_id):
+            continue
+        try:
+            celery_app.send_task(
+                OCCURRENCE_TASK,
+                kwargs={
+                    "recurring_id": str(job.recurring_id),
+                    "workspace_id": str(job.workspace_id),
+                    "user_id": str(job.user_id),
+                },
+                queue=RECURRING_QUEUE,
+                argsrepr="()",
+                kwargsrepr="{...}",
+            )
+        except Exception:
+            _clear_queued(job.recurring_id)
+            raise
+        queued += 1
+    log.info("recurring_queued", count=queued, already_queued=len(jobs) - queued)
+
+
+@celery_app.task(
+    name=OCCURRENCE_TASK, bind=True, max_retries=RECURRING_MAX_RETRIES, ignore_result=True
+)
+def create_recurring_occurrence(
+    self: Task[..., None], recurring_id: str, workspace_id: str, user_id: str
+) -> None:
+    """Post a recurring expense's due occurrences as its creator, in its workspace.
+    Database and connection errors are retried with backoff; anything posted
+    before one is rolled back, so a retry starts clean. After the last retry one
+    failure is counted, so a template that fails every time is paused in the end."""
+    job = Job(uuid.UUID(recurring_id), uuid.UUID(workspace_id), uuid.UUID(user_id))
+    retries: int = self.request.retries
+    try:
+        asyncio.run(_occurrence(job))
+    except Exception as error:
+        if not transient(error):
+            _clear_queued(job.recurring_id)
+            raise
+        if retries >= RECURRING_MAX_RETRIES:
+            log.error("recurring_gave_up", error=type(error).__name__, attempts=retries + 1)
+            try:
+                asyncio.run(_gave_up(job))
+            except Exception as failed:  # the database may still be down: log only
+                log.error("recurring_failure_not_counted", error=type(failed).__name__)
+            _clear_queued(job.recurring_id)
+            return
+        log.warning("recurring_retrying", error=type(error).__name__, attempt=retries + 1)
+        hidden: dict[str, Any] = {"argsrepr": "()", "kwargsrepr": "{...}"}
+        raise self.retry(
+            exc=error,
+            countdown=mail_retry_countdown(retries),
+            max_retries=RECURRING_MAX_RETRIES,
+            **hidden,
+        ) from None
+    _clear_queued(job.recurring_id)
 
 
 # Celery's CLI looks for ``app`` or ``celery`` on the module given with -A.
