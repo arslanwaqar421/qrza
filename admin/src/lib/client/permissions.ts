@@ -146,5 +146,14 @@ export function canAcceptOwnership(workspace: Workspace): boolean {
  * whether the user may change the group (useCanManageGroup).
  */
 export function canInviteToGroup(workspace: Workspace, managesGroup: boolean): boolean {
-  return managesGroup && workspace.type === "organization";
+  return managesGroup && seesGroupInvitations(workspace);
+}
+
+/**
+ * A group's managers see its outside invitations in an organization workspace,
+ * unless they are a Viewer (backend require_manager: a creator demoted to Viewer
+ * keeps is_manager but manages nothing).
+ */
+export function seesGroupInvitations(workspace: Workspace): boolean {
+  return workspace.type === "organization" && workspace.role !== "viewer";
 }

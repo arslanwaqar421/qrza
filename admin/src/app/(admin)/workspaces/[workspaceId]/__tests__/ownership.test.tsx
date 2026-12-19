@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
-import type { Member, OwnershipTransfer, Workspace } from "@/lib/client/types";
+import type { Member, OwnershipTransfer, Page, Workspace } from "@/lib/client/types";
+import type { Load } from "@/lib/client/use-load";
 import { WorkspaceContext } from "@/lib/client/workspace";
 
 import { OwnershipOffer, OwnershipOfferNotice } from "../ownership";
@@ -39,12 +40,20 @@ function transfer(overrides: Partial<OwnershipTransfer> = {}): OwnershipTransfer
   };
 }
 
-function renderOffer(ws: Workspace, candidates: Member[] | null = MEMBERS) {
-  render(
+function ready(items: Member[] = MEMBERS): Load<Page<Member>> {
+  return { state: "ready", data: { items, next_offset: null } };
+}
+
+function offer(ws: Workspace, members: Load<Page<Member>>, read: number) {
+  return (
     <WorkspaceContext.Provider value={{ workspace: ws, reload: vi.fn() }}>
-      <OwnershipOffer candidates={candidates} />
-    </WorkspaceContext.Provider>,
+      <OwnershipOffer members={members} membersRead={read} />
+    </WorkspaceContext.Provider>
   );
+}
+
+function renderOffer(ws: Workspace, members: Load<Page<Member>> = ready()) {
+  return render(offer(ws, members, 1));
 }
 
 function renderNotice(ws: Workspace, reload = vi.fn()) {
@@ -109,7 +118,7 @@ describe("ownership offer (Owner)", () => {
 
   it("says when there is no one to hand over to", async () => {
     stubFetch({ [PENDING]: () => Response.json({ transfer: null }) });
-    renderOffer(workspace(), [MEMBERS[0]]);
+    renderOffer(workspace(), ready([MEMBERS[0]]));
     expect(await screen.findByText(/Invite someone first/)).toBeTruthy();
   });
 
@@ -122,6 +131,43 @@ describe("ownership offer (Owner)", () => {
     renderOffer(workspace({ status: "archived" }));
     await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
     expect(screen.queryByRole("region", { name: "Transfer ownership" })).toBeNull();
+    expect(screen.queryByText("Loading…")).toBeNull();
+  });
+
+  it("reads the offer again when the member list is read again, as removing its target ends it", async () => {
+    let pending: OwnershipTransfer | null = transfer();
+    const calls = stubFetch({ [PENDING]: () => Response.json({ transfer: pending }) });
+    const view = renderOffer(workspace());
+    expect(await screen.findByText(/You offered ownership to Sana/)).toBeTruthy();
+    pending = null;
+    view.rerender(offer(workspace(), ready([MEMBERS[0], MEMBERS[2]]), 2));
+    expect(await screen.findByLabelText("New owner")).toBeTruthy();
+    expect(calls.filter((c) => c.key === PENDING)).toHaveLength(2);
+  });
+
+  it("waits for the member list, and still lets the Owner cancel when it can't be read", async () => {
+    const calls = stubFetch({ [PENDING]: () => Response.json({ transfer: null }) });
+    const view = render(offer(workspace(), { state: "loading" }, 0));
+    expect(calls).toHaveLength(0);
+    view.rerender(offer(workspace(), { state: "failed", error: new Error("down") }, 1));
+    expect(await screen.findByText(/member list can't be read/)).toBeTruthy();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("reads the offer again when cancelling finds it already closed", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    let pending: OwnershipTransfer | null = transfer();
+    stubFetch({
+      [PENDING]: () => Response.json({ transfer: pending }),
+      [`POST ${BASE}/t1/cancel`]: () => {
+        pending = null;
+        return Response.json({ code: "transfer_not_pending", detail: "No longer pending." }, { status: 409 });
+      },
+    });
+    renderOffer(workspace());
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Cancel offer" }));
+    expect(await screen.findByLabelText("New owner")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toBe("No longer pending.");
   });
 
   it.each([
@@ -169,6 +215,22 @@ describe("ownership offer notice (target)", () => {
     expect(await screen.findByText(/A former member offered you ownership/)).toBeTruthy();
     await userEvent.setup().click(screen.getByRole("button", { name: "Decline" }));
     await waitFor(() => expect(calls.some((c) => c.key === `POST ${BASE}/t1/decline`)).toBe(true));
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("removes an offer that closed meanwhile instead of leaving buttons that fail", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    let pending: OwnershipTransfer | null = transfer({ to_user: { id: "me", display_name: "Arslan" } });
+    stubFetch({
+      [PENDING]: () => Response.json({ transfer: pending }),
+      [`POST ${BASE}/t1/accept`]: () => {
+        pending = null;
+        return Response.json({ code: "transfer_not_pending" }, { status: 409 });
+      },
+    });
+    const reload = renderNotice(workspace({ role: "admin" }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Accept ownership" }));
+    await waitFor(() => expect(screen.queryByText(/offered you ownership/)).toBeNull());
     expect(reload).not.toHaveBeenCalled();
   });
 

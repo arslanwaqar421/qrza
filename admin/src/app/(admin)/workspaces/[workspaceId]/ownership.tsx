@@ -3,11 +3,11 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
-import { api } from "@/lib/client/api";
+import { api, ApiError } from "@/lib/client/api";
 import { canAcceptOwnership, canOfferOwnership, mayBeOfferedOwnership } from "@/lib/client/permissions";
 import { useAccount } from "@/lib/client/session";
-import type { Member, OwnershipTransfer, PendingTransfer, TransferPerson } from "@/lib/client/types";
-import { useLoad } from "@/lib/client/use-load";
+import type { Member, OwnershipTransfer, Page, PendingTransfer, TransferPerson } from "@/lib/client/types";
+import { useLoad, type Load } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
 function personName(person: TransferPerson): string {
@@ -22,24 +22,32 @@ function pendingPath(workspaceId: string): string {
   return `/workspaces/${workspaceId}/ownership-transfers/pending`;
 }
 
+/** The offer was answered, cancelled, ended or expired meanwhile: read it again. */
+function offerGone(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 404 || error.status === 409);
+}
+
 /**
  * The Owner's side of an ownership transfer (backend membership transfers): offer
  * ownership to another active member, or cancel the pending offer. Accepting is
- * the target's step (OwnershipOfferNotice). ``candidates`` are the workspace's
- * members, or null while they load.
+ * the target's step (OwnershipOfferNotice). ``members`` is the members page's
+ * read of the member list; each new answer to it reads the pending offer again,
+ * since removing the member it was made to ends it.
  */
-export function OwnershipOffer({ candidates }: { candidates: Member[] | null }) {
+export function OwnershipOffer({ members, membersRead }: { members: Load<Page<Member>>; membersRead: number }) {
   const { workspace } = useWorkspace();
   const account = useAccount();
   const shown = workspace.type === "organization" && workspace.role === "owner";
-  const { load, reload } = useLoad<PendingTransfer>(shown ? pendingPath(workspace.id) : null);
+  // Read once per answer to the member list, so not before the first one.
+  const ready = shown && members.state !== "loading";
+  const { load, reload } = useLoad<PendingTransfer>(ready ? pendingPath(workspace.id) : null, membersRead);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
 
   if (!shown) return null;
   const pending = load.state === "ready" ? load.data.transfer : null;
   // An archived workspace takes no new offer; its pending one can still be cancelled.
-  if (load.state === "ready" && pending === null && !canOfferOwnership(workspace)) return null;
+  if (!canOfferOwnership(workspace) && pending === null) return null;
 
   async function run(call: () => Promise<unknown>) {
     setBusy(true);
@@ -49,6 +57,7 @@ export function OwnershipOffer({ candidates }: { candidates: Member[] | null }) 
       reload();
     } catch (caught) {
       setError(caught);
+      if (offerGone(caught)) reload();
     } finally {
       setBusy(false);
     }
@@ -76,7 +85,8 @@ export function OwnershipOffer({ candidates }: { candidates: Member[] | null }) 
     );
   };
 
-  const others = candidates?.filter((m) => m.status === "active" && m.id !== account.id) ?? null;
+  const others =
+    members.state === "ready" ? members.data.items.filter((m) => m.status === "active" && m.id !== account.id) : null;
 
   return (
     <section className="stack card" aria-label="Transfer ownership">
@@ -100,6 +110,9 @@ export function OwnershipOffer({ candidates }: { candidates: Member[] | null }) 
       )}
       {load.state === "ready" && pending === null && others !== null && (
         <OfferForm candidates={others} busy={busy} onOffer={offer} />
+      )}
+      {load.state === "ready" && pending === null && members.state === "failed" && (
+        <p className="muted">The member list can&apos;t be read right now, so no new owner can be chosen.</p>
       )}
     </section>
   );
@@ -186,6 +199,8 @@ export function OwnershipOfferNotice() {
     } catch (caught) {
       setError(caught);
       setBusy(false);
+      // A closed offer leaves the page instead of offering buttons that can only fail.
+      if (offerGone(caught)) reload();
       return;
     }
     setBusy(false);

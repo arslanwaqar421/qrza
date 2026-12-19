@@ -30,7 +30,7 @@ const PENDING = `GET /api/bff/workspaces/${WORKSPACE_ID}/ownership-transfers/pen
 const noOffer = () => Response.json({ transfer: null });
 
 function renderAs(ws: Workspace) {
-  render(
+  return render(
     <WorkspaceContext.Provider value={{ workspace: ws, reload: vi.fn() }}>
       <MembersPage />
     </WorkspaceContext.Provider>,
@@ -83,5 +83,17 @@ describe("members page", () => {
     await screen.findByRole("cell", { name: "Bilal" });
     await userEvent.setup().click(screen.getAllByRole("button", { name: "Remove" })[1]);
     expect((await screen.findByRole("alert")).textContent).toBe("Bilal still owes or is owed money.");
+  });
+
+  it("reads the members again when the user's role changes", async () => {
+    const calls = stubFetch({ [LIST]: () => Response.json({ items: MEMBERS, next_offset: null }), [PENDING]: noOffer });
+    const view = renderAs(workspace({ role: "admin" }));
+    await screen.findByRole("cell", { name: "Bilal" });
+    view.rerender(
+      <WorkspaceContext.Provider value={{ workspace: workspace({ role: "owner" }), reload: vi.fn() }}>
+        <MembersPage />
+      </WorkspaceContext.Provider>,
+    );
+    await waitFor(() => expect(calls.filter((c) => c.key === LIST)).toHaveLength(2));
   });
 });

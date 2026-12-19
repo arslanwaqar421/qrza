@@ -139,5 +139,7 @@ describe("ownership transfer and group invitation permissions", () => {
   it("lets only a group's managers invite outside people", () => {
     expect(canInviteToGroup(workspace({ role: "member" }), true)).toBe(true);
     expect(canInviteToGroup(workspace({ role: "owner" }), false)).toBe(false);
+    // A creator demoted to Viewer keeps is_manager but manages nothing.
+    expect(canInviteToGroup(workspace({ role: "viewer" }), true)).toBe(false);
   });
 });

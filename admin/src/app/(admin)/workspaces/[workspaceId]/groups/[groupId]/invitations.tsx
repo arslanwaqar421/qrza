@@ -5,7 +5,7 @@ import { useState, type FormEvent } from "react";
 import { ErrorText } from "@/components/error-text";
 import { api, ApiError } from "@/lib/client/api";
 import { useCanManageGroup, useGroup } from "@/lib/client/group";
-import { canInviteToGroup } from "@/lib/client/permissions";
+import { canInviteToGroup, seesGroupInvitations } from "@/lib/client/permissions";
 import type { GroupInvitation, Page } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
@@ -19,6 +19,14 @@ const STATUS_LABEL: Record<GroupInvitation["status"], string> = {
 };
 
 const PAGE_SIZE = 50;
+const MOST = 200;
+
+/** Only a pending or expired invitation has an expiry worth showing. */
+function expiresLabel(invitation: GroupInvitation): string {
+  return invitation.status === "pending" || invitation.status === "expired"
+    ? new Date(invitation.expires_at).toLocaleDateString()
+    : "—";
+}
 
 /**
  * Invitations to this one group for people outside the workspace (backend
@@ -31,10 +39,11 @@ export function GroupInvitations() {
   const { workspace } = useWorkspace();
   const { group, oversight } = useGroup();
   const manage = useCanManageGroup();
-  const shown = !oversight && group.is_manager && workspace.type === "organization";
+  const shown = !oversight && group.is_manager && seesGroupInvitations(workspace);
   const invite = canInviteToGroup(workspace, manage);
   const base = `/workspaces/${workspace.id}/groups/${group.id}/invitations`;
-  const { load, reload } = useLoad<Page<GroupInvitation>>(shown ? `${base}?limit=${PAGE_SIZE}` : null);
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const { load, reload } = useLoad<Page<GroupInvitation>>(shown ? `${base}?limit=${limit}` : null);
   const [error, setError] = useState<unknown>(null);
   const [sent, setSent] = useState<string | null>(null);
 
@@ -46,10 +55,11 @@ export function GroupInvitations() {
     setSent(null);
     try {
       await api(`${base}/${invitation.id}`, { method: "DELETE" });
-      reload();
     } catch (caught) {
       setError(caught);
     }
+    // Also after a refusal: it may have been answered or revoked meanwhile.
+    reload();
   }
 
   return (
@@ -58,6 +68,7 @@ export function GroupInvitations() {
       {invite && (
         <InviteForm
           url={base}
+          onSending={() => setSent(null)}
           onSent={(email) => {
             setError(null);
             setSent(email);
@@ -89,7 +100,7 @@ export function GroupInvitations() {
                 <tr key={invitation.id}>
                   <td>{invitation.email}</td>
                   <td>{STATUS_LABEL[invitation.status]}</td>
-                  <td>{new Date(invitation.expires_at).toLocaleDateString()}</td>
+                  <td>{expiresLabel(invitation)}</td>
                   <td>
                     {invite && invitation.status === "pending" && (
                       <button type="button" className="secondary" onClick={() => revoke(invitation)}>
@@ -102,14 +113,28 @@ export function GroupInvitations() {
             </tbody>
           </table>
         ))}
-      {load.state === "ready" && load.data.next_offset !== null && (
-        <p className="muted">Showing the {PAGE_SIZE} newest.</p>
-      )}
+      {load.state === "ready" &&
+        load.data.next_offset !== null &&
+        (limit < MOST ? (
+          <button type="button" className="secondary" onClick={() => setLimit((l) => Math.min(l + PAGE_SIZE, MOST))}>
+            Show more
+          </button>
+        ) : (
+          <p className="muted">Showing the {MOST} newest.</p>
+        ))}
     </section>
   );
 }
 
-function InviteForm({ url, onSent }: { url: string; onSent: (email: string) => void }) {
+function InviteForm({
+  url,
+  onSending,
+  onSent,
+}: {
+  url: string;
+  onSending: () => void;
+  onSent: (email: string) => void;
+}) {
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
 
@@ -120,6 +145,7 @@ function InviteForm({ url, onSent }: { url: string; onSent: (email: string) => v
     if (!email) return;
     setBusy(true);
     setError(null);
+    onSending();
     try {
       const created = await api<GroupInvitation>(url, { method: "POST", body: { email } });
       formElement.reset();
