@@ -36,15 +36,45 @@ async def group_activity(
     return split_page([_event(r) for r in rows], limit, offset)
 
 
-async def record_oversight_read(scope: WorkspaceScope, group_id: uuid.UUID | None) -> None:
-    """One event per read under oversight, in the reading transaction."""
+# How a summary names what was read under oversight.
+_READ_WHAT = {
+    "expense": "an expense",
+    "file": "an attachment",
+    "debt": "a debt",
+    "settlement": "a payment",
+}
+_READ_PART = {"history": "the history of ", "comments": "the comments on "}
+
+
+async def record_oversight_read(
+    scope: WorkspaceScope,
+    group_id: uuid.UUID | None,
+    *,
+    entity_type: str | None = None,
+    entity_id: uuid.UUID | None = None,
+    part: str | None = None,
+) -> None:
+    """One event per read under oversight, in the reading transaction, naming the
+    group and, when one thing in it was read, what it was (its type and id; the
+    summary also says which part of it, such as its history or comments)."""
     name = await repo.actor_name(scope.session, scope.user_id) or "Someone"
-    what = "the group" if group_id else "the workspace's groups"
+    if group_id is None:
+        etype, eid, what = "workspace", scope.workspace_id, "the workspace's groups"
+    else:
+        name_of = await repo.group_name(scope.session, group_id)
+        group = f"the group {name_of}" if name_of else "a group"
+        if entity_type is None or entity_id is None:
+            etype, eid, what = "group", group_id, group
+        else:
+            thing = _READ_PART.get(part or "", "") + _READ_WHAT.get(entity_type, "a record")
+            etype, eid, what = entity_type, entity_id, f"{thing} in {group}"
     await repo.insert_event(
         scope.session,
         action=OVERSIGHT_READ,
         workspace_id=scope.workspace_id,
         actor_id=scope.user_id,
         group_id=group_id,
+        entity_type=etype,
+        entity_id=eid,
         summary=f"{name} viewed {what} with oversight",
     )

@@ -10,7 +10,7 @@ audit event in the same transaction.
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 
 from sqlalchemy.exc import DBAPIError
 
@@ -44,19 +44,45 @@ async def _set_oversight(scope: WorkspaceScope, on: bool) -> None:
     await apply_tenant_context(scope.session, context)
 
 
+@dataclass(slots=True)
+class OversightRead:
+    """What a read under oversight was about, for its audit event: the group, and
+    the one thing in it that was read (an expense, a debt, a file...), which the
+    block names once it has found them."""
+
+    group_id: uuid.UUID | None = None
+    entity_type: str | None = None
+    entity_id: uuid.UUID | None = None
+    part: str | None = None  # "history" or "comments" of the entity, else all of it
+
+    def about(
+        self,
+        group_id: uuid.UUID,
+        entity_type: str | None = None,
+        entity_id: uuid.UUID | None = None,
+        part: str | None = None,
+    ) -> None:
+        self.group_id = group_id
+        self.entity_type = entity_type
+        self.entity_id = entity_id
+        self.part = part
+
+
 @asynccontextmanager
 async def reading(
     scope: WorkspaceScope, oversight: bool, *, group_id: uuid.UUID | None = None
-) -> AsyncIterator[None]:
+) -> AsyncIterator[OversightRead]:
     """Run the block's reads with oversight on when asked, for Owners and Admins
-    only, while the workspace allows it; the read is audited (naming ``group_id``
-    when it is about one group).
+    only, while the workspace allows it; the read is audited, naming ``group_id``
+    when it is about one group, or what the block names with ``about`` on the
+    ``OversightRead`` it gets (the group and the thing read in it).
 
     Oversight is switched off again when the block ends; after a database error
     the transaction rolls back, which ends it too.
     """
+    read = OversightRead(group_id=group_id)
     if not oversight:
-        yield
+        yield read
         return
     if scope.role not in OVERSIGHT_ROLES:
         raise OversightForbiddenError
@@ -64,14 +90,20 @@ async def reading(
         raise OversightDisabledError
     await _set_oversight(scope, True)
     try:
-        yield
+        yield read
     except DBAPIError:
         raise  # the transaction is aborted and rolls back, oversight with it
     except Exception:
         await _set_oversight(scope, False)
         raise
     # Only a read that went through is recorded (a missing group is a 404 first).
-    await record_oversight_read(scope, group_id)
+    await record_oversight_read(
+        scope,
+        read.group_id,
+        entity_type=read.entity_type,
+        entity_id=read.entity_id,
+        part=read.part,
+    )
     await _set_oversight(scope, False)
 
 

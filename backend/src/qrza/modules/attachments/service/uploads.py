@@ -186,8 +186,11 @@ async def complete(scope: WorkspaceScope, file_id: uuid.UUID) -> CheckRequest:
 async def download_url(
     scope: WorkspaceScope, storage: ObjectStorage, file_id: uuid.UUID, *, oversight: bool = False
 ) -> Download:
-    async with oversight_reading(scope, oversight):
+    async with oversight_reading(scope, oversight) as read:
         row = await repo.get(scope.session, file_id)
+        group_id = await repo.group_of(scope.session, file_id) if row is not None else None
+        if group_id is not None:
+            read.about(group_id, "file", file_id)
     if row is None:
         raise NoSuchFileError()
     if row.status != "ready":

@@ -126,6 +126,24 @@ async def get(session: AsyncSession, file_id: uuid.UUID, *, lock: bool = False) 
     return FileRow(*row) if row else None
 
 
+async def group_of(session: AsyncSession, file_id: uuid.UUID) -> uuid.UUID | None:
+    """The group of the expense or settlement the file is attached to, as far as
+    the caller can see it."""
+    found = (
+        await session.execute(
+            text(
+                "SELECT coalesce("
+                "(SELECT e.group_id FROM expense_attachments a"
+                " JOIN expenses e ON e.id = a.expense_id WHERE a.file_id = :id),"
+                "(SELECT s.group_id FROM settlement_attachments a"
+                " JOIN settlements s ON s.id = a.settlement_id WHERE a.file_id = :id))"
+            ),
+            {"id": file_id},
+        )
+    ).scalar_one_or_none()
+    return found if isinstance(found, uuid.UUID) else None
+
+
 async def mark_uploaded(session: AsyncSession, file_id: uuid.UUID) -> None:
     await session.execute(
         text("UPDATE files SET status = 'uploaded' WHERE id = :id AND status = 'pending'"),
