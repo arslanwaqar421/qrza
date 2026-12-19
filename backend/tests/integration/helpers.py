@@ -66,15 +66,21 @@ async def make_user(sessions: Sessions, password_hash: str | None = None) -> uui
     return user_id
 
 
-async def make_workspace(sessions: Sessions, owner: uuid.UUID) -> uuid.UUID:
+async def make_workspace(
+    sessions: Sessions, owner: uuid.UUID, *, oversight: bool = True
+) -> uuid.UUID:
+    """An organization workspace with its Owner. Oversight is switched on unless
+    asked otherwise, so the RLS tests that read with ``oversight=True`` reach the
+    oversight path; test_audit_api covers it switched off."""
     workspace_id = uuid.uuid4()
     async with tenant_session(sessions, TenantContext(user_id=owner)) as s:
         await s.execute(
             text(
-                "INSERT INTO workspaces (id, type, name, owner_user_id, created_by)"
-                " VALUES (:id, 'organization', 'Flat 4B', :owner, :owner)"
+                "INSERT INTO workspaces (id, type, name, owner_user_id, created_by,"
+                " oversight_enabled) VALUES (:id, 'organization', 'Flat 4B', :owner, :owner,"
+                " :oversight)"
             ),
-            {"id": workspace_id, "owner": owner},
+            {"id": workspace_id, "owner": owner, "oversight": oversight},
         )
         await s.execute(
             text(

@@ -242,6 +242,8 @@ async def test_exports_are_refused_as_the_reports_are(api: Api, team: Team, fake
     for body in ({"scope": "personal"}, {"scope": "workspace"}):
         assert (await ask(api, team, team.outsider, format="csv", **body)).status_code == 404
     elsewhere = (await api.ok("POST", "/workspaces", team.outsider, {"name": "Elsewhere"}))["id"]
+    switched = {"oversight_enabled": True}
+    await api.ok("PATCH", f"/workspaces/{elsewhere}", team.outsider, switched)
     crossed = await api.call(
         "POST",
         f"/workspaces/{elsewhere}/exports",

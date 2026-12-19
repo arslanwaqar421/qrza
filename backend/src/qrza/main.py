@@ -23,6 +23,7 @@ from qrza.core.storage import S3ObjectStorage
 from qrza.health.api import router as health_router
 from qrza.modules.attachments.public import CeleryCheckQueue
 from qrza.modules.attachments.public import router as attachments_router
+from qrza.modules.audit.public import router as audit_router
 from qrza.modules.auth.public import PasswordWork
 from qrza.modules.auth.public import router as auth_router
 from qrza.modules.comments.public import router as comments_router
@@ -160,6 +161,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         recurring_router,
         reporting_router,
         report_exports_router,
+        audit_router,
     ):
         api_v1.include_router(module_router)
     app.include_router(api_v1)

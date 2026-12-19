@@ -44,7 +44,7 @@ async def list_participants(
     scope: WorkspaceScope, group_id: uuid.UUID, page: Page, *, oversight: bool = False
 ) -> tuple[list[Participant], int | None]:
     """Active participants with their name, derived role and status; never an email."""
-    async with reading(scope, oversight):
+    async with reading(scope, oversight, group_id=group_id):
         await visible(scope, group_id)
         rows = await repo.list_active(scope.session, group_id, page.limit + 1, page.offset)
     found, following = split_page(rows, page.limit, page.offset)
@@ -137,7 +137,7 @@ async def group_balances(
 ) -> tuple[str, list[ParticipantBalance]]:
     """The workspace currency and every active participant's net over the group's
     open debts (zero when they owe and are owed nothing). The nets add up to zero."""
-    async with reading(scope, oversight):
+    async with reading(scope, oversight, group_id=group_id):
         await visible(scope, group_id)
         names = await repo.profiles(scope.session, group_id)
         nets = await ledger_balances(scope.session, group_id)

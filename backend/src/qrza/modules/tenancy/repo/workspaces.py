@@ -14,8 +14,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 _COLUMNS = (
-    "w.id, w.type, w.name, w.description, w.base_currency, w.settlement_policy, w.status,"
-    " w.archived_at, w.version, w.created_at, w.updated_at, app.member_role(w.id) AS role"
+    "w.id, w.type, w.name, w.description, w.base_currency, w.settlement_policy,"
+    " w.oversight_enabled, w.status, w.archived_at, w.version, w.created_at, w.updated_at,"
+    " app.member_role(w.id) AS role"
 )
 
 # The only columns PATCH may set, mapped to fixed SQL.
@@ -24,6 +25,8 @@ _UPDATABLE = {
     "description": "description = :description",
     "base_currency": "base_currency = :base_currency",
     "settlement_policy": "settlement_policy = :settlement_policy",
+    # The database also refuses it from anyone but the Owner.
+    "oversight_enabled": "oversight_enabled = :oversight_enabled",
 }
 
 
@@ -37,6 +40,7 @@ class WorkspaceRow:
     description: str | None
     base_currency: str
     settlement_policy: str
+    oversight_enabled: bool
     status: str
     archived_at: datetime | None
     version: int
@@ -53,6 +57,7 @@ def _workspace(row: Any) -> WorkspaceRow:
         description=row.description,
         base_currency=row.base_currency,
         settlement_policy=row.settlement_policy,
+        oversight_enabled=row.oversight_enabled,
         status=row.status,
         archived_at=row.archived_at,
         version=row.version,
@@ -132,7 +137,7 @@ async def insert_organization(
 
 
 async def update(
-    session: AsyncSession, workspace_id: uuid.UUID, changes: Mapping[str, str | None]
+    session: AsyncSession, workspace_id: uuid.UUID, changes: Mapping[str, str | bool | None]
 ) -> bool:
     """Apply changes to the current workspace; False when no row could be updated."""
     assignments = [_UPDATABLE[column] for column in changes]

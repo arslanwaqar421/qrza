@@ -71,9 +71,11 @@ async def list_comments(
     scope: WorkspaceScope, expense_id: uuid.UUID, limit: int, offset: int, *, oversight: bool
 ) -> tuple[list[Comment], int | None]:
     """A page of the expense's comments, oldest first; deleted ones as placeholders."""
-    async with oversight_reading(scope, oversight):
-        if not await repo.expense_visible(scope.session, expense_id):
+    async with oversight_reading(scope, oversight) as read:
+        group_id = await repo.expense_group(scope.session, expense_id)
+        if group_id is None:
             raise ExpenseNotFoundError
+        read.about(group_id, "expense", expense_id, part="comments")
         rows = await repo.list_for(scope.session, expense_id, limit, offset)
     page, following = split_page(rows, limit, offset)
     return [_view(r) for r in page], following

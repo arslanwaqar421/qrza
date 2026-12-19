@@ -96,6 +96,7 @@ async def update_workspace(
         description_given="description" in sent,
         base_currency=body.base_currency,
         settlement_policy=body.settlement_policy,
+        oversight_enabled=body.oversight_enabled,
     )
     try:
         return workspace_response(await workspaces.update_workspace(scope, changes))

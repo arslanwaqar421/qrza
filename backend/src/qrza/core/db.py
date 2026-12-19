@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase
 
 from qrza.core.config import Settings
+from qrza.core.request_id import current_request_id
 
 # Stable constraint names so Alembic autogenerate produces predictable migrations.
 NAMING_CONVENTION = {
@@ -107,7 +108,8 @@ _SET_CONTEXT = text(
     "SELECT set_config('app.user_id', :user_id, true),"
     " set_config('app.workspace_id', :workspace_id, true),"
     " set_config('app.access_mode', :access_mode, true),"
-    " set_config('app.oversight', :oversight, true)"
+    " set_config('app.oversight', :oversight, true),"
+    " set_config('app.request_id', :request_id, true)"
 )
 
 
@@ -120,6 +122,8 @@ async def apply_tenant_context(session: AsyncSession, context: TenantContext) ->
             "workspace_id": str(context.workspace_id) if context.workspace_id else "",
             "access_mode": context.access_mode.value,
             "oversight": "on" if context.oversight else "off",
+            # Audit events written in this transaction carry it (never trusted for access).
+            "request_id": current_request_id() or "",
         },
     )
 

@@ -112,8 +112,10 @@ async def _detail(scope: WorkspaceScope, debt_id: uuid.UUID) -> DebtDetail:
 async def get_debt(
     scope: WorkspaceScope, debt_id: uuid.UUID, *, oversight: bool = False
 ) -> DebtDetail:
-    async with oversight_reading(scope, oversight):
-        return await _detail(scope, debt_id)
+    async with oversight_reading(scope, oversight) as read:
+        detail = await _detail(scope, debt_id)
+        read.about(detail.debt.group_id, "debt", debt_id)
+    return detail
 
 
 async def my_balances(scope: WorkspaceScope) -> MyBalances:

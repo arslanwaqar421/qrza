@@ -120,7 +120,7 @@ async def group(
     """One group's totals and each person's paid, share and net; 404 unless the
     caller can open the group."""
     currency = (await get_workspace(scope)).base_currency
-    async with _bounded(scope.session), oversight_reading(scope, oversight):
+    async with _bounded(scope.session), oversight_reading(scope, oversight, group_id=group_id):
         await visible_group(scope, group_id)
         rows = await repo.spent(scope.session, period.start, period.end, group_id)
         found = await repo.people(scope.session, period.start, period.end, group_id)

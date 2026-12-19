@@ -40,6 +40,12 @@ class OversightForbiddenError(GroupsError):
     message = "Only the workspace owner and admins can read groups they are not in."
 
 
+class OversightDisabledError(GroupsError):
+    status = 403
+    code = "oversight_disabled"
+    message = "Oversight is off in this workspace; the owner can turn it on."
+
+
 class GroupArchivedError(GroupsError):
     status = 409
     code = "group_archived"

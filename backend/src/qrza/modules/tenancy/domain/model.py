@@ -17,6 +17,7 @@ class Workspace:
     description: str | None
     base_currency: str
     settlement_policy: str
+    oversight_enabled: bool
     status: str
     archived_at: datetime | None
     version: int
@@ -46,9 +47,10 @@ class WorkspaceChanges:
     description_given: bool = False
     base_currency: str | None = None
     settlement_policy: str | None = None
+    oversight_enabled: bool | None = None
 
-    def columns(self) -> dict[str, str | None]:
-        changes: dict[str, str | None] = {}
+    def columns(self) -> dict[str, str | bool | None]:
+        changes: dict[str, str | bool | None] = {}
         if self.name is not None:
             changes["name"] = self.name
         if self.description_given:
@@ -57,4 +59,6 @@ class WorkspaceChanges:
             changes["base_currency"] = self.base_currency
         if self.settlement_policy is not None:
             changes["settlement_policy"] = self.settlement_policy
+        if self.oversight_enabled is not None:
+            changes["oversight_enabled"] = self.oversight_enabled
         return changes

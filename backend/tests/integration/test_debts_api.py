@@ -118,6 +118,8 @@ async def test_debts_never_cross_workspaces(api: Api, team: Team) -> None:
     elsewhere = (await api.ok("POST", "/workspaces", team.outsider, {"name": "Elsewhere"}))["id"]
     crossed = await api.call("GET", f"/workspaces/{elsewhere}/debts/{debt['id']}", team.outsider)
     assert codes(crossed) == [(404, "debt_not_found")]
+    switched = {"oversight_enabled": True}
+    await api.ok("PATCH", f"/workspaces/{elsewhere}", team.outsider, switched)
     oversight = await api.call(
         "GET", f"/workspaces/{elsewhere}/debts/{debt['id']}", team.outsider, oversight="true"
     )

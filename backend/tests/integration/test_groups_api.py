@@ -107,10 +107,23 @@ class Team:
         return uuid.UUID(self.ws)
 
 
+async def set_oversight(api: Api, ws: str, owner: Person, on: bool) -> None:
+    """The Owner's oversight switch (its API, PATCH settings, comes separately)."""
+    sessions = api.app.state.session_factory
+    context = TenantContext(user_id=owner.id, workspace_id=uuid.UUID(ws))
+    async with tenant_session(sessions, context) as s:
+        await s.execute(
+            text("UPDATE workspaces SET oversight_enabled = :on WHERE id = :ws"),
+            {"on": on, "ws": uuid.UUID(ws)},
+        )
+
+
 @pytest.fixture
 async def team(api: Api) -> Team:
+    """A workspace with every role, and oversight switched on by its Owner."""
     owner = await api.person("Owner")
     ws = (await api.ok("POST", "/workspaces", owner, {"name": "Flat 4B"}))["id"]
+    await set_oversight(api, ws, owner, True)
     people = {}
     for role, name in (
         ("admin", "Admin"),
@@ -707,6 +720,7 @@ async def test_ids_from_other_workspaces_and_groups_are_not_found(api: Api, team
     await add(api, team, group, team.owner, team.member)
     # The owner's other workspace, where they also run a group.
     elsewhere = (await api.ok("POST", "/workspaces", team.owner, {"name": "Office"}))["id"]
+    await set_oversight(api, elsewhere, team.owner, True)
     there = (
         await api.ok("POST", f"/workspaces/{elsewhere}/groups", team.owner, {"name": "Lunch"})
     )["id"]
@@ -774,6 +788,7 @@ async def test_categories_list_the_system_set_then_the_workspace_s_own(
 
     # Another workspace does not see them.
     elsewhere = (await api.ok("POST", "/workspaces", team.owner, {"name": "Office"}))["id"]
+    await set_oversight(api, elsewhere, team.owner, True)
     theirs = await api.ok("GET", f"/workspaces/{elsewhere}/categories", team.owner, limit=200)
     assert len(theirs["items"]) == 12
     outsider = await api.call("GET", f"{team.path}/categories", team.outsider)

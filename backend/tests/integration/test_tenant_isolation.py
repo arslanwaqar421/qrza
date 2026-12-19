@@ -621,6 +621,7 @@ async def test_every_table_has_rows_for_each_tenant(
         "recurring_expenses",
         "recurring_occurrences",
         "report_exports",
+        "audit_events",
     }
     for t in world.values():
         async with seed.connect() as conn:
@@ -1059,6 +1060,14 @@ INSERTS = {
     "report_exports": InsertCase(
         "INSERT INTO qrza.report_exports (workspace_id, scope, format, filters)"
         " VALUES (:ws, 'personal', 'csv', '{}')",
+        {"actor": DENIED, "workspace": DENIED},
+    ),
+    # Everything but an Owner's or Admin's own oversight read comes from the audit
+    # triggers; that read only in the current workspace, by its Owner or an Admin.
+    "audit_events": InsertCase(
+        "INSERT INTO qrza.audit_events (workspace_id, actor_user_id, actor_type, action,"
+        " entity_type, entity_id, summary) VALUES (:ws, :me, 'user', 'oversight.read',"
+        " 'workspace', :ws, 'Read with oversight')",
         {"actor": DENIED, "workspace": DENIED},
     ),
 }
