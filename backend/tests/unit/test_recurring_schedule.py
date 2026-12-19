@@ -110,3 +110,33 @@ def test_add_months_backwards_and_forwards() -> None:
     assert add_months(date(2027, 3, 31), -1) == date(2027, 2, 28)
     assert add_months(date(2027, 12, 15), 1) == date(2028, 1, 15)
     assert add_months(date(2027, 1, 31), 13) == date(2028, 2, 29)
+
+
+def test_once_has_a_single_occurrence_on_its_start() -> None:
+    start = date(2027, 3, 10)
+    once = Schedule("once", 1, start)
+    assert once.last == start
+    assert once.first_on_or_after(start - timedelta(days=3)) == start
+    assert once.is_occurrence(start)
+    assert not once.is_occurrence(start + timedelta(days=1))
+    assert not once.is_occurrence(start - timedelta(days=1))
+    assert not once.within_end(once.next_unskipped(start + timedelta(days=1), ()))
+    assert once.due(start, start + timedelta(days=5), skipped=set()) == [start]
+    assert once.due(start, start - timedelta(days=1), skipped=set()) == []
+    # Catch-up stays bounded: a date more than 30 days back is not posted.
+    late = start + timedelta(days=CATCH_UP_DAYS + 1)
+    assert once.due(start, late, skipped=set()) == []
+
+
+def test_once_has_nothing_after_its_start() -> None:
+    start = date(2027, 3, 10)
+    once = Schedule("once", 1, start)
+    after = start + timedelta(days=1)
+    # Any later day lands on the day after start, past its end, however far on.
+    for day in (after, start + timedelta(days=40), date(2030, 1, 1)):
+        assert once.first_on_or_after(day) == after
+        assert not once.within_end(once.first_on_or_after(day))
+    assert once.occurrence(0) == start
+    for n in (1, 5):
+        with pytest.raises(ValueError, match="single occurrence"):
+            once.occurrence(n)
