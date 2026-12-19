@@ -853,6 +853,36 @@ async def test_removing_someone_keeps_shared_links_but_not_for_them(
         assert (await api.accept(link["token"], newcomer)).status_code == 200
 
 
+async def test_a_removed_members_forwarded_link_still_works_for_other_accounts(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    """Intended since migration 0025: removing someone no longer revokes the
+    shared link they joined through, because everyone else still uses it. So a
+    copy they forward (or keep) works for any other account, a second account of
+    their own included; only their removed account is refused. Revoking the link
+    is the Owner's or Admin's way to stop it."""
+    guest = await api.person()
+    await verify(seed, guest)
+    link = (await api.invite(team.ws, team.owner, max_uses=5)).json()
+    assert (await api.accept(link["token"], guest)).status_code == 200
+    path = f"/workspaces/{team.ws}/members/{guest.id}"
+    assert (await api.call("DELETE", path, team.owner)).status_code == 204
+
+    refused = await api.accept(link["token"], guest)
+    assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
+    forwarded_to = await api.person()
+    await verify(seed, forwarded_to)
+    assert (await api.accept(link["token"], forwarded_to)).status_code == 200
+    assert (await api.call("GET", f"/workspaces/{team.ws}", forwarded_to)).status_code == 200
+
+    revoke = f"/workspaces/{team.ws}/invitations/{link['id']}/revoke"
+    assert (await api.call("POST", revoke, team.owner)).status_code in (200, 204)
+    late = await api.person()
+    await verify(seed, late)
+    refused = await api.accept(link["token"], late)
+    assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
+
+
 async def test_an_admin_removing_someone_revokes_their_admin_invitations_too(
     api: Api, team: Team, seed: AsyncEngine
 ) -> None:

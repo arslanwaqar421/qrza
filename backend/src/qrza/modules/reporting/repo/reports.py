@@ -21,6 +21,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # GROUPING(cur.month, cur.category_id) of each grouping set.
 BY_MONTH, BY_CATEGORY, TOTAL = 1, 2, 3
 
+# Longest any one report statement may run, in milliseconds. Report queries pay
+# for row-level security on every row they read, so a large workspace must not
+# hold a database connection (or a worker slot, for exports) for long.
+STATEMENT_TIMEOUT_MS = 15_000
+
 
 @dataclass(frozen=True, slots=True)
 class PaidShareRow:
@@ -140,6 +145,15 @@ _OPEN_BALANCES = text(
     " AND d.group_id IN (SELECT g.id FROM groups g"
     "  WHERE g.workspace_id = app.current_workspace())"
 )
+
+
+async def limit_statement_time(session: AsyncSession) -> None:
+    """Cap every statement of the rest of this transaction (``SET LOCAL``): a
+    statement that runs longer is cancelled with SQLSTATE 57014."""
+    await session.execute(
+        text("SELECT set_config('statement_timeout', :ms, true)"),
+        {"ms": str(STATEMENT_TIMEOUT_MS)},
+    )
 
 
 def _params(date_from: date, date_to: date, group_id: uuid.UUID | None) -> dict[str, Any]:

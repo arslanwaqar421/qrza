@@ -8,8 +8,6 @@ from typing import Any, Literal
 from qrza.modules.recurring.domain.schedule import Rule, Schedule
 
 Status = Literal["active", "paused", "ended"]
-# Templates that have not ended, per group.
-MAX_PER_GROUP = 50
 
 
 @dataclass(frozen=True, slots=True)

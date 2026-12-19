@@ -20,6 +20,7 @@ from qrza.core.db import TenantContext, tenant_session
 from qrza.core.storage import StorageError
 from qrza.modules.reporting.api import exports as exports_api
 from qrza.modules.reporting.public import ExportJob, build_export, fail_export
+from qrza.modules.reporting.repo import reports as report_queries
 from qrza.modules.reporting.service import exports as exports_service
 
 from ..unit.test_report_exports import check_pdf
@@ -608,3 +609,151 @@ async def test_inserts_get_server_made_values(
     with pytest.raises(DBAPIError) as caught:  # reports have no user: nothing here for them
         await run(readonly_sessions, "SELECT id FROM report_exports", user=team.viewer.id)
     assert denied(caught)
+
+
+async def test_a_ready_export_has_no_link_once_access_is_lost(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    group = await scenario(api, team)
+    whole = await requested(
+        api, team, fakes, team.admin, scope="workspace", format="csv", oversight=True
+    )
+    theirs = await requested(
+        api, team, fakes, team.admin, scope="group", group_id=group, format="pdf", oversight=True
+    )
+    for job in (whole, theirs):
+        assert await build_export(app_sessions, fakes.storage, job) == "ready"
+        assert (await status(api, team, team.admin, job))["download_url"] is not None
+
+    await api.ok("PATCH", f"{team.path}/members/{team.admin.id}", team.owner, {"role": "member"})
+    assert codes(
+        await api.call("GET", f"{team.path}/reports/workspace", team.admin, oversight="true")
+    ) == [(403, "forbidden")]
+    for job in (whole, theirs):
+        found = await status(api, team, team.admin, job)
+        assert (found["status"], found["error_code"]) == ("failed", "access_lost")
+        assert (found["download_url"], found["download_expires_at"]) == (None, None)
+
+    # Promoted again, the file is theirs to download again.
+    await api.ok("PATCH", f"{team.path}/members/{team.admin.id}", team.owner, {"role": "admin"})
+    assert (await status(api, team, team.admin, whole))["download_url"] is not None
+
+
+async def test_a_ready_group_export_has_no_link_after_leaving_the_group(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    group = await create_group(api, team, team.member, "Weekend")
+    await add(api, team, group, team.member, team.other)
+    job = await requested(api, team, fakes, team.other, scope="group", group_id=group, format="csv")
+    mine = await requested(api, team, fakes, team.other, scope="personal", format="csv")
+    for built in (job, mine):
+        assert await build_export(app_sessions, fakes.storage, built) == "ready"
+    assert (await status(api, team, team.other, job))["download_url"] is not None
+
+    left = await api.call("POST", f"{team.path}/groups/{group}/leave", team.other)
+    assert left.status_code == 204, left.text
+    found = await status(api, team, team.other, job)
+    assert (found["status"], found["error_code"], found["download_url"]) == (
+        "failed",
+        "access_lost",
+        None,
+    )
+    # Their personal export does not depend on the group.
+    assert (await status(api, team, team.other, mine))["download_url"] is not None
+
+
+@dataclass
+class BrokenQueue:
+    async def enqueue(self, job: ExportJob) -> None:
+        raise ConnectionError("broker down")
+
+
+async def test_an_export_whose_build_cannot_be_queued_fails_and_frees_its_slot(
+    api: Api, team: Team, fakes: Fakes
+) -> None:
+    api.app.state.export_builds = BrokenQueue()
+    ids = []
+    for _ in range(3):
+        response = await ask(api, team, team.member, scope="personal", format="csv")
+        assert response.status_code == 202, response.text
+        ids.append(response.json()["export_id"])
+    for export_id in ids:
+        found = await api.ok("GET", f"{team.path}/exports/{export_id}", team.member)
+        assert (found["status"], found["error_code"]) == ("failed", "build_failed")
+        assert found["download_url"] is None
+    # None of them holds one of the three open slots.
+    api.app.state.export_builds = fakes.queue
+    await requested(api, team, fakes, team.member, scope="personal", format="csv")
+
+
+async def test_a_csv_export_neutralises_text_that_looks_like_a_number(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    numeric = await api.person("-5.00")
+    await api.join(team.ws, team.owner, numeric, "member")
+    group = await create_group(api, team, team.member, "Flat")
+    await add(api, team, group, team.member, numeric)
+    m = team.member
+    await created(api, team, group, m, expense({m: "10.00"}, [m, numeric], "10.00", TODAY, FOOD))
+    job = await requested(api, team, fakes, m, scope="group", group_id=group, format="csv")
+    assert await build_export(app_sessions, fakes.storage, job) == "ready"
+    people = table(csv_rows(fakes.storage.objects[key(team, job, "csv")].data), "People")
+    # The name is quoted; the server-written amount -5.00 stays a number.
+    assert ["'-5.00", "0.00", "5.00", "-5.00"] in people
+    assert ["Member", "10.00", "5.00", "5.00"] in people
+
+
+async def test_an_export_whose_report_runs_out_of_time_fails(
+    api: Api,
+    team: Team,
+    fakes: Fakes,
+    app_sessions: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job = await requested(api, team, fakes, team.member, scope="personal", format="csv")
+
+    async def slow(session: Any, *args: Any, **kwargs: Any) -> Any:
+        await session.execute(text("SELECT pg_sleep(2)"))
+        raise AssertionError("the statement should have been cancelled")
+
+    monkeypatch.setattr(report_queries, "STATEMENT_TIMEOUT_MS", 100)
+    monkeypatch.setattr(report_queries, "my_paid_share", slow)
+    assert await build_export(app_sessions, fakes.storage, job) == "failed"
+    assert fakes.storage.objects == {}
+    found = await status(api, team, team.member, job)
+    assert (found["status"], found["error_code"]) == ("failed", "report_timeout")
+
+
+async def test_reports_have_indexes_for_their_workspace_wide_reads(seed: AsyncEngine) -> None:
+    async with seed.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'qrza'"
+                " AND indexname IN ('ix_expenses_workspace_date',"
+                " 'ix_settlements_payer_completed', 'ix_settlements_recipient_completed')"
+            )
+        )
+        found = {row.indexname: row.indexdef for row in rows}
+        assert (
+            "(workspace_id, expense_date) WHERE (status = 'active'::text)"
+            in (found["ix_expenses_workspace_date"])
+        )
+        assert (
+            "(workspace_id, payer_user_id, completed_at)"
+            in (found["ix_settlements_payer_completed"])
+        )
+        assert (
+            "(workspace_id, recipient_user_id, completed_at)"
+            in (found["ix_settlements_recipient_completed"])
+        )
+        await conn.execute(text("SET LOCAL enable_seqscan = off"))
+        plan = (
+            await conn.execute(
+                text(
+                    "EXPLAIN SELECT count(*) FROM qrza.expenses e WHERE e.workspace_id = :ws"
+                    " AND e.status = 'active' AND e.expense_date BETWEEN :a AND :b"
+                ),
+                {"ws": uuid.uuid4(), "a": EARLIER, "b": TODAY},
+            )
+        ).scalars()
+        assert "ix_expenses_workspace_date" in "\n".join(plan)

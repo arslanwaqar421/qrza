@@ -14,7 +14,8 @@ dates ``from`` to ``to`` (default: the last 366 days; at most 366 days):
   ``?oversight=true``.
 
 Reports read under the caller's row-level security like every other read.
-They are heavy, so they share one per-user rate limit, and are never cached.
+They are heavy, so they share one per-user rate limit, are never cached, and
+each statement has a time limit: one that runs out answers 503 ``report_timeout``.
 The default ``to`` is today in Asia/Karachi (see ``domain.reports``).
 """
 
@@ -127,7 +128,10 @@ async def personal_report(
     date_to: To = None,
 ) -> PersonalReportResponse:
     period = await _start(request, response, scope.user_id, (date_from, date_to))
-    found = await reports.personal(scope, period)
+    try:
+        found = await reports.personal(scope, period)
+    except ReportError as error:
+        raise _api_error(error) from None
     currency = found.currency
     spending = found.spending
     return PersonalReportResponse.model_validate(
@@ -171,7 +175,7 @@ async def group_report(
     period = await _start(request, response, scope.user_id, (date_from, date_to))
     try:
         found = await reports.group(scope, group_id, period, oversight=oversight)
-    except GroupsError as error:
+    except (ReportError, GroupsError) as error:
         raise _api_error(error) from None
     currency = found.currency
     return GroupReportResponse.model_validate(

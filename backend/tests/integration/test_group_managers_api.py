@@ -29,9 +29,22 @@ async def manages(api: Api, team: Team, group: str, who: Person) -> bool:
     return response.status_code == 200 and bool(response.json()["is_manager"])
 
 
+async def provenance(app_sessions: Sessions, team: Team, group: str) -> tuple[str, uuid.UUID]:
+    """How the Owner's participation in ``group`` came about, read as the Owner."""
+    [row] = await run(
+        app_sessions,
+        "SELECT joined_via, added_by FROM group_participants WHERE group_id = :g AND user_id = :o",
+        user=team.owner.id,
+        workspace=team.id,
+        g=uuid.UUID(group),
+        o=team.owner.id,
+    )
+    return row.joined_via, row.added_by
+
+
 @pytest.mark.parametrize("how", ["leaves", "removed", "demoted"])
 async def test_a_group_left_without_a_manager_goes_to_the_owner(
-    api: Api, team: Team, how: str
+    api: Api, team: Team, app_sessions: Sessions, how: str
 ) -> None:
     group = await create_group(api, team, team.member)
     await add(api, team, group, team.member, team.other, team.viewer)
@@ -50,6 +63,8 @@ async def test_a_group_left_without_a_manager_goes_to_the_owner(
     assert await manages(api, team, group, team.owner)
     people = await participants(api, team, group, team.other)
     assert people[str(team.owner.id)] == "manager"
+    # Recorded as a handover to the Owner, not as an addition by whoever caused it.
+    assert await provenance(app_sessions, team, group) == ("handover", team.owner.id)
     # The Owner can manage it now: add someone, then hand it on and leave.
     await add(api, team, group, team.owner, team.admin)
     base = f"{team.path}/groups/{group}"
@@ -92,7 +107,7 @@ async def test_an_archived_group_is_handed_over_too(api: Api, team: Team) -> Non
 
 
 async def test_an_owner_who_had_left_the_group_comes_back_to_manage_it(
-    api: Api, team: Team
+    api: Api, team: Team, app_sessions: Sessions
 ) -> None:
     group = await create_group(api, team, team.member)
     await add(api, team, group, team.member, team.owner, team.other)
@@ -102,6 +117,9 @@ async def test_an_owner_who_had_left_the_group_comes_back_to_manage_it(
     path = f"{team.path}/members/{team.member.id}"
     assert (await api.call("DELETE", path, team.owner)).status_code == 204
     assert await manages(api, team, group, team.owner)
+    # The row made active again keeps its first provenance: participant history
+    # does not change (the audit log records the handover itself).
+    assert await provenance(app_sessions, team, group) == ("direct", team.member.id)
 
 
 async def test_handover_participations_are_out_of_reach_outside_the_trigger(
@@ -111,19 +129,25 @@ async def test_handover_participations_are_out_of_reach_outside_the_trigger(
     adding themselves to a group they cannot see."""
     group = await create_group(api, team, team.member)
     await add(api, team, group, team.member, team.other)
-    for who in (team.owner, team.admin):
+    for who, via, by in (
+        (team.owner, "direct", team.owner),
+        (team.admin, "direct", team.admin),
+        (team.owner, "handover", team.owner),
+        (team.admin, "handover", team.owner),
+    ):
         with pytest.raises(DBAPIError):
             await run(
                 app_sessions,
                 "INSERT INTO group_participants (workspace_id, group_id, user_id,"
                 " participant_type, added_by, joined_via)"
-                " VALUES (:ws, :g, :o, 'member', :me, 'direct')",
+                " VALUES (:ws, :g, :o, 'member', :by, :via)",
                 user=who.id,
                 workspace=team.id,
                 ws=team.id,
                 g=uuid.UUID(group),
                 o=team.owner.id,
-                me=who.id,
+                by=by.id,
+                via=via,
             )
     for fn in (
         f"app.group_lacks_manager('{group}')",

@@ -16,12 +16,15 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-# Only while the user is an active member of the notification's workspace, or an
-# external participant in one of its groups: someone removed (or who left) sees
-# none of its notifications, until they rejoin.
+# Only while the user is an active member of the notification's workspace, or,
+# for a notification about a group, an active external participant in that very
+# group: someone removed (or who left) sees none of its notifications until they
+# rejoin, and coming back as an external in one group shows that group's alone.
+# ``data`` is written only by the notify_* triggers (qrza_app may update read_at
+# and sent_at alone), and its group_id comes from a uuid column.
 _IN_MY_WORKSPACE = (
     "(n.workspace_id IS NULL OR app.is_active_member(n.workspace_id, n.user_id)"
-    " OR app.takes_part_in_workspace(n.workspace_id))"
+    " OR app.is_external_participant(n.workspace_id, CAST(n.data->>'group_id' AS uuid)))"
 )
 # A category the user turned off for in_app stays out of the inbox and the count.
 _SHOWN = (
@@ -183,7 +186,7 @@ async def caused(session: AsyncSession) -> list[tuple[uuid.UUID, uuid.UUID]]:
 async def own(session: AsyncSession, notification_id: uuid.UUID) -> NotificationRow | None:
     """One of the caller's notifications, whatever their in_app preference; None
     once they are neither an active member of its workspace nor an active
-    participant in one of its groups."""
+    external participant in the group it is about."""
     result = await session.execute(
         text(
             f"SELECT {_COLUMNS} FROM notifications n"  # noqa: S608
@@ -196,19 +199,33 @@ async def own(session: AsyncSession, notification_id: uuid.UUID) -> Notification
     return None if r is None else _row(r)
 
 
-async def has_recent_like(
+async def mark_sent(session: AsyncSession, notification_id: uuid.UUID) -> None:
+    """Record that delivery sent one of the caller's notifications (keeping the
+    first time)."""
+    await session.execute(
+        text(
+            "UPDATE notifications n SET sent_at = coalesce(n.sent_at, now())"
+            " WHERE n.id = :id AND n.user_id = app.current_user_id()"
+        ),
+        {"id": notification_id},
+    )
+
+
+async def has_recent_sent_like(
     session: AsyncSession, note: NotificationRow, window_seconds: int
 ) -> bool:
     """Whether the caller has another notification of ``note``'s category about
-    the same entity, created in the ``window_seconds`` before it."""
+    the same entity, made before it (by time, then id, so of two made at the
+    same moment only the later one waits) within ``window_seconds``, that
+    delivery actually sent."""
     if note.entity_type is None or note.entity_id is None:
         return False
     result = await session.execute(
         text(
             "SELECT EXISTS (SELECT 1 FROM notifications n"
-            " WHERE n.user_id = app.current_user_id() AND n.id <> :id"
+            " WHERE n.user_id = app.current_user_id() AND n.sent_at IS NOT NULL"
             " AND n.category = :category AND n.entity_type = :type AND n.entity_id = :entity"
-            " AND n.created_at <= :at"
+            " AND (n.created_at, n.id) < (CAST(:at AS timestamptz), CAST(:id AS uuid))"
             " AND n.created_at > CAST(:at AS timestamptz) - make_interval(secs => :window))"
         ),
         {
