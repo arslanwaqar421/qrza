@@ -107,6 +107,35 @@ export async function signOut(): Promise<void> {
   if (!response.ok) throw await toError(response);
 }
 
+/** Create an account and sign in (the API mails a verification link). */
+export async function signUp(email: string, password: string, displayName: string): Promise<Account> {
+  const response = await send("/api/session/register", "POST", {
+    body: { email, password, display_name: displayName },
+  });
+  if (!response.ok) throw await toError(response);
+  return ((await response.json()) as { user: Account }).user;
+}
+
+/** Mail the signed-in user a new verification link. */
+export async function resendVerification(): Promise<void> {
+  const response = await send("/api/session/resend-verification", "POST");
+  if (!response.ok) throw await toError(response);
+}
+
+/** The calls a visitor makes with no session, from a mailed link or the sign-in page. */
+export type PublicAction = "verify-email" | "forgot-password" | "reset-password" | "group-invitation-preview";
+
+/**
+ * Call one of those through the admin server. The token or email goes in the
+ * POST body only. Throws ApiError for any non-2xx answer.
+ */
+export async function publicCall<T = void>(action: PublicAction, body: Record<string, string>): Promise<T> {
+  const response = await send(`/api/public/${action}`, "POST", { body });
+  if (!response.ok) throw await toError(response);
+  if (response.status === 204 || response.status === 202) return undefined as T;
+  return (await response.json()) as T;
+}
+
 /** A same-site path to return to after signing in, or "/" for anything else. */
 export function safeNextPath(value: string | null | undefined): string {
   if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return "/";
@@ -132,12 +161,19 @@ export function describeError(error: unknown): string {
     expense_reversed: "This expense has already been reversed.",
     settlement_exceeds_outstanding: "That's more than is still owed, counting payments waiting for confirmation.",
     settlement_not_pending: "This payment has already been answered or cancelled.",
-    debt_not_open: "This debt is already settled.",
+    debt_not_open: "This debt is already settled, written off or replaced.",
+    pending_settlements_exist: "A payment on this debt is waiting for an answer. Confirm, reject or cancel it first.",
     debt_not_found: "That debt doesn't exist or you can't see it.",
     invalid_settlement: "That payment isn't valid for this debt.",
     not_settlement_recipient: "Only the person receiving this payment can answer it.",
     not_settlement_payer: "Only the person who recorded this payment can cancel it.",
     idempotency_key_reused: "An earlier try was already recorded with other details. Check the payments first.",
+    token_invalid: "This link is invalid or has expired.",
+    invitation_invalid: "This invitation is no longer valid. Ask for a new one.",
+    email_not_verified: "Verify your email address first, then answer the invitation.",
+    invitation_email_mismatch: "This invitation was sent to a different email address than the one you're signed in with.",
+    already_workspace_member: "You're already a member of this workspace, so you can be added to the group directly.",
+    email_unavailable: "This email cannot be used to create an account.",
   };
   return messages[error.code] ?? error.detail ?? "Something went wrong. Try again.";
 }

@@ -58,3 +58,14 @@ describe("SignInForm", () => {
     expect(replace).not.toHaveBeenCalled();
   });
 });
+
+describe("SignInForm links", () => {
+  it("links to forgot password and to sign-up with the same next page", () => {
+    search = "next=%2Fgroup-invite";
+    render(<SignInForm />);
+    expect(screen.getByRole("link", { name: "Forgot your password?" }).getAttribute("href")).toBe("/forgot-password");
+    expect(screen.getByRole("link", { name: "Create an account" }).getAttribute("href")).toBe(
+      "/sign-up?next=%2Fgroup-invite",
+    );
+  });
+});
