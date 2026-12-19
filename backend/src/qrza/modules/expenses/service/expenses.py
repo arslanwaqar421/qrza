@@ -18,6 +18,7 @@ from sqlalchemy.exc import DBAPIError
 from qrza.core.db import db_constraint
 from qrza.core.money import Money, MoneyError, currency_exponent, scaled_integer
 from qrza.core.paging import split_page
+from qrza.modules.attachments.public import expense_attachments
 from qrza.modules.debts.public import AllocationError, Debt, allocate_debts
 from qrza.modules.expenses.domain.drafts import ExpenseDraft
 from qrza.modules.expenses.domain.errors import (
@@ -226,6 +227,7 @@ async def _detail(scope: WorkspaceScope, expense_id: uuid.UUID) -> ExpenseDetail
             for d in debts
         ],
         has_settlements=await reads.has_settlements(session, expense_id),
+        attachments=await expense_attachments(session, expense_id),
     )
 
 
@@ -252,6 +254,15 @@ async def preview_split(
     except (SplitError, AllocationError, MoneyError) as exc:
         raise InvalidExpenseError(str(exc)) from exc
     return SplitPreview(shares, debts)
+
+
+async def validate_expense(scope: WorkspaceScope, group_id: uuid.UUID, draft: ExpenseDraft) -> None:
+    """Refuse ``draft`` as ``create_expense`` would, save its date, without posting it."""
+    _require_role(scope, _CREATOR_ROLES)
+    await writable_group(scope, group_id)
+    await preview_split(scope, group_id, draft)
+    if not await reads.category_usable(scope.session, draft.category_id):
+        raise InvalidExpenseError("unknown category or person")
 
 
 @dataclass(frozen=True, slots=True)

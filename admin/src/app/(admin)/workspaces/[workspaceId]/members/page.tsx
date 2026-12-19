@@ -12,10 +12,13 @@ import type { Member, Page, WorkspaceRole } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
+import { OwnershipOffer } from "../ownership";
+
 export default function MembersPage() {
   const { workspace } = useWorkspace();
   const account = useAccount();
-  const { load, reload } = useLoad<Page<Member>>(`/workspaces/${workspace.id}/members?limit=200`);
+  // Read again when the user's role changes (accepting ownership changes two roles).
+  const { load, reload, answers } = useLoad<Page<Member>>(`/workspaces/${workspace.id}/members?limit=200`, workspace.role);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -113,6 +116,7 @@ export default function MembersPage() {
         </table>
       )}
       {load.state === "ready" && load.data.next_offset !== null && <p className="muted">Showing the first 200.</p>}
+      <OwnershipOffer members={load} membersRead={answers} />
       {canLeaveWorkspace(workspace) && <LeaveWorkspace />}
     </section>
   );

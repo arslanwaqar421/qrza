@@ -10,6 +10,7 @@ import type { Workspace } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { WorkspaceContext } from "@/lib/client/workspace";
 
+import { OwnershipOfferNotice } from "./ownership";
 import { workspaceTabs } from "./tabs";
 
 export default function WorkspaceLayout({ children }: { children: ReactNode }) {
@@ -44,6 +45,7 @@ export default function WorkspaceLayout({ children }: { children: ReactNode }) {
             );
           })}
         </nav>
+        <OwnershipOfferNotice />
         {children}
       </div>
     </WorkspaceContext.Provider>

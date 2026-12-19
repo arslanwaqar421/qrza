@@ -36,7 +36,7 @@ docker compose up --build
 
 On start, the one-off `migrate` service creates the database roles
 (`qrza.cli bootstrap-db`), runs `alembic upgrade head` and creates the storage
-bucket; then `api`, `worker` and `beat` start. The API reloads when
+bucket; then `api`, `worker`, `report-worker` and `beat` start. The API reloads when
 you edit files under `backend/src`.
 
 Stop with `docker compose down` (add `-v` to wipe the database and files).
@@ -60,6 +60,25 @@ defaults to `local`. Staging and production also need, among others:
   more than an hour ahead is refused at startup.
 - `QRZA_REDIS_URL` with a password (`redis://:password@host:6379/0`).
 - `QRZA_S3_ACCESS_KEY`, `QRZA_S3_SECRET_KEY`: the local defaults are refused.
+- `QRZA_S3_PUBLIC_URL`: the https base (scheme, host, port) of object storage
+  as phones and browsers reach it, used in the presigned upload and download
+  URLs. Leave it unset when `QRZA_S3_ENDPOINT_URL` is itself that https address;
+  set it when the API reaches storage at an internal address. The bucket's
+  CORS must allow the admin origin to POST uploads from a browser. The URL
+  must be https when deployed (staging and production refuse anything else). The
+  reverse proxy in front of RustFS should add `X-Content-Type-Options: nosniff`
+  to every response, so browsers never guess a download's type. Clients
+  upload under `uploads/` and the worker copies each file out of there before
+  checking it; the `report-worker` writes report exports under `exports/`.
+  `python -m qrza.cli bootstrap-storage` sets lifecycle rules that expire
+  `uploads/` and `exports/` after a day (if the storage does not support
+  lifecycle rules it logs a warning, and leftovers must be cleaned by hand).
+  Known follow-up: expired or never-completed upload rows in `qrza.files` are
+  not deleted yet; no maintenance job removes them.
+  Known limitation of report exports: PDFs use a built-in Latin-1 font
+  (Courier) with nothing embedded, so Urdu and other non-Latin names print as
+  `?` there. CSV exports keep full Unicode (UTF-8 with a byte order mark, so
+  Excel reads Urdu correctly).
 - `QRZA_TRUSTED_PROXY_IPS`: the reverse proxies (addresses or networks, comma
   separated) whose `X-Forwarded-For` gunicorn trusts. Empty trusts none; `*` is
   refused.
@@ -95,7 +114,7 @@ Code lives in `backend/src/qrza`:
   Each has `api/`, `service/`, `domain/` and `repo/` layers and a `public.py`,
   the only file other modules may import.
 - `health/`: `GET /health` and `GET /health/ready`.
-- `worker.py`: the Celery app used by the `worker` and `beat` containers.
+- `worker.py`: the Celery app used by the `worker`, `report-worker` and `beat` containers.
 - `cli.py`: operational commands, for example `python -m qrza.cli bootstrap-storage`.
 
 Errors follow RFC 9457 Problem Details (`application/problem+json`) with a stable

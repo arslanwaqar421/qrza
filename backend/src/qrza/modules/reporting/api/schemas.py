@@ -1,0 +1,136 @@
+"""Report responses. Amounts are decimal text in the workspace currency, signed
+where they are a net."""
+
+import uuid
+from datetime import date, datetime
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+
+
+class CategoryRef(BaseModel):
+    id: uuid.UUID
+    name: str | None
+
+
+class PersonRef(BaseModel):
+    id: uuid.UUID
+    display_name: str | None
+
+
+class PaidShareResponse(BaseModel):
+    paid: str
+    share: str
+    net: str
+
+
+class MonthPaidShare(PaidShareResponse):
+    month: str = Field(description="YYYY-MM")
+
+
+class CategoryPaidShare(PaidShareResponse):
+    category: CategoryRef
+
+
+class PersonPaidShare(PaidShareResponse):
+    person: PersonRef
+
+
+class SpentResponse(BaseModel):
+    expense_count: int
+    amount: str
+
+
+class MonthSpent(SpentResponse):
+    month: str = Field(description="YYYY-MM")
+
+
+class CategorySpent(SpentResponse):
+    category: CategoryRef
+
+
+class SettledResponse(BaseModel):
+    paid: str
+    received: str
+
+
+class OutstandingResponse(BaseModel):
+    owed_to_me: str
+    i_owe: str
+    net: str
+
+
+class _Report(BaseModel):
+    date_from: date = Field(serialization_alias="from")
+    date_to: date = Field(serialization_alias="to")
+    currency: str
+
+
+class PersonalReportResponse(_Report):
+    totals: PaidShareResponse
+    by_month: list[MonthPaidShare]
+    by_category: list[CategoryPaidShare]
+    settled: SettledResponse = Field(description="Payments completed in the period")
+    outstanding: OutstandingResponse = Field(description="Open now, netted per person")
+
+
+class GroupReportResponse(_Report):
+    group_id: uuid.UUID
+    totals: SpentResponse
+    by_month: list[MonthSpent]
+    by_category: list[CategorySpent]
+    people: list[PersonPaidShare]
+
+
+class WorkspaceReportResponse(_Report):
+    totals: SpentResponse
+    by_month: list[MonthSpent]
+    by_category: list[CategorySpent]
+    open_balances: str = Field(description="Outstanding on open debts of these groups")
+
+
+class ExportFilters(BaseModel):
+    """What to export: ``group_id`` for, and only for, a group export; the
+    period as for the report; ``oversight`` as for the group and workspace
+    reports (a personal export never uses it)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    group_id: uuid.UUID | None = None
+    date_from: date | None = Field(default=None, alias="from")
+    date_to: date | None = Field(default=None, alias="to")
+    oversight: StrictBool = False
+
+
+class ExportRequest(BaseModel):
+    """A report to export (API spec 11.3); ``filters`` may be left out."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    scope: Literal["personal", "group", "workspace"]
+    format: Literal["csv", "pdf"]
+    filters: ExportFilters = Field(default_factory=ExportFilters)
+
+    @model_validator(mode="after")
+    def _matches_scope(self) -> Self:
+        if (self.scope == "group") != (self.filters.group_id is not None):
+            raise ValueError("filters.group_id goes with a group export, and only with one")
+        if self.scope == "personal" and self.filters.oversight:
+            raise ValueError("a personal export never uses oversight")
+        return self
+
+
+class ExportCreated(BaseModel):
+    export_id: uuid.UUID
+
+
+class ExportResponse(BaseModel):
+    id: uuid.UUID
+    scope: str
+    format: str
+    status: str = Field(description="queued, running, ready, failed, or expired")
+    created_at: datetime
+    finished_at: datetime | None
+    error_code: str | None
+    download_url: str | None = Field(default=None, description="Valid 5 minutes")
+    download_expires_at: datetime | None = None

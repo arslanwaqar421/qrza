@@ -14,7 +14,7 @@ else gets the same 404 as for a workspace that does not exist):
   completes it at once.
 - ``GET /settlements`` lists what the caller can see, newest first (their own,
   and those of groups they take part in); ``role`` narrows to the caller's side.
-  ``GET /settlements/{id}`` adds the status history.
+  ``GET /settlements/{id}`` adds the status history and the attached proof.
 - ``POST /settlements/{id}/confirm`` and ``/reject`` are for the recipient,
   ``/cancel`` for whoever recorded it, all only while it is pending and never
   for a Viewer.
@@ -33,6 +33,7 @@ from qrza.core.errors import ApiError
 from qrza.core.money import Money, MoneyError
 from qrza.core.paging import Limit, Offset
 from qrza.core.rate_limit import RateRule, enforce
+from qrza.modules.attachments.public import attachment_response
 from qrza.modules.groups.public import GroupsError
 from qrza.modules.settlements.api.schemas import (
     MoneyResponse,
@@ -173,7 +174,9 @@ async def get_settlement(
     oversight: Oversight = False,
 ) -> SettlementDetailResponse:
     try:
-        found, changes = await settlements.get_settlement(scope, settlement_id, oversight=oversight)
+        found, changes, proof = await settlements.get_settlement(
+            scope, settlement_id, oversight=oversight
+        )
     except (SettlementError, GroupsError) as error:
         raise _api_error(error) from None
     response.headers["Cache-Control"] = _NO_STORE
@@ -190,6 +193,7 @@ async def get_settlement(
                 )
                 for c in changes
             ],
+            "attachments": [attachment_response(a) for a in proof],
         }
     )
 

@@ -343,3 +343,31 @@ async def settle(
         key=key or str(uuid.uuid4()),
     )
     return rows[0]
+
+
+# ---------------------------------------------------------------- files
+
+
+async def ready_file(
+    s: AsyncSession, workspace: uuid.UUID, purpose: str = "expense_receipt"
+) -> uuid.UUID:
+    """Upload, complete and mark ready a file as the session's user, the way the
+    worker's check does (the session must already carry the tenant context)."""
+    file_id = (
+        await s.execute(
+            text(
+                "INSERT INTO qrza.files (workspace_id, purpose, content_type, size_bytes)"
+                " VALUES (:ws, :purpose, 'image/png', 100) RETURNING id"
+            ),
+            {"ws": workspace, "purpose": purpose},
+        )
+    ).scalar_one()
+    await s.execute(
+        text("UPDATE qrza.files SET status = 'uploaded' WHERE id = :id"), {"id": file_id}
+    )
+    await s.execute(text("SELECT set_config('app.file_check', 'on', true)"))
+    await s.execute(
+        text("UPDATE qrza.files SET status = 'ready', actual_size_bytes = 100 WHERE id = :id"),
+        {"id": file_id},
+    )
+    return uuid.UUID(str(file_id))

@@ -13,6 +13,7 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from qrza.core.text import clean_multiline, clean_text
+from qrza.modules.attachments.public import AttachmentResponse
 from qrza.modules.expenses.domain.drafts import DESCRIPTION_MAX, REASON_MAX, TITLE_MAX
 
 # API spec 8.2: 1 to 50 people sharing, 1 to 10 payers.
@@ -100,14 +101,19 @@ class LedgerBody(_Body):
         return self
 
 
-class ExpenseBody(LedgerBody):
+class ExpenseFields(LedgerBody):
+    """An expense without its date: also the template of a recurring expense."""
+
     title: str = Field(min_length=1, max_length=TITLE_MAX)
     description: str | None = Field(default=None, max_length=DESCRIPTION_MAX)
     category_id: uuid.UUID
-    expense_date: date
 
     _clean_title = field_validator("title", mode="before")(clean_text)
     _clean_description = field_validator("description", mode="before")(clean_multiline)
+
+
+class ExpenseBody(ExpenseFields):
+    expense_date: date
 
 
 class CreateExpenseRequest(ExpenseBody):
@@ -197,7 +203,7 @@ class ExpenseResponse(ExpenseSummaryResponse):
         description="Money has moved against this expense (a settlement or write-off), "
         "so it can no longer be edited or reversed"
     )
-    attachments: list[uuid.UUID] = Field(default_factory=list)
+    attachments: list[AttachmentResponse]
 
 
 class ExpenseListResponse(BaseModel):

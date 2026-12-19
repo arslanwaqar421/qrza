@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from qrza.core.db import db_constraint, db_message, sqlstate
 from qrza.core.money import Money, MoneyError, currency_exponent, scaled_integer
 from qrza.core.paging import split_page
+from qrza.modules.attachments.public import Attachment, settlement_attachments
 from qrza.modules.groups.public import oversight_reading
 from qrza.modules.settlements.domain.errors import (
     DebtNotFoundError,
@@ -178,16 +179,19 @@ async def record(scope: WorkspaceScope, new: NewSettlement, key: str) -> Recorde
 
 async def get_settlement(
     scope: WorkspaceScope, settlement_id: uuid.UUID, *, oversight: bool = False
-) -> tuple[Settlement, list[StatusChange]]:
+) -> tuple[Settlement, list[StatusChange], list[Attachment]]:
+    """The settlement, its status history and its attached proof."""
     async with oversight_reading(scope, oversight):
         row = await repo.get(scope.session, settlement_id)
         if row is None:
             raise SettlementNotFoundError()
         changes = await repo.history(scope.session, settlement_id)
-    return _settlement(row), [
+        proof = await settlement_attachments(scope.session, settlement_id)
+    history = [
         StatusChange(c.from_status, c.to_status, c.actor_user_id, c.note, c.created_at)
         for c in changes
     ]
+    return _settlement(row), history, proof
 
 
 async def list_settlements(

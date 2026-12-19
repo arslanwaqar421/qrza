@@ -32,6 +32,7 @@ from .helpers import (
     make_user,
     make_workspace,
     post_expense,
+    ready_file,
     revise,
     run,
     settle,
@@ -70,6 +71,10 @@ DEFINER_EXECUTE = {
     "app.group_is_writable": "Policies and guards: a group of this workspace is not archived.",
     "app.workspace_is_writable": "Policies and guards: this workspace is not archived.",
     "app.group_profiles": "Co-participants' id and display_name, for groups the caller can see.",
+    "app.workspace_file_bytes": (
+        "Upload quota: one total of the current workspace's live file sizes, for its"
+        " Owners, Admins and Members only; no row or uploader."
+    ),
     "app.current_user_profile": "The caller's own profile, which column privileges hide.",
     "app.membership_ended": (
         "Participant policies, from a trigger only: someone's membership of the current"
@@ -107,6 +112,10 @@ DEFINER_EXECUTE = {
         "Inviting, from the invitation guard only, for Owners and Admins of the current"
         " workspace: an email belongs to one of its active members."
     ),
+    "app.is_external_participant": (
+        "Inbox and delivery: the caller actively takes part in that group of that workspace"
+        " as an external, so they see their own notifications about that group alone."
+    ),
     "app.group_roster": (
         "Names and derived roles of a visible group's active participants, so an external"
         " participant sees the list members see."
@@ -132,10 +141,20 @@ DEFINER_EXECUTE = {
         "Email verification and password reset: the active user a live single-use token"
         " the caller holds belongs to, before any user is known; nothing else about it."
     ),
+    "app.due_recurring_expenses": (
+        "The scheduler, before any user is known: the id, workspace and creator of each"
+        " active recurring expense due by today; read-only, no other column. Each one is"
+        " then posted as its creator, in its workspace, under RLS."
+    ),
+    "app.recurring_workspace_full": (
+        "The recurring expense guard: whether the current workspace holds its most"
+        " recurring expenses that have not ended; yes or no, nothing else."
+    ),
 }
 # Reports have no user and never sign anyone in.
 NOT_FOR_REPORTS = {
     "app.is_active_member",
+    "app.workspace_file_bytes",
     "app.membership_ended",
     "app.invitation_acceptable",
     "app.invitation_accepted_now",
@@ -148,10 +167,13 @@ NOT_FOR_REPORTS = {
     "app.group_invitation_accepted_now",
     "app.workspace_member_email",
     "app.group_roster",
+    "app.is_external_participant",
     "app.current_user_profile",
     "app.auth_user_for_login",
     "app.auth_session_for_refresh",
     "app.auth_token_owner",
+    "app.due_recurring_expenses",
+    "app.recurring_workspace_full",
 }
 
 
@@ -387,6 +409,7 @@ class Tenant:
     settlement: uuid.UUID
     edited: uuid.UUID  # an expense at revision 2 with nothing settled
     edited_revision: uuid.UUID  # its current revision
+    recurring: uuid.UUID  # the owner's monthly template (never due), linked to ``expense``
 
     @property
     def users(self) -> list[uuid.UUID]:
@@ -427,6 +450,10 @@ OWNER_ROWS = (
     "INSERT INTO qrza.ownership_transfers (id, workspace_id, from_user_id, to_user_id,"
     " expires_at) VALUES (gen_random_uuid(), :ws, :me, :ali, now() + interval '7 days')",
     "UPDATE qrza.ownership_transfers SET status = 'cancelled' WHERE workspace_id = :ws",
+    "INSERT INTO qrza.files (workspace_id, purpose, content_type, size_bytes)"
+    " VALUES (:ws, 'expense_receipt', 'image/jpeg', 1024)",
+    "INSERT INTO qrza.report_exports (workspace_id, scope, format, filters)"
+    " VALUES (:ws, 'workspace', 'pdf', '{\"oversight\": false}')",
 )
 
 
@@ -484,9 +511,21 @@ async def build_tenant(sessions: Sessions, seed: AsyncEngine) -> Tenant:
         ali=ali,
     )
     settlement = await settle(sessions, team, ali, debt, "40.00")
+    async with tenant_session(sessions, TenantContext(user_id=owner, workspace_id=ws)) as s:
+        for sql, purpose, parent in (
+            (ATTACH_RECEIPT, "expense_receipt", expense),
+            (ATTACH_PROOF, "settlement_proof", settlement.id),
+        ):
+            file_id = await ready_file(s, ws, purpose)
+            await exec_sql(s, sql, ws=ws, f=file_id, p=parent)
+        await exec_sql(s, COMMENT, ws=ws, p=expense, me=owner)
     edited = await post_expense(sessions, team, owner, even_split(owner, ali, sara, "30.00"))
     second = replace(even_split(owner, ali, sara, "20.00"), expense_id=edited)
     edited_revision = await revise(sessions, team, owner, second)
+    recurring = uuid.uuid4()
+    async with tenant_session(sessions, TenantContext(user_id=owner, workspace_id=ws)) as s:
+        await exec_sql(s, RECURRING.format(id=":id"), id=recurring, ws=ws, g=group, me=owner)
+        await exec_sql(s, OCCURRENCE.format(day="'2026-12-01'"), ws=ws, rec=recurring, e=expense)
     return Tenant(
         ws=ws,
         group=group,
@@ -501,6 +540,7 @@ async def build_tenant(sessions: Sessions, seed: AsyncEngine) -> Tenant:
         settlement=settlement.id,
         edited=edited,
         edited_revision=edited_revision,
+        recurring=recurring,
     )
 
 
@@ -554,6 +594,13 @@ async def test_every_table_has_rows_for_each_tenant(
         "notifications",
         "notification_preferences",
         "push_devices",
+        "files",
+        "expense_attachments",
+        "settlement_attachments",
+        "expense_comments",
+        "recurring_expenses",
+        "recurring_occurrences",
+        "report_exports",
     }
     for t in world.values():
         async with seed.connect() as conn:
@@ -741,15 +788,38 @@ class InsertCase:
     parents: Callable[[Tenant], dict[str, Any]] = field(default=lambda t: {})
     # Made first in the same transaction, as the owner of the tenant it belongs to:
     # 'workspace', a new workspace nobody joined yet, for the row (as :ws);
-    # 'revision', revision 3 of the parent's edited expense (as :r).
+    # 'revision', revision 3 of the parent's edited expense (as :r);
+    # 'expense_receipt' or 'settlement_proof', a ready file of the parent's owner (as :f).
     fresh: str | None = None
     control: str | None = None
 
 
+ATTACH_RECEIPT = (
+    "INSERT INTO qrza.expense_attachments (file_id, workspace_id, expense_id) VALUES (:f, :ws, :p)"
+)
+ATTACH_PROOF = (
+    "INSERT INTO qrza.settlement_attachments (file_id, workspace_id, settlement_id)"
+    " VALUES (:f, :ws, :p)"
+)
+# The guard sets the author to the caller, whoever :me names.
+COMMENT = (
+    "INSERT INTO qrza.expense_comments (workspace_id, expense_id, author_id, body)"
+    " VALUES (:ws, :p, :me, 'Paid in cash')"
+)
 NEXT_REVISION = (
     "INSERT INTO qrza.expense_revisions (id, workspace_id, expense_id, revision_no, kind,"
     " title, amount, currency, category_id, expense_date, split_method, created_by)"
     " VALUES ({id}, :ws, :e, 3, 'edit', 'Leak', 1, 'PKR', :cat, '2026-12-18', 'exact', :me)"
+)
+RECURRING = (
+    "INSERT INTO qrza.recurring_expenses (id, workspace_id, group_id, created_by, template,"
+    " rule, interval_count, start_date, next_occurrence) VALUES ({id}, :ws, :g, :me,"
+    " '{{\"title\": \"Rent\"}}', 'monthly', 1, (now() AT TIME ZONE 'UTC')::date + 30,"
+    " (now() AT TIME ZONE 'UTC')::date + 30)"
+)
+OCCURRENCE = (
+    "INSERT INTO qrza.recurring_occurrences (workspace_id, recurring_expense_id,"
+    " occurrence_date, expense_id) VALUES (:ws, :rec, {day}, :e)"
 )
 P0002, DENIED, CHECK = "P0002", "42501", "23514"
 
@@ -923,6 +993,54 @@ INSERTS = {
         {"actor": DENIED, "parent": DENIED},
         lambda t: {"uid": t.owner, "sid": t.session},
     ),
+    # The guard sets the uploader to the caller; only Owners, Admins and Members of
+    # the current workspace upload, into it.
+    "files": InsertCase(
+        "INSERT INTO qrza.files (workspace_id, purpose, content_type, size_bytes)"
+        " VALUES (:ws, 'settlement_proof', 'image/png', 2048)",
+        {"actor": DENIED, "workspace": DENIED},
+    ),
+    # The guards find neither another tenant's record nor its files, and check that
+    # the row's workspace is the record's.
+    "expense_attachments": InsertCase(
+        ATTACH_RECEIPT,
+        {"actor": P0002, "workspace": P0002, "parent": P0002},
+        lambda t: {"p": t.expense},
+        fresh="expense_receipt",
+    ),
+    "settlement_attachments": InsertCase(
+        ATTACH_PROOF,
+        {"actor": P0002, "workspace": P0002, "parent": P0002},
+        lambda t: {"p": t.settlement},
+        fresh="settlement_proof",
+    ),
+    # The guard sets the creator to the caller, whoever :me names, and admits only
+    # someone who may record expenses in a group of the current workspace.
+    "recurring_expenses": InsertCase(
+        RECURRING.format(id="gen_random_uuid()"),
+        {"actor": DENIED, "workspace": P0002, "parent": DENIED},
+        lambda t: {"g": t.group},
+    ),
+    # Only the template's creator links, an expense they made in its group.
+    "recurring_occurrences": InsertCase(
+        OCCURRENCE.format(day="'2027-01-01'"),
+        {"actor": DENIED, "workspace": DENIED, "parent": DENIED},
+        lambda t: {"rec": t.recurring, "e": t.edited},
+    ),
+    # The guard finds no other tenant's expense; the row's workspace must be the
+    # expense's.
+    "expense_comments": InsertCase(
+        COMMENT,
+        {"actor": P0002, "workspace": P0002, "parent": P0002},
+        lambda t: {"p": t.expense},
+    ),
+    # The guard sets the requester to the caller; only active members of the
+    # current workspace ask for exports, in it.
+    "report_exports": InsertCase(
+        "INSERT INTO qrza.report_exports (workspace_id, scope, format, filters)"
+        " VALUES (:ws, 'personal', 'csv', '{}')",
+        {"actor": DENIED, "workspace": DENIED},
+    ),
 }
 NOT_INSERTED = {
     "users": "A row has no tenant; you insert only your own (test_identity_tenancy_rls).",
@@ -987,6 +1105,11 @@ async def attempt(
                 params["ws"] = await fresh_workspace(s, row)
             elif case.fresh == "revision":
                 params["r"] = await fresh_revision(s, parent)
+            elif case.fresh is not None:
+                await apply_tenant_context(
+                    s, TenantContext(user_id=parent.owner, workspace_id=parent.ws)
+                )
+                params["f"] = await ready_file(s, parent.ws, case.fresh)
             await apply_tenant_context(
                 s, TenantContext(user_id=actor.owner, workspace_id=context.ws, oversight=True)
             )

@@ -103,6 +103,10 @@ class Settings(BaseSettings):
     s3_secret_key: SecretStr = SecretStr(LOCAL_S3_SECRET_KEY)
     s3_bucket: str = "qrza-local"
     s3_region: str = "us-east-1"
+    # Base of the presigned upload and download URLs handed to clients, when the
+    # endpoint the API reaches (e.g. http://rustfs:9000 inside compose) is not one
+    # phones can reach. Unset: s3_endpoint_url. https outside local and test.
+    s3_public_url: str | None = None
 
     # ES256 key pair for access tokens, as PEM (P-256). Required in staging and
     # production; local and test runs generate an ephemeral pair when unset. During a
@@ -184,6 +188,21 @@ class Settings(BaseSettings):
             raise ValueError("app_base_url must be an http(s) URL")
         if parts.query or parts.fragment or parts.username or parts.password:
             raise ValueError("app_base_url must not have a query, fragment or credentials")
+        return value
+
+    @field_validator("s3_endpoint_url", "s3_public_url", mode="before")
+    @classmethod
+    def _valid_storage_url(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if not isinstance(value, str):
+            return value
+        value = value.strip().rstrip("/")
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("object storage URLs must be http(s) URLs")
+        if parts.path or parts.query or parts.fragment or parts.username or parts.password:
+            raise ValueError("object storage URLs are a scheme, host and port only")
         return value
 
     @field_validator("expo_push_url")
@@ -340,6 +359,20 @@ class Settings(BaseSettings):
         if not local and urlsplit(self.expo_push_url).scheme != "https":
             raise ValueError(f"expo_push_url must be https in {self.environment}")
         return self
+
+    @model_validator(mode="after")
+    def _storage_links_over_https(self) -> "Settings":
+        local = self.environment in (Environment.LOCAL, Environment.TEST)
+        if not local and urlsplit(self.s3_presign_url).scheme != "https":
+            raise ValueError(
+                f"s3_public_url (or s3_endpoint_url) must be https in {self.environment}"
+            )
+        return self
+
+    @property
+    def s3_presign_url(self) -> str:
+        """Base of the presigned URLs clients get (QRZA_S3_PUBLIC_URL, else the endpoint)."""
+        return self.s3_public_url or self.s3_endpoint_url
 
     @property
     def push_on(self) -> bool:

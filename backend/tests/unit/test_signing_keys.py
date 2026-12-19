@@ -17,6 +17,7 @@ DEPLOYED_SERVICES = {
     "redis_url": "redis://:redis-secret-from-env@redis:6379/0",
     "s3_access_key": "qrza-api",
     "s3_secret_key": "s3-secret-from-env",
+    "s3_public_url": "https://files.qrza.example",
     "smtp_host": "smtp.mail.example",
     "smtp_from": "no-reply@qrza.example",
     "app_base_url": "https://app.qrza.example",
