@@ -57,3 +57,10 @@ def normalize_account_number(raw: str, pattern: str) -> str | None:
 def iban_account_digits(iban: str) -> str:
     """The 16-digit account part of a PK IBAN."""
     return iban[8:]
+
+
+def same_account(account_number: str, iban: str) -> bool:
+    """Whether a separately typed bank account number is the account a PK IBAN
+    names: its 16-digit account part, compared without leading zeros (banks
+    print shorter numbers that the IBAN pads with zeros)."""
+    return account_number.lstrip("0") == iban_account_digits(iban).lstrip("0")

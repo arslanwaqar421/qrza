@@ -144,7 +144,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_error_handlers(app)
     app.state.signing_keys = keys
     app.state.payment_cipher = PaymentCipher(
-        settings.payment_account_key_bytes, settings.payment_account_key_id
+        settings.payment_account_key_ring,
+        settings.payment_account_current_key_id,
+        settings.payment_account_index_key_bytes,
     )
     app.state.app_links = AppLinks(settings.app_base_url)
 

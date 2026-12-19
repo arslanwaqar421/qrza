@@ -4,7 +4,10 @@ may, a Viewer never may, even one who owes (API spec 3, permission matrix)."""
 from typing import Any
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
+
+from qrza.core.db import TenantContext, tenant_session
 
 from .test_audit_api import log
 from .test_expenses_api import body, post
@@ -56,6 +59,14 @@ async def test_a_viewer_who_owes_still_sees_no_one_elses_accounts(api: Api, team
     refused = await api.call("POST", f"{base}/{bank['id']}/reveal", team.other)
     assert codes(refused) == [(403, "forbidden")]
     assert MEEZAN_IBAN not in refused.text
+    # Row-level security keeps the row from a Viewer too, not only the API.
+    sessions = api.app.state.session_factory
+    as_viewer = TenantContext(user_id=team.other.id, workspace_id=team.id)
+    async with tenant_session(sessions, as_viewer) as session:
+        seen = await session.execute(
+            text("SELECT count(*) FROM payment_accounts WHERE id = :id"), {"id": bank["id"]}
+        )
+        assert seen.scalar_one() == 0
     # Their own accounts stay theirs to see.
     mine = await added(api, team.other, "jazzcash", account_number="03001234567")
     own = f"{team.path}/users/{team.other.id}/payment-accounts"

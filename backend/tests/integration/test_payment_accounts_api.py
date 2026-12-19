@@ -1,6 +1,7 @@
 """Payment accounts and providers against the real database: validation, masking,
 encryption at rest, who may see and reveal an account, and the audit of reveals."""
 
+import base64
 import uuid
 from typing import Any
 
@@ -9,7 +10,9 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from qrza.core.config import LOCAL_PAYMENT_ACCOUNT_INDEX_KEY, LOCAL_PAYMENT_ACCOUNT_KEY
 from qrza.core.db import TenantContext, sqlstate, tenant_session
+from qrza.modules.payment_accounts.public import PaymentCipher
 
 from ..unit.test_payment_accounts import make_iban
 from .test_audit_api import log
@@ -22,6 +25,8 @@ __all__ = ["api", "team"]  # fixtures used by name
 
 ME = "/me/payment-accounts"
 NO_STORE = "private, no-store"
+LOCAL_DATA_KEY = base64.b64decode(LOCAL_PAYMENT_ACCOUNT_KEY)
+LOCAL_INDEX_KEY = base64.b64decode(LOCAL_PAYMENT_ACCOUNT_INDEX_KEY)
 MEEZAN_IBAN = make_iban("MEZN", "0000001234567890")
 HBL_IBAN = make_iban("HABB", "0012345678901234")
 
@@ -64,6 +69,8 @@ async def test_adding_validates_numbers_and_ibans(api: Api) -> None:
         ("meezan", {"iban": HBL_IBAN}, "invalid_iban"),  # another bank's IBAN
         ("meezan", {"account_number": "12345678"}, "invalid_iban"),  # banks need the IBAN
         ("meezan", {"iban": MEEZAN_IBAN, "account_number": "12ab34"}, "invalid_account_number"),
+        # A number typed beside the IBAN must be the account the IBAN names.
+        ("meezan", {"iban": MEEZAN_IBAN, "account_number": "9876543210"}, "invalid_account_number"),
         ("jazzcash", {"account_number": "0300123"}, "invalid_account_number"),
         ("jazzcash", {}, "invalid_account_number"),
         ("jazzcash", {"account_number": "03001234567", "iban": MEEZAN_IBAN}, "invalid_iban"),
@@ -209,7 +216,47 @@ async def test_owners_reveal_only_soon_after_signing_in(api: Api, seed: AsyncEng
     assert "0000001234567890" not in stale.text
 
 
-async def test_a_number_sealed_with_another_key_is_never_shown(api: Api, seed: AsyncEngine) -> None:
+async def test_a_typed_bank_number_without_the_ibans_zero_padding_is_kept(api: Api) -> None:
+    who = await api.person("Ali")
+    bank = await added(api, who, "meezan", iban=MEEZAN_IBAN, account_number="1234-567890")
+    revealed = await api.ok("POST", f"{ME}/{bank['id']}/reveal", who)
+    assert (revealed["account_number"], revealed["iban"]) == ("1234567890", MEEZAN_IBAN)
+
+
+async def test_rotating_the_key_keeps_old_accounts_readable_and_unique(
+    api: Api, seed: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    who = await api.person("Ali")
+    old = await added(api, who, "jazzcash", account_number="03001234567")
+    first: PaymentCipher = api.app.state.payment_cipher
+    assert first.key_id == 1
+    rotated = PaymentCipher({1: LOCAL_DATA_KEY, 2: bytes(range(64, 96))}, 2, LOCAL_INDEX_KEY)
+    monkeypatch.setattr(api.app.state, "payment_cipher", rotated)
+
+    # Sealed with key 1, still opens; new accounts are sealed with key 2.
+    assert (await api.ok("POST", f"{ME}/{old['id']}/reveal", who))["account_number"] == (
+        "03001234567"
+    )
+    new = await added(api, who, "meezan", iban=MEEZAN_IBAN)
+    async with seed.connect() as conn:
+        key_ids = dict(
+            (
+                await conn.execute(
+                    text("SELECT id::text, key_id FROM qrza.payment_accounts WHERE user_id = :u"),
+                    {"u": who.id},
+                )
+            ).all()
+        )
+    assert key_ids == {old["id"]: 1, new["id"]: 2}
+    assert (await api.ok("POST", f"{ME}/{new['id']}/reveal", who))["iban"] == MEEZAN_IBAN
+    # The duplicate check keeps its own key, so the same number is still caught.
+    again = await add(api, who, "jazzcash", account_number="0300-1234567")
+    assert codes(again) == [(409, "duplicate_payment_account")]
+
+
+async def test_a_number_sealed_with_a_key_not_in_the_ring_is_never_shown(
+    api: Api, seed: AsyncEngine
+) -> None:
     who = await api.person("Ali")
     wallet = await added(api, who, "jazzcash", account_number="03001234567")
     async with seed.begin() as conn:
@@ -230,6 +277,20 @@ async def test_reveals_are_rate_limited(api: Api) -> None:
     limited = await api.call("POST", f"{ME}/{wallet['id']}/reveal", who)
     assert codes(limited) == [(429, "reveal_rate_limited")]
     assert "03001234567" not in limited.text
+
+
+async def test_own_and_others_reveals_share_one_hourly_limit(api: Api, team: Team) -> None:
+    await owing(api, team)  # other owes member
+    bank = await added(api, team.member, "meezan", iban=MEEZAN_IBAN)
+    mine = await added(api, team.other, "jazzcash", account_number="03001234567")
+    theirs = f"{team.path}/users/{team.member.id}/payment-accounts/{bank['id']}/reveal"
+    for _ in range(5):
+        await api.ok("POST", f"{ME}/{mine['id']}/reveal", team.other)
+        await api.ok("POST", theirs, team.other)
+    for path in (f"{ME}/{mine['id']}/reveal", theirs):
+        limited = await api.call("POST", path, team.other)
+        assert codes(limited) == [(429, "reveal_rate_limited")], path
+        assert MEEZAN_IBAN not in limited.text and "03001234567" not in limited.text
 
 
 async def test_only_someone_who_owes_sees_and_reveals_accounts(api: Api, team: Team) -> None:

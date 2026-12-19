@@ -21,8 +21,9 @@ DEPLOYED_SERVICES = {
     "smtp_host": "smtp.mail.example",
     "smtp_from": "no-reply@qrza.example",
     "app_base_url": "https://app.qrza.example",
-    # Not a real key: 32 bytes of test text, base64.
-    "payment_account_key": "ZGVwbG95ZWQtdGVzdC1wYXltZW50LWtleS0zMmJ5dGU=",
+    # Not real keys: fixed test bytes, base64.
+    "payment_account_keys": "1:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+    "payment_account_index_key": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
 }
 
 

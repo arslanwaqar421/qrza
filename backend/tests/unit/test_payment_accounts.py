@@ -9,6 +9,7 @@ from qrza.modules.payment_accounts.domain.validation import (
     normalize_account_number,
     normalize_mobile_number,
     normalize_pk_iban,
+    same_account,
 )
 from qrza.modules.payment_accounts.service.crypto import (
     IBAN,
@@ -65,39 +66,117 @@ def test_account_numbers_follow_the_provider_pattern() -> None:
     assert normalize_account_number("12ab34", "^[0-9]{6,20}$") is None
 
 
-def test_encryption_round_trips_and_is_bound_to_owner_field_and_key() -> None:
-    cipher = PaymentCipher(KEY, 1)
-    owner, other = uuid.uuid4(), uuid.uuid4()
-    sealed = cipher.encrypt("03001234567", owner=owner, field=NUMBER)
+OLD_KEY = bytes(range(32))
+NEW_KEY = bytes(range(64, 96))
+INDEX_KEY = bytes(range(32, 64))
+KEY = OLD_KEY
+
+
+def cipher_with(
+    keys: dict[int, bytes], current: int, index_key: bytes = INDEX_KEY
+) -> PaymentCipher:
+    return PaymentCipher(keys, current, index_key)
+
+
+def test_encryption_round_trips_and_is_bound_to_owner_account_field_and_key() -> None:
+    cipher = cipher_with({1: KEY}, 1)
+    owner, other, account = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    sealed = cipher.encrypt("03001234567", owner=owner, account_id=account, field=NUMBER)
     assert b"03001234567" not in sealed
-    assert cipher.decrypt(sealed, owner=owner, field=NUMBER, key_id=1) == "03001234567"
-    assert cipher.encrypt("03001234567", owner=owner, field=NUMBER) != sealed  # fresh nonce
+    opened = cipher.decrypt(sealed, owner=owner, account_id=account, field=NUMBER, key_id=1)
+    assert opened == "03001234567"
+    again = cipher.encrypt("03001234567", owner=owner, account_id=account, field=NUMBER)
+    assert again != sealed  # fresh nonce
     for kwargs in (
-        {"owner": other, "field": NUMBER, "key_id": 1},
-        {"owner": owner, "field": IBAN, "key_id": 1},
-        {"owner": owner, "field": NUMBER, "key_id": 2},
+        {"owner": other, "account_id": account, "field": NUMBER, "key_id": 1},
+        # Copied to another account row of the same owner, it does not open.
+        {"owner": owner, "account_id": uuid.uuid4(), "field": NUMBER, "key_id": 1},
+        {"owner": owner, "account_id": account, "field": IBAN, "key_id": 1},
+        {"owner": owner, "account_id": account, "field": NUMBER, "key_id": 2},
     ):
         with pytest.raises(UndecryptableError):
             cipher.decrypt(sealed, **kwargs)  # type: ignore[arg-type]
     with pytest.raises(UndecryptableError):
-        PaymentCipher(bytes(32), 1).decrypt(sealed, owner=owner, field=NUMBER, key_id=1)
+        cipher_with({1: NEW_KEY}, 1).decrypt(
+            sealed, owner=owner, account_id=account, field=NUMBER, key_id=1
+        )
     tampered = sealed[:-1] + bytes([sealed[-1] ^ 1])
     with pytest.raises(UndecryptableError):
-        cipher.decrypt(tampered, owner=owner, field=NUMBER, key_id=1)
-    assert "KEY" not in repr(cipher) and str(KEY) not in repr(cipher)
+        cipher.decrypt(tampered, owner=owner, account_id=account, field=NUMBER, key_id=1)
+    assert str(KEY) not in repr(cipher) and KEY.hex() not in repr(cipher)
+
+
+def test_rotation_seals_with_the_current_key_and_still_opens_older_rows() -> None:
+    owner, account = uuid.uuid4(), uuid.uuid4()
+    before = cipher_with({1: OLD_KEY}, 1)
+    old_row = before.encrypt("03001234567", owner=owner, account_id=account, field=NUMBER)
+
+    after = cipher_with({1: OLD_KEY, 2: NEW_KEY}, 2)
+    assert after.key_id == 2
+    assert (
+        after.decrypt(old_row, owner=owner, account_id=account, field=NUMBER, key_id=1)
+        == "03001234567"
+    )
+    new_row = after.encrypt("03009999999", owner=owner, account_id=account, field=NUMBER)
+    assert (
+        after.decrypt(new_row, owner=owner, account_id=account, field=NUMBER, key_id=2)
+        == "03009999999"
+    )
+    # The old key alone cannot open what the new key sealed, and the row's key id
+    # decides which key is tried.
+    with pytest.raises(UndecryptableError):
+        before.decrypt(new_row, owner=owner, account_id=account, field=NUMBER, key_id=2)
+    with pytest.raises(UndecryptableError):
+        after.decrypt(new_row, owner=owner, account_id=account, field=NUMBER, key_id=1)
+    # Once the old key is retired from the ring, its rows no longer open.
+    retired = cipher_with({2: NEW_KEY}, 2)
+    with pytest.raises(UndecryptableError):
+        retired.decrypt(old_row, owner=owner, account_id=account, field=NUMBER, key_id=1)
+
+
+def test_the_blind_index_does_not_change_when_the_data_key_rotates() -> None:
+    owner, provider = uuid.uuid4(), uuid.uuid4()
+    before = cipher_with({1: OLD_KEY}, 1)
+    after = cipher_with({1: OLD_KEY, 2: NEW_KEY}, 2)
+    assert before.blind_index(owner, provider, "03001234567") == after.blind_index(
+        owner, provider, "03001234567"
+    )
+    other_index = cipher_with({1: OLD_KEY}, 1, index_key=NEW_KEY)
+    assert before.blind_index(owner, provider, "03001234567") != other_index.blind_index(
+        owner, provider, "03001234567"
+    )
 
 
 def test_blind_index_is_keyed_and_per_owner() -> None:
-    cipher = PaymentCipher(KEY, 1)
+    cipher = cipher_with({1: KEY}, 1)
     owner, provider = uuid.uuid4(), uuid.uuid4()
     first = cipher.blind_index(owner, provider, "03001234567")
     assert first == cipher.blind_index(owner, provider, "03001234567")
     assert len(first) == 32
     assert first != cipher.blind_index(uuid.uuid4(), provider, "03001234567")
     assert first != cipher.blind_index(owner, uuid.uuid4(), "03001234567")
-    assert first != PaymentCipher(bytes(32), 1).blind_index(owner, provider, "03001234567")
 
 
-def test_the_key_must_be_32_bytes() -> None:
+def test_keys_must_be_32_bytes_and_the_current_one_in_the_ring() -> None:
     with pytest.raises(ValueError, match="32 bytes"):
-        PaymentCipher(b"short", 1)
+        cipher_with({1: b"short"}, 1)
+    with pytest.raises(ValueError, match="32 bytes"):
+        cipher_with({1: KEY}, 1, index_key=b"short")
+    with pytest.raises(ValueError, match="not in the ring"):
+        cipher_with({1: KEY}, 2)
+
+
+@pytest.mark.parametrize(
+    ("number", "matches"),
+    [
+        ("0000001234567890", True),
+        ("1234567890", True),  # the bank prints it without the IBAN's zero padding
+        ("001234567890", True),
+        ("1234567891", False),
+        ("12345678900", False),
+        ("9991234567890", False),
+    ],
+)
+def test_a_typed_bank_number_must_be_the_ibans_account(number: str, matches: bool) -> None:
+    iban = make_iban("MEZN", "0000001234567890")
+    assert same_account(number, iban) is matches

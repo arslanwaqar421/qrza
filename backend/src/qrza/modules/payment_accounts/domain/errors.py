@@ -83,8 +83,8 @@ class PaymentAccountForbiddenError(PaymentAccountError):
 
 
 class PaymentAccountUnavailableError(PaymentAccountError):
-    """The stored number cannot be decrypted with the configured key (a changed
-    QRZA_PAYMENT_ACCOUNT_KEY or key id); nothing about the value is shown."""
+    """The stored number cannot be decrypted: its key is no longer in
+    QRZA_PAYMENT_ACCOUNT_KEYS, or it was changed; nothing about the value is shown."""
 
     status = 503
     code = "payment_account_unavailable"

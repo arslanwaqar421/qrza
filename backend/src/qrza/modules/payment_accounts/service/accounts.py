@@ -48,6 +48,7 @@ from qrza.modules.payment_accounts.domain.validation import (
     normalize_account_number,
     normalize_mobile_number,
     normalize_pk_iban,
+    same_account,
 )
 from qrza.modules.payment_accounts.repo import accounts as repo
 from qrza.modules.payment_accounts.repo import providers as providers_repo
@@ -92,7 +93,11 @@ async def list_own(sessions: Sessions, user_id: uuid.UUID) -> list[PaymentAccoun
 
 
 def _seal(
-    cipher: PaymentCipher, user_id: uuid.UUID, provider: Provider, new: NewPaymentAccount
+    cipher: PaymentCipher,
+    user_id: uuid.UUID,
+    account_id: uuid.UUID,
+    provider: Provider,
+    new: NewPaymentAccount,
 ) -> repo.Sealed:
     """Validate and encrypt the number (and IBAN for a bank); never keeps plaintext."""
     if provider.kind == BANK:
@@ -105,7 +110,9 @@ def _seal(
             number = iban_account_digits(iban)
         else:
             given = normalize_account_number(new.account_number, provider.account_number_pattern)
-            if given is None:
+            # The number typed must be the account the IBAN names, or a payer could
+            # be shown one account's number under another account's IBAN.
+            if given is None or not same_account(given, iban):
                 raise InvalidAccountNumberError
             number = given
         identity = iban
@@ -118,9 +125,14 @@ def _seal(
         if mobile is None:
             raise InvalidAccountNumberError
         number, iban, identity = mobile, None, mobile
+    sealed_iban = (
+        cipher.encrypt(iban, owner=user_id, account_id=account_id, field=IBAN) if iban else None
+    )
     return repo.Sealed(
-        account_number_ct=cipher.encrypt(number, owner=user_id, field=NUMBER),
-        iban_ct=cipher.encrypt(iban, owner=user_id, field=IBAN) if iban else None,
+        account_number_ct=cipher.encrypt(
+            number, owner=user_id, account_id=account_id, field=NUMBER
+        ),
+        iban_ct=sealed_iban,
         key_id=cipher.key_id,
         last4=number[-4:],
         blind_index=cipher.blind_index(user_id, provider.id, identity),
@@ -136,12 +148,12 @@ async def add(
         if row is None or not row.active:
             raise InvalidProviderError
         provider = _provider(row)
-        sealed = _seal(cipher, user_id, provider, new)
+        account_id = uuid.uuid4()
+        sealed = _seal(cipher, user_id, account_id, provider, new)
         await repo.lock_owner(session, user_id)
         active = await repo.count_active(session, user_id)
         if active >= MAX_ACTIVE_ACCOUNTS:
             raise PaymentAccountLimitError
-        account_id = uuid.uuid4()
         try:
             async with session.begin_nested():
                 await repo.insert(
@@ -237,10 +249,16 @@ def _open(
 ) -> Revealed:
     try:
         number = cipher.decrypt(
-            sealed.account_number_ct, owner=owner, field=NUMBER, key_id=sealed.key_id
+            sealed.account_number_ct,
+            owner=owner,
+            account_id=account_id,
+            field=NUMBER,
+            key_id=sealed.key_id,
         )
         iban = (
-            cipher.decrypt(sealed.iban_ct, owner=owner, field=IBAN, key_id=sealed.key_id)
+            cipher.decrypt(
+                sealed.iban_ct, owner=owner, account_id=account_id, field=IBAN, key_id=sealed.key_id
+            )
             if sealed.iban_ct is not None
             else None
         )
@@ -249,7 +267,7 @@ def _open(
             "payment_account_undecryptable",
             payment_account_id=str(account_id),
             key_id=sealed.key_id,
-            configured_key_id=cipher.key_id,
+            current_key_id=cipher.key_id,
         )
         raise PaymentAccountUnavailableError from None
     return Revealed(id=account_id, account_number=number, iban=iban)

@@ -10,18 +10,19 @@ seeded here; ``iban_bank_code`` is the four letters a PK IBAN carries for that
 bank, so an IBAN must match the bank it is entered under.
 
 ``payment_accounts`` belong to a user, not a workspace (PRD 10.1). Numbers and
-IBANs are stored only as AES-256-GCM ciphertext (the API encrypts them with
-QRZA_PAYMENT_ACCOUNT_KEY; ``key_id`` names the key) next to ``last4`` for
-masked display and ``number_blind_index``, a keyed HMAC that finds duplicates
-without the plaintext. qrza_app may update only the title, nickname, default
-and status: a different number is a new account.
+IBANs are stored only as AES-256-GCM ciphertext (the API encrypts them with the
+current key of QRZA_PAYMENT_ACCOUNT_KEYS; ``key_id`` names the key, so older keys
+keep opening older rows) next to ``last4`` for masked display and
+``number_blind_index``, an HMAC under QRZA_PAYMENT_ACCOUNT_INDEX_KEY (which does
+not rotate) that finds duplicates without the plaintext. qrza_app may update
+only the title, nickname, default and status: a different number is a new account.
 
 Who sees an account (``app.can_view_payment_accounts_of``, running as the
 caller): its owner, and, inside the current workspace, someone who owes them on
 an open debt or has a payment to them waiting for confirmation; then only active
-accounts. Revealing someone else's number writes an audit event, which qrza_app
-may insert only for an active account it can see, never as a Viewer (an
-external participant of the group, who has no workspace role, may).
+accounts, and never to a Viewer. Revealing someone else's number writes an audit
+event, which qrza_app may insert only for an active account it can see, never as
+a Viewer (an external participant of the group, who has no workspace role, may).
 """
 
 from collections.abc import Sequence
@@ -170,7 +171,9 @@ CREATE POLICY payment_providers_select ON qrza.payment_providers FOR SELECT
 CREATE POLICY payment_accounts_select ON qrza.payment_accounts FOR SELECT TO qrza_app
     USING (
         user_id = app.current_user_id()
-        OR (status = 'active' AND app.can_view_payment_accounts_of(user_id))
+        OR (status = 'active'
+            AND NOT app.has_role(ARRAY['viewer'])
+            AND app.can_view_payment_accounts_of(user_id))
     );
 CREATE POLICY payment_accounts_insert ON qrza.payment_accounts FOR INSERT TO qrza_app
     WITH CHECK (user_id = app.current_user_id());
