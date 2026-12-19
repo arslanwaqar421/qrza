@@ -59,6 +59,9 @@ defaults to `local`. Staging and production also need, among others:
   (ISO 8601 with a time zone; the old key stops verifying then). An expiry
   more than an hour ahead is refused at startup.
 - `QRZA_REDIS_URL` with a password (`redis://:password@host:6379/0`).
+- `QRZA_PAYMENT_ACCOUNT_KEY`: 32 random bytes, base64 (`openssl rand -base64 32`),
+  which encrypts payment account numbers at rest. Keep it backed up and never
+  change it once accounts exist: without it they cannot be read.
 - `QRZA_S3_ACCESS_KEY`, `QRZA_S3_SECRET_KEY`: the local defaults are refused.
 - `QRZA_S3_PUBLIC_URL`: the https base (scheme, host, port) of object storage
   as phones and browsers reach it, used in the presigned upload and download

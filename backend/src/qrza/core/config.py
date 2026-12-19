@@ -6,6 +6,8 @@ backend/, copied from .env.example) and then backend/.env, which wins. Secrets
 never have real defaults here, and QRZA_ENVIRONMENT has no default at all.
 """
 
+import base64
+import binascii
 import ipaddress
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -35,9 +37,24 @@ LOCAL_S3_SECRET_KEYS = frozenset({LOCAL_S3_SECRET_KEY, "qrza-local-secret"})
 # runs only: staging and production must set QRZA_APP_BASE_URL).
 LOCAL_APP_BASE_URL = "http://localhost:3000"
 EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
+# Key for payment account numbers at rest in local and test runs only: public,
+# so staging and production refuse it (32 bytes, base64).
+LOCAL_PAYMENT_ACCOUNT_KEY = "cXJ6YS1sb2NhbC1wYXltZW50LWtleS1ub3QtcmVhbCE="
+PAYMENT_ACCOUNT_KEY_BYTES = 32
 # The previous signing key verifies tokens only while ones it signed can still be
 # live (15 minutes); an expiry further ahead than this is a mistake.
 PREVIOUS_KEY_MAX_AHEAD = timedelta(hours=1)
+
+
+def decode_payment_account_key(value: str) -> bytes:
+    """32 bytes from base64, or ValueError (never naming the value)."""
+    try:
+        key = base64.b64decode(value.strip(), validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("payment_account_key must be base64") from None
+    if len(key) != PAYMENT_ACCOUNT_KEY_BYTES:
+        raise ValueError(f"payment_account_key must decode to {PAYMENT_ACCOUNT_KEY_BYTES} bytes")
+    return key
 
 
 class Environment(StrEnum):
@@ -120,6 +137,13 @@ class Settings(BaseSettings):
     # after the rotation, and not much more. Staging and production refuse one more
     # than an hour ahead when they start.
     jwt_previous_public_key_expires_at: datetime | None = None
+
+    # Encrypts payment account numbers and IBANs at rest (AES-256-GCM) and keys their
+    # duplicate check: 32 random bytes, base64 (`openssl rand -base64 32`). Required
+    # in staging and production; local and test runs fall back to a public key that
+    # deployed environments refuse. key_id is stored with each encrypted row.
+    payment_account_key: SecretStr | None = None
+    payment_account_key_id: int = Field(default=1, ge=1, le=32767)
 
     # Comma-separated list of origins allowed to call the API from a browser.
     cors_origins: Annotated[list[str], NoDecode] = Field(
@@ -297,6 +321,18 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _payment_account_key_is_valid(self) -> "Settings":
+        given = self.payment_account_key.get_secret_value() if self.payment_account_key else None
+        if given is None:
+            if self.is_deployed:
+                raise ValueError(f"payment_account_key is required in {self.environment}")
+            return self
+        decode_payment_account_key(given)
+        if self.is_deployed and given.strip() == LOCAL_PAYMENT_ACCOUNT_KEY:
+            raise ValueError(f"payment_account_key uses a local default in {self.environment}")
+        return self
+
+    @model_validator(mode="after")
     def _no_local_storage_keys_when_deployed(self) -> "Settings":
         if self.is_deployed:
             if self.s3_access_key == LOCAL_S3_ACCESS_KEY:
@@ -391,6 +427,12 @@ class Settings(BaseSettings):
     @property
     def is_deployed(self) -> bool:
         return self.environment in (Environment.STAGING, Environment.PRODUCTION)
+
+    @property
+    def payment_account_key_bytes(self) -> bytes:
+        """The configured key, or the local one where that is allowed (validated above)."""
+        given = self.payment_account_key.get_secret_value() if self.payment_account_key else None
+        return decode_payment_account_key(given or LOCAL_PAYMENT_ACCOUNT_KEY)
 
 
 @lru_cache

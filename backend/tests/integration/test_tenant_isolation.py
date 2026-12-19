@@ -47,6 +47,11 @@ APP_ROLES = ("qrza_app", "qrza_readonly")
 NO_RLS = {
     "alembic_version": "Alembic's bookkeeping; only the migrator reads or writes it.",
 }
+# Platform reference data, the same for every tenant: RLS forced, readable by
+# all, written only by migrations (test_reference_tables_are_read_only).
+REFERENCE = {
+    "payment_providers": "The banks and wallets accounts can be held at.",
+}
 
 # Privileges qrza_app never needs: deleting or truncating would rewrite history,
 # REFERENCES and TRIGGER reach past RLS.
@@ -193,6 +198,8 @@ OWNERSHIP = {
     "notifications": Ownership("workspace_id = :ws", own="user_id = :me"),
     "notification_preferences": Ownership("user_id = ANY(:users)", own="user_id = :me"),
     "push_devices": Ownership("user_id = ANY(:users)", own="user_id = :me"),
+    # A user's own accounts anywhere; another's only in a workspace where one owes them.
+    "payment_accounts": Ownership("user_id = ANY(:users)", own="user_id = :me"),
 }
 
 
@@ -215,7 +222,7 @@ async def tenant_tables(seed: AsyncEngine, role: str = "qrza_app") -> dict[str, 
     )
     tables = {}
     for row in rows:
-        if row.relname in NO_RLS or not row.readable:
+        if row.relname in NO_RLS or row.relname in REFERENCE or not row.readable:
             continue
         if row.relname in OWNERSHIP:
             tables[row.relname] = OWNERSHIP[row.relname]
@@ -257,6 +264,23 @@ async def test_every_table_forces_rls_and_has_a_policy(seed: AsyncEngine) -> Non
         else:
             assert (r.relrowsecurity, r.relforcerowsecurity) == (True, True), r.relname
             assert r.policies > 0, f"qrza.{r.relname} has RLS but no policy"
+
+
+@pytest.mark.parametrize("table", sorted(REFERENCE))
+async def test_reference_tables_are_read_only(seed: AsyncEngine, table: str) -> None:
+    rows = await catalog(
+        seed,
+        "SELECT r AS role, has_table_privilege(r, c.oid, 'SELECT') AS reads,"
+        " has_table_privilege(r, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE')"
+        " OR has_any_column_privilege(r, c.oid, 'INSERT, UPDATE') AS writes"
+        " FROM pg_class c CROSS JOIN unnest(CAST(:roles AS text[])) r"
+        " WHERE c.oid = CAST(:table AS regclass)",
+        roles=list(APP_ROLES),
+        table=f"qrza.{table}",
+    )
+    assert [(r.role, r.reads, r.writes) for r in rows] == [
+        (role, True, False) for role in APP_ROLES
+    ]
 
 
 async def test_app_role_cannot_delete_or_reach_past_rls(seed: AsyncEngine) -> None:
@@ -415,6 +439,16 @@ class Scope:
     group: uuid.UUID
 
 
+# 32 random bytes stand in for the sealed number and for the blind index.
+PAYMENT_ACCOUNT = (
+    "INSERT INTO qrza.payment_accounts (user_id, provider_id, account_type, account_title,"
+    " account_number_ct, key_id, last4, number_blind_index) SELECT {user}, p.id,"
+    " 'mobile_wallet', 'Seeded Wallet',"
+    " decode(md5(random()::text) || md5(random()::text), 'hex'), 1, '1234',"
+    " decode(md5(random()::text) || md5(random()::text), 'hex')"
+    " FROM qrza.payment_providers p WHERE p.code = 'jazzcash'"
+)
+
 OWN_ROWS = (
     "INSERT INTO qrza.auth_identities (id, user_id, provider, provider_subject)"
     " VALUES (gen_random_uuid(), :me, 'google', gen_random_uuid()::text)",
@@ -428,6 +462,7 @@ OWN_ROWS = (
     " VALUES (:me, 'expense_added', 'email', true)",
     "INSERT INTO qrza.push_devices (user_id, session_id, expo_push_token, platform, app_version)"
     " VALUES (:me, :sid, 'ExponentPushToken[' || md5(random()::text) || ']', 'ios', '1.0.0')",
+    PAYMENT_ACCOUNT.format(user=":me"),
 )
 OWNER_ROWS = (
     "INSERT INTO qrza.categories (id, workspace_id, name, icon, color, created_by)"
@@ -592,6 +627,7 @@ async def test_every_table_has_rows_for_each_tenant(
         "recurring_occurrences",
         "report_exports",
         "audit_events",
+        "payment_accounts",
     }
     for t in world.values():
         async with seed.connect() as conn:
@@ -973,6 +1009,12 @@ INSERTS = {
     "notification_preferences": InsertCase(
         "INSERT INTO qrza.notification_preferences (user_id, category, channel, enabled)"
         " VALUES (:uid, 'invitation', 'push', false)",
+        {"actor": DENIED, "parent": DENIED},
+        lambda t: {"uid": t.owner},
+    ),
+    # Only for oneself (the provider is platform data, not a tenant's).
+    "payment_accounts": InsertCase(
+        PAYMENT_ACCOUNT.format(user=":uid"),
         {"actor": DENIED, "parent": DENIED},
         lambda t: {"uid": t.owner},
     ),

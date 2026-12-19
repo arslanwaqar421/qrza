@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any
 
 OVERSIGHT_READ = "oversight.read"
+PAYMENT_ACCOUNT_REVEALED = "payment_account.revealed"
 LOG_ROLES = ("owner", "admin")
 
 ACTION_MAX = 64

@@ -1,3 +1,4 @@
+import base64
 import runpy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -9,6 +10,7 @@ from pydantic import ValidationError
 from qrza.core.config import (
     LOCAL_APP_BASE_URL,
     LOCAL_MIGRATOR_DB_PASSWORD,
+    LOCAL_PAYMENT_ACCOUNT_KEY,
     LOCAL_READONLY_DB_PASSWORD,
     LOCAL_S3_ACCESS_KEY,
     LOCAL_S3_SECRET_KEY,
@@ -32,6 +34,8 @@ DEPLOYED_SERVICES = {
     "smtp_host": "smtp.mail.example",
     "smtp_from": "QRZA <no-reply@qrza.example>",
     "app_base_url": "https://app.qrza.example",
+    # Not a real key: 32 bytes of test text, base64.
+    "payment_account_key": "ZGVwbG95ZWQtdGVzdC1wYXltZW50LWtleS0zMmJ5dGU=",
 }
 
 
@@ -60,6 +64,8 @@ def _no_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "QRZA_SMTP_FROM",
         "QRZA_SMTP_SECURITY",
         "QRZA_APP_BASE_URL",
+        "QRZA_PAYMENT_ACCOUNT_KEY",
+        "QRZA_PAYMENT_ACCOUNT_KEY_ID",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -468,3 +474,39 @@ def test_push_urls_are_checked(url: str) -> None:
 def test_the_expo_access_token_is_not_printed() -> None:
     settings = _local(expo_access_token="expo-secret-token")  # noqa: S106 - a test value
     assert "expo-secret-token" not in repr(settings)
+
+
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+def test_payment_account_key_is_required_and_never_the_local_one_when_deployed(
+    environment: Environment,
+) -> None:
+    secrets = _deployed_secrets()
+    for key in (None, LOCAL_PAYMENT_ACCOUNT_KEY):
+        values = {**secrets, "payment_account_key": key}
+        with pytest.raises(ValidationError, match="payment_account_key"):
+            Settings(
+                environment=environment,
+                database_url=DEPLOYED_DATABASE_URL,
+                **values,  # type: ignore[arg-type]
+                _env_file=None,  # type: ignore[call-arg]
+            )
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "not base64!",
+        base64.b64encode(b"too short").decode(),
+        base64.b64encode(bytes(33)).decode(),
+    ],
+)
+def test_payment_account_key_must_be_32_bytes_of_base64(key: str) -> None:
+    with pytest.raises(ValidationError, match="payment_account_key"):
+        _local(payment_account_key=key)
+
+
+def test_local_runs_fall_back_to_the_public_payment_account_key() -> None:
+    settings = _local()
+    assert settings.payment_account_key_bytes == base64.b64decode(LOCAL_PAYMENT_ACCOUNT_KEY)
+    chosen = base64.b64encode(bytes(range(32))).decode()
+    assert _local(payment_account_key=chosen).payment_account_key_bytes == bytes(range(32))
