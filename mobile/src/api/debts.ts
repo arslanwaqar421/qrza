@@ -34,7 +34,18 @@ export type DebtPayment = {
   created_at: string;
 };
 
-export type DebtDetail = DebtView & { settlements: DebtPayment[] };
+/** One change to what a debt has outstanding, oldest first. */
+export type LedgerEntry = {
+  entry_type: "origination" | "settlement" | "supersede" | "write_off";
+  /** Signed decimal text: "-50.00" pays the debt down. */
+  amount: string;
+  outstanding_after: string;
+  settlement_id: string | null;
+  actor_id: string;
+  created_at: string;
+};
+
+export type DebtDetail = DebtView & { entries: LedgerEntry[]; settlements: DebtPayment[] };
 
 export type PersonNet = {
   person: PersonRef;
@@ -102,6 +113,17 @@ export function getDebt(
   return session.authorized<DebtDetail>(`${workspacePath(workspaceId)}/debts/${segment(debtId)}`, {
     signal,
   });
+}
+
+/**
+ * The workspace Owner closes a debt for its whole outstanding amount. Never a
+ * debt the Owner owes, and not while a payment on it waits for an answer.
+ */
+export function writeOffDebt(workspaceId: string, debtId: string): Promise<DebtDetail> {
+  return session.authorized<DebtDetail>(
+    `${workspacePath(workspaceId)}/debts/${segment(debtId)}/write-off`,
+    { method: "POST" },
+  );
 }
 
 /** What the signed-in person owes and is owed, with each person, across groups. */

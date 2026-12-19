@@ -45,6 +45,10 @@ describe("buildUrl", () => {
 
   it("encodes path segments", () => {
     expect(segment("../admin?x")).toBe("..%2Fadmin%3Fx");
+    // Dot segments would be normalised away by the URL parser.
+    expect(() => segment("..")).toThrow("invalid path segment");
+    expect(() => segment(".")).toThrow("invalid path segment");
+    expect(() => segment("")).toThrow("invalid path segment");
   });
 });
 

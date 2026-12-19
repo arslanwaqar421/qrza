@@ -102,6 +102,8 @@ const MESSAGES = new Map<string, string>(
     debt_not_found:
       "We couldn't find that debt. It may have been removed, or you no longer have access.",
     debt_not_open: "This debt is already settled or closed.",
+    pending_settlements_exist:
+      "A payment on this debt is waiting for an answer. It has to be confirmed, rejected or cancelled first.",
     settlement_not_found:
       "We couldn't find that payment. It may have been removed, or you no longer have access.",
     settlement_not_pending: "This payment has already been answered or cancelled.",

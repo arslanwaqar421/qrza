@@ -46,8 +46,15 @@ export function buildUrl(path: string, query?: RequestOptions["query"]): string 
   return `${API_URL}${API_PREFIX}${path}${search ? `?${search}` : ""}`;
 }
 
-/** Encode one path segment, so an id can never change the path it goes into. */
+/**
+ * Encode one path segment, so an id can never change the path it goes into.
+ * "." and ".." (and an empty id) are refused: encoding leaves them as they
+ * are, and a URL parser would then climb out of the intended path.
+ */
 export function segment(value: string): string {
+  if (value === "" || value === "." || value === "..") {
+    throw new Error("invalid path segment");
+  }
   return encodeURIComponent(value);
 }
 
