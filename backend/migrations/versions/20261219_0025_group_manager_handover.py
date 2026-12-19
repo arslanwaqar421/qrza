@@ -13,16 +13,19 @@ had their role lowered, and nobody could then manage it again.
 - ``app.group_lacks_manager`` (read-only, SECURITY DEFINER, only from a trigger)
   answers whether a group of the current workspace has active participants and
   none of them manages it.
-- ``app.is_handover_target``: that, and the person is the workspace's active
-  Owner.
+- ``app.is_handover_target``: that, the person is the workspace's active Owner,
+  and ``hand_over_unmanaged_groups`` marked that group for the transaction
+  (``qrza.handover_group``), so no other trigger gets these rights.
 - ``hand_over_unmanaged_groups`` (AFTER UPDATE on workspace_members, runs as the
   caller, after ``end_former_member_participations``): when someone's membership
   ends or their role changes, every group of theirs left without a manager is
   handed to the workspace Owner, who becomes (or again becomes) a participant
   and so manages it. Archived groups too, so they can still be restored. Groups
-  with nobody left in them are left alone. ``app.unmanaged_groups_of`` and
-  ``app.lock_unmanaged_group`` (SECURITY DEFINER, only from a trigger) find
-  them and take each group's participant lock before it checks again.
+  with nobody left in them are left alone. ``app.groups_to_check_for_handover``
+  and ``app.lock_unmanaged_group`` (SECURITY DEFINER, only from a trigger) list
+  the person's groups and take each one's participant lock before checking it,
+  so two changes made at once cannot both miss a group left unmanaged. A
+  change outside the workspace in context hands nothing over.
 - ``participants_*_handover`` let that trigger (and nothing at depth 0) read,
   add and reactivate exactly that participation, and ``guard_participant_write``
   allows it.
@@ -67,11 +70,15 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     ), false)
 $$;
 
--- True only from a trigger: ``who`` is the current workspace's active Owner and
--- the group lacks a manager, so the Owner may be made its participant.
+-- True only from hand_over_unmanaged_groups, while it hands this group over
+-- (it marks the group for the transaction): ``who`` is the current workspace's
+-- active Owner and the group lacks a manager, so the Owner may be made its
+-- participant. No other trigger gets these rights.
 CREATE FUNCTION app.is_handover_target(g uuid, who uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT coalesce(pg_trigger_depth() > 0 AND EXISTS (
+    SELECT coalesce(pg_trigger_depth() > 0
+        AND current_setting('qrza.handover_group', true) = g::text
+        AND EXISTS (
         SELECT 1 FROM qrza.workspace_members m
         WHERE m.workspace_id = app.current_workspace() AND m.user_id = who
           AND m.role = 'owner' AND m.status = 'active'
@@ -79,15 +86,17 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- From hand_over_unmanaged_groups only: the groups of the current workspace that
--- ``who`` takes or took part in as a member and that now lack a manager.
-CREATE FUNCTION app.unmanaged_groups_of(who uuid) RETURNS SETOF uuid
+-- ``who`` takes part in as a member, or stopped taking part in during this
+-- transaction (with the membership that ended). Each is then locked and checked
+-- again, so two changes made at once cannot both miss a group left unmanaged.
+CREATE FUNCTION app.groups_to_check_for_handover(who uuid) RETURNS SETOF uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT p.group_id
     FROM qrza.group_participants p
     WHERE pg_trigger_depth() > 0
       AND p.workspace_id = app.current_workspace()
       AND p.user_id = who AND p.participant_type = 'member'
-      AND app.group_lacks_manager(p.group_id)
+      AND (p.status = 'active' OR p.removed_at = now())
     ORDER BY p.group_id
 $$;
 
@@ -117,7 +126,7 @@ END $$;
 DEFINER_FUNCTIONS = (
     "app.group_lacks_manager(uuid)",
     "app.is_handover_target(uuid, uuid)",
-    "app.unmanaged_groups_of(uuid)",
+    "app.groups_to_check_for_handover(uuid)",
     "app.lock_unmanaged_group(uuid)",
 )
 
@@ -130,13 +139,16 @@ DECLARE
     g uuid;
     owner_id uuid;
 BEGIN
+    -- qrza_app always changes a membership of the workspace in context; nothing
+    -- is handed over for a change made outside it.
     IF OLD.workspace_id IS DISTINCT FROM app.current_workspace() THEN
-        RAISE EXCEPTION 'not found' USING ERRCODE = 'no_data_found';
+        RETURN NULL;
     END IF;
-    FOR g IN SELECT app.unmanaged_groups_of(OLD.user_id)
+    FOR g IN SELECT app.groups_to_check_for_handover(OLD.user_id)
     LOOP
         owner_id := app.lock_unmanaged_group(g);
         CONTINUE WHEN owner_id IS NULL;
+        PERFORM set_config('qrza.handover_group', g::text, true);
         UPDATE qrza.group_participants p SET status = 'active'
         WHERE p.group_id = g AND p.user_id = owner_id AND p.status <> 'active';
         IF NOT FOUND THEN
@@ -144,6 +156,7 @@ BEGIN
                 (workspace_id, group_id, user_id, participant_type, added_by, joined_via)
             VALUES (OLD.workspace_id, g, owner_id, 'member', app.current_user_id(), 'direct');
         END IF;
+        PERFORM set_config('qrza.handover_group', '', true);
     END LOOP;
     RETURN NULL;
 END $$;

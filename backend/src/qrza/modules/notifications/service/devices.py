@@ -6,9 +6,11 @@ that signs in to another account moves. The move ends the other account's
 binding (its pushes stop going to the device, and the device answers to a new
 id), and pushes carry no personal content (``delivery``), only ids the app
 reads after sign-in, so someone who registers a token that is not theirs learns
-nothing and receives nothing of the other account. The app registers its token
-again on every launch, so a device taken this way returns to its own account
-the next time it is opened.
+nothing and receives nothing of the other account. Known limit: until the
+device's own app registers again, the other account's pushes stop (a denial of
+notifications, not a leak), and the token holder's own generic pushes reach it.
+The app registers its token again on every launch, so a device taken this way
+returns to its own account the next time it is opened.
 """
 
 import uuid

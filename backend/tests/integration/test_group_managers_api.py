@@ -2,10 +2,14 @@
 by leaving or losing the workspace or by a role change, goes to the workspace
 Owner."""
 
+import asyncio
 import uuid
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+
+from qrza.core.db import TenantContext, tenant_session
 
 from .helpers import Sessions, run
 from .test_groups_api import Api, Person, Team, add, api, codes, create_group, team
@@ -129,7 +133,7 @@ async def test_handover_participations_are_out_of_reach_outside_the_trigger(
         assert rows[0].v is False
     rows = await run(
         app_sessions,
-        "SELECT count(*) AS n FROM app.unmanaged_groups_of(:u)",
+        "SELECT count(*) AS n FROM app.groups_to_check_for_handover(:u)",
         user=team.owner.id,
         workspace=team.id,
         u=team.member.id,
@@ -142,3 +146,50 @@ async def test_the_last_manager_still_cannot_just_leave_the_group(api: Api, team
     await add(api, team, group, team.member, team.other)
     refused = await api.call("POST", f"{team.path}/groups/{group}/leave", team.member)
     assert codes(refused) == [(409, "last_manager")]
+
+
+async def test_two_managers_losing_the_role_at_once_still_leave_a_manager(
+    api: Api, team: Team, app_sessions: Sessions
+) -> None:
+    """Each change locks the person's groups before it checks them, so the second
+    of two changes made at the same time sees the first and hands the group over."""
+    group = await create_group(api, team, team.member)
+    await add(api, team, group, team.member, team.admin, team.other)
+    demote = text(
+        "UPDATE workspace_members SET role = 'viewer' WHERE workspace_id = :ws AND user_id = :u"
+    )
+    context = TenantContext(user_id=team.owner.id, workspace_id=team.id)
+
+    async def demote_member() -> None:
+        async with tenant_session(app_sessions, context) as s:
+            await s.execute(demote, {"ws": team.id, "u": team.member.id})
+
+    async with tenant_session(app_sessions, context) as s:
+        await s.execute(demote, {"ws": team.id, "u": team.admin.id})
+        second = asyncio.create_task(demote_member())
+        await asyncio.sleep(0.5)
+        assert not second.done()  # waits for the first change's group lock
+    await asyncio.wait_for(second, timeout=10)
+
+    assert await manages(api, team, group, team.owner)
+    assert (await participants(api, team, group, team.other))[str(team.owner.id)] == "manager"
+
+
+async def test_the_handover_mark_alone_grants_nothing(
+    api: Api, team: Team, app_sessions: Sessions
+) -> None:
+    """The handover rights need both the trigger's mark on the group and a
+    trigger: setting the mark from a plain statement grants nothing."""
+    group = await create_group(api, team, team.member)
+    await add(api, team, group, team.member, team.other)
+    rows = await run(
+        app_sessions,
+        "SELECT set_config('qrza.handover_group', :g, true) AS v,"
+        " app.is_handover_target(:gid, :o) AS target",
+        user=team.owner.id,
+        workspace=team.id,
+        g=group,
+        gid=uuid.UUID(group),
+        o=team.owner.id,
+    )
+    assert rows[0].target is False  # trigger depth 0, mark or not

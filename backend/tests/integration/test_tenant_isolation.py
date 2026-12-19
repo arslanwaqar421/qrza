@@ -116,6 +116,22 @@ DEFINER_EXECUTE = {
         "Names and derived roles of a visible group's active participants, so an external"
         " participant sees the list members see."
     ),
+    "app.group_lacks_manager": (
+        "From a trigger only: a group of the current workspace has active participants and"
+        " none of them manages it; true or false, nothing else."
+    ),
+    "app.is_handover_target": (
+        "Handover policies, from the trigger that marked that group only: the person is the"
+        " current workspace's active Owner and the group lacks a manager."
+    ),
+    "app.groups_to_check_for_handover": (
+        "From a trigger only: ids of the current workspace's groups someone takes part in, or"
+        " stopped taking part in during this transaction, to check for a manager."
+    ),
+    "app.lock_unmanaged_group": (
+        "From a trigger only: locks a group of the current workspace and answers its Owner's"
+        " id when it still lacks a manager, else NULL."
+    ),
     "app.invitation_for_removed_member": (
         "From a trigger only: a pending email invitation of the current workspace is"
         " addressed to someone the caller, a manager there, removed in this transaction."
@@ -146,6 +162,10 @@ DEFINER_EXECUTE = {
 # Reports have no user and never sign anyone in.
 NOT_FOR_REPORTS = {
     "app.is_active_member",
+    "app.group_lacks_manager",
+    "app.is_handover_target",
+    "app.groups_to_check_for_handover",
+    "app.lock_unmanaged_group",
     "app.membership_ended",
     "app.invitation_acceptable",
     "app.invitation_accepted_now",
