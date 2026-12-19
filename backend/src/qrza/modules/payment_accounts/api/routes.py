@@ -20,12 +20,13 @@ where to send money; it never moves money.
   masked, of someone the caller owes there or has a pending payment to (404
   not_found otherwise, whether or not the person exists).
 - ``POST /workspaces/{ws}/users/{user_id}/payment-accounts/{id}/reveal`` -> the
-  full number and IBAN, same rule, never for a Viewer (403); each reveal writes
-  an audit event naming who viewed whose account.
+  full number and IBAN, same rule; a Viewer gets 403 for someone else's accounts
+  on both (an external participant of the group may); each reveal writes an
+  audit event naming who viewed whose account.
 
-Reveals are limited to 10 an hour per caller, answer ``Cache-Control:
-no-store`` and are never logged; numbers are never put in errors or logs. Every
-answer here is ``private, no-store``.
+Reveals are limited to 10 an hour per caller (429 reveal_rate_limited), answer
+``Cache-Control: no-store`` and are never logged; numbers are never put in errors
+or logs. Every answer here is ``private, no-store``.
 """
 
 import re
@@ -39,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from qrza.core.errors import ApiError
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.auth.public import CurrentUser
+from qrza.modules.groups.public import ParticipantSession
 from qrza.modules.payment_accounts.api.schemas import (
     AccountProviderResponse,
     AddPaymentAccountRequest,
@@ -58,7 +60,6 @@ from qrza.modules.payment_accounts.domain.model import (
 )
 from qrza.modules.payment_accounts.service import accounts
 from qrza.modules.payment_accounts.service.crypto import PaymentCipher
-from qrza.modules.tenancy.public import WorkspaceSession
 
 router = APIRouter(tags=["payment-accounts"])
 
@@ -86,6 +87,22 @@ def _cipher(request: Request) -> PaymentCipher:
 async def _limit(request: Request, scope: str, user_id: uuid.UUID, limit: int, window: int) -> None:
     redis: Redis = request.app.state.redis
     await enforce(redis, [RateRule(scope, str(user_id), limit, window)])
+
+
+async def _limit_reveals(request: Request, user_id: uuid.UUID) -> None:
+    """Ten reveals an hour per caller, own and others' together; past that the
+    429 says so with its own code (API spec 1.5)."""
+    try:
+        await _limit(request, "payment_account_reveal:user", user_id, REVEALS_PER_HOUR, HOUR)
+    except ApiError as error:
+        if error.status != status.HTTP_429_TOO_MANY_REQUESTS:
+            raise
+        raise ApiError(
+            429,
+            "reveal_rate_limited",
+            "Too many account reveals; try again later.",
+            headers=error.headers,
+        ) from None
 
 
 def _error(error: PaymentAccountError) -> ApiError:
@@ -246,7 +263,7 @@ async def deactivate(
 async def reveal_own(
     account_id: uuid.UUID, user: CurrentUser, request: Request, response: Response
 ) -> RevealedAccountResponse:
-    await _limit(request, "payment_account_reveal:user", user.user_id, REVEALS_PER_HOUR, HOUR)
+    await _limit_reveals(request, user.user_id)
     try:
         found = await accounts.reveal_own(_sessions(request), _cipher(request), user, account_id)
     except PaymentAccountError as error:
@@ -259,7 +276,7 @@ async def reveal_own(
     response_model=PaymentAccountListResponse,
 )
 async def list_of(
-    user_id: uuid.UUID, scope: WorkspaceSession, response: Response
+    user_id: uuid.UUID, scope: ParticipantSession, response: Response
 ) -> PaymentAccountListResponse:
     try:
         found = await accounts.list_of(scope, user_id)
@@ -276,11 +293,11 @@ async def list_of(
 async def reveal_of(
     user_id: uuid.UUID,
     account_id: uuid.UUID,
-    scope: WorkspaceSession,
+    scope: ParticipantSession,
     request: Request,
     response: Response,
 ) -> RevealedAccountResponse:
-    await _limit(request, "payment_account_reveal:user", scope.user_id, REVEALS_PER_HOUR, HOUR)
+    await _limit_reveals(request, scope.user_id)
     try:
         found = await accounts.reveal_of(scope, _cipher(request), user_id, account_id)
     except PaymentAccountError as error:

@@ -79,7 +79,7 @@ class ReauthenticationRequiredError(PaymentAccountError):
 class PaymentAccountForbiddenError(PaymentAccountError):
     status = 403
     code = "forbidden"
-    message = "viewers cannot see full account numbers"
+    message = "viewers cannot see other people's payment accounts"
 
 
 class PaymentAccountUnavailableError(PaymentAccountError):

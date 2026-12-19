@@ -20,7 +20,8 @@ Who sees an account (``app.can_view_payment_accounts_of``, running as the
 caller): its owner, and, inside the current workspace, someone who owes them on
 an open debt or has a payment to them waiting for confirmation; then only active
 accounts. Revealing someone else's number writes an audit event, which qrza_app
-may insert only for an active account it can see, never as a Viewer.
+may insert only for an active account it can see, never as a Viewer (an
+external participant of the group, who has no workspace role, may).
 """
 
 from collections.abc import Sequence
@@ -196,7 +197,7 @@ REVEAL_CLAUSE = """
                  AND entity_type = 'payment_account'
                  AND group_id IS NULL
                  AND actor_user_id IS NOT NULL
-                 AND app.has_role(ARRAY['owner', 'admin', 'member'])
+                 AND NOT app.has_role(ARRAY['viewer'])
                  AND EXISTS (SELECT 1 FROM qrza.payment_accounts pa
                              WHERE pa.id = entity_id AND pa.status = 'active'
                                AND pa.user_id <> app.current_user_id()))"""

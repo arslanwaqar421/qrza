@@ -209,9 +209,7 @@ async def test_owners_reveal_only_soon_after_signing_in(api: Api, seed: AsyncEng
     assert "0000001234567890" not in stale.text
 
 
-async def test_a_number_sealed_with_another_key_is_never_shown(
-    api: Api, seed: AsyncEngine
-) -> None:
+async def test_a_number_sealed_with_another_key_is_never_shown(api: Api, seed: AsyncEngine) -> None:
     who = await api.person("Ali")
     wallet = await added(api, who, "jazzcash", account_number="03001234567")
     async with seed.begin() as conn:
@@ -230,7 +228,8 @@ async def test_reveals_are_rate_limited(api: Api) -> None:
     for _ in range(10):
         await api.ok("POST", f"{ME}/{wallet['id']}/reveal", who)
     limited = await api.call("POST", f"{ME}/{wallet['id']}/reveal", who)
-    assert limited.status_code == 429
+    assert codes(limited) == [(429, "reveal_rate_limited")]
+    assert "03001234567" not in limited.text
 
 
 async def test_only_someone_who_owes_sees_and_reveals_accounts(api: Api, team: Team) -> None:
@@ -248,8 +247,10 @@ async def test_only_someone_who_owes_sees_and_reveals_accounts(api: Api, team: T
 
     # Nobody who owes the member nothing sees anything; the answer does not tell
     # whether the person exists.
-    for who in (team.admin, team.owner, team.viewer):
+    for who in (team.admin, team.owner):
         assert codes(await api.call("GET", base, who)) == [(404, "not_found")], who.name
+    # A Viewer never sees someone else's accounts (API spec 3).
+    assert codes(await api.call("GET", base, team.viewer)) == [(403, "forbidden")]
     nobody = f"{team.path}/users/{uuid.uuid4()}/payment-accounts"
     assert codes(await api.call("GET", nobody, team.other)) == [(404, "not_found")]
     assert codes(await api.call("GET", base, team.outsider)) == [(404, "not_found")]

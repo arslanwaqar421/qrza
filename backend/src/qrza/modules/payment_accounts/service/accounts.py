@@ -61,7 +61,9 @@ from qrza.modules.tenancy.public import WorkspaceScope
 
 Sessions = async_sessionmaker[AsyncSession]
 log = get_logger(__name__)
-REVEAL_ROLES = ("owner", "admin", "member")
+# Who may see and reveal the accounts of someone they owe (API spec 3, matrix):
+# everyone but a Viewer, an external participant of the group included.
+OTHERS_ROLES = ("owner", "admin", "member", "external")
 
 
 def _account(row: repo.AccountRow) -> PaymentAccount:
@@ -272,7 +274,10 @@ async def _visible(scope: WorkspaceScope, user_id: uuid.UUID) -> None:
 
 
 async def list_of(scope: WorkspaceScope, user_id: uuid.UUID) -> list[PaymentAccount]:
-    """Active accounts, masked, of someone the caller owes (or themselves)."""
+    """Active accounts, masked, of someone the caller owes (or themselves); never
+    someone else's for a Viewer."""
+    if user_id != scope.user_id and scope.role not in OTHERS_ROLES:
+        raise PaymentAccountForbiddenError
     await _visible(scope, user_id)
     return [_account(a) for a in await repo.list_for(scope.session, user_id, active_only=True)]
 
@@ -282,7 +287,7 @@ async def reveal_of(
 ) -> Revealed:
     """The full number of an active account of someone the caller owes, never for a
     Viewer; audited in the same transaction, naming who viewed whose account."""
-    if scope.role not in REVEAL_ROLES:
+    if scope.role not in OTHERS_ROLES:
         raise PaymentAccountForbiddenError
     if user_id == scope.user_id:
         raise PaymentAccountNotFoundError  # their own: /me/payment-accounts/{id}/reveal
