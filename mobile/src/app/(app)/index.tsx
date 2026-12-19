@@ -2,6 +2,8 @@ import { Link, Stack, useFocusEffect, useRouter } from "expo-router";
 import { useCallback } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
+import { unreadCount } from "../../api/notifications";
+import { unreadText } from "../../notifications/targets";
 import { listWorkspaces, ROLE_LABELS } from "../../api/workspaces";
 import { session } from "../../auth/session";
 import { useSession } from "../../auth/useSession";
@@ -21,6 +23,8 @@ export default function Home() {
   const unverifiedEmail = user && !user.email_verified_at ? user.email : null;
   const workspaces = useQuery(listWorkspaces);
   const items = workspaces.data ?? [];
+  const unread = useQuery(unreadCount);
+  const badge = unreadText(unread.data);
 
   useFocusEffect(
     useCallback(() => {
@@ -35,9 +39,18 @@ export default function Home() {
         options={{
           title: "QRZA",
           headerRight: () => (
-            <Link href="/account" style={styles.headerLink}>
-              Account
-            </Link>
+            <View style={styles.headerLinks}>
+              <Link
+                href="/notifications"
+                style={styles.headerLink}
+                accessibilityLabel={badge ? `Notifications, ${badge} unread` : "Notifications"}
+              >
+                {badge ? `Notifications (${badge})` : "Notifications"}
+              </Link>
+              <Link href="/account" style={styles.headerLink}>
+                Account
+              </Link>
+            </View>
           ),
         }}
       />
@@ -82,5 +95,6 @@ const styles = StyleSheet.create({
   heading: { fontSize: 18, fontWeight: "600", color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
   list: { gap: space.xs },
+  headerLinks: { flexDirection: "row", gap: space.xs },
   headerLink: { fontSize: 16, color: colors.primary, padding: space.xs },
 });
