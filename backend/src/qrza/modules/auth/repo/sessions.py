@@ -190,6 +190,19 @@ async def revoke_all(session: AsyncSession, reason: str) -> None:
     )
 
 
+async def revoke_all_but_family(session: AsyncSession, session_id: uuid.UUID, reason: str) -> None:
+    """Revoke every live session of the context user except ``session_id``'s family."""
+    await session.execute(
+        text(
+            "UPDATE auth_sessions SET revoked_at = now(), revoked_reason = :reason"
+            " WHERE user_id = app.current_user_id() AND revoked_at IS NULL"
+            " AND family_id IS DISTINCT FROM"
+            " (SELECT s.family_id FROM auth_sessions s WHERE s.id = :id)"
+        ),
+        {"id": session_id, "reason": reason},
+    )
+
+
 async def is_live(session: AsyncSession, session_id: uuid.UUID) -> bool:
     """The session belongs to the context user, is not revoked and has not expired."""
     row = (

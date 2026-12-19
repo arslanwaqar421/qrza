@@ -32,3 +32,7 @@ class PasswordHashingBusyError(AuthError):
 
 class InvalidSingleUseTokenError(AuthError):
     """Unknown, expired or already used email verification or password reset token."""
+
+
+class WrongCurrentPasswordError(AuthError):
+    """The current password given to change it is wrong, or the account has none."""

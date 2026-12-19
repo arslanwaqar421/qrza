@@ -173,8 +173,11 @@ async def test_push_goes_to_the_recipients_devices_and_mail_only_when_chosen(
 
 
 async def test_no_mail_to_an_unverified_address(
-    api: Api, team: Team, queue: Queue, app_sessions: Sessions
+    api: Api, team: Team, queue: Queue, app_sessions: Sessions, seed: AsyncEngine
 ) -> None:
+    await execute(
+        seed, "UPDATE qrza.users SET email_verified_at = NULL WHERE id = :id", id=team.other.id
+    )
     await api.ok(
         "PUT",
         "/me/notification-preferences",

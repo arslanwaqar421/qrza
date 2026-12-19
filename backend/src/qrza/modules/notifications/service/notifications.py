@@ -6,7 +6,7 @@ user's rows out of reach.
 """
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -74,6 +74,18 @@ async def unread_count(sessions: Sessions, user_id: uuid.UUID) -> tuple[int, boo
     async with tenant_session(sessions, _own(user_id)) as session:
         found = await repo.unread_count(session, UNREAD_COUNT_CAP + 1)
     return min(found, UNREAD_COUNT_CAP), found > UNREAD_COUNT_CAP
+
+
+async def unread_counts(
+    sessions: Sessions, user_id: uuid.UUID, workspace_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, tuple[int, bool]]:
+    """Per workspace: its unread count, at most UNREAD_COUNT_CAP, and whether
+    there are more."""
+    if not workspace_ids:
+        return {}
+    async with tenant_session(sessions, _own(user_id)) as session:
+        found = await repo.unread_counts_by_workspace(session, workspace_ids, UNREAD_COUNT_CAP + 1)
+    return {ws: (min(n, UNREAD_COUNT_CAP), n > UNREAD_COUNT_CAP) for ws, n in found.items()}
 
 
 async def mark_read(sessions: Sessions, user_id: uuid.UUID, notification_id: uuid.UUID) -> None:

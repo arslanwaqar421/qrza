@@ -35,7 +35,14 @@ from qrza.modules.tenancy.api.routes import (
     WORKSPACE_UPDATE_PER_USER,
 )
 
-from .helpers import Draft, Sessions, add_participant, make_group, post_expense
+from .helpers import (
+    Draft,
+    Sessions,
+    add_participant,
+    make_group,
+    mark_email_verified,
+    post_expense,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -59,7 +66,7 @@ class Api:
     app: FastAPI
     http: httpx2.AsyncClient
 
-    async def person(self, email: str | None = None) -> Person:
+    async def person(self, email: str | None = None, *, verified: bool = True) -> Person:
         email = email or f"user-{uuid.uuid4().hex[:12]}@example.test"
         response = await self.http.post(
             f"{API}/auth/register",
@@ -67,6 +74,8 @@ class Api:
         )
         assert response.status_code == 201, response.text
         body = response.json()
+        if verified:
+            await mark_email_verified(uuid.UUID(body["user"]["id"]))
         return Person(uuid.UUID(body["user"]["id"]), email, body["access_token"])
 
     async def call(self, method: str, path: str, who: Person, json: Any = None) -> httpx2.Response:
@@ -728,7 +737,7 @@ async def test_every_unusable_token_gets_the_same_answer(
     assert len({str(problem(r)) for r in answers}) == 1
     assert (await api.call("GET", f"/workspaces/{team.ws}", guest)).status_code == 404
     # Someone whose own email is unverified gets one other answer, for all of them.
-    unverified = await api.person()
+    unverified = await api.person(verified=False)
     answers = [await api.accept(token, unverified) for token in tokens]
     assert {(r.status_code, r.json()["code"]) for r in answers} == {(403, "email_unverified")}
     assert len({str(problem(r)) for r in answers}) == 1
@@ -742,7 +751,7 @@ async def test_an_unverified_account_cannot_claim_an_email_invitation(
         await api.invite(team.ws, team.owner, kind="email", email=email, role="admin")
     ).json()
     # Anyone can register the invited address before its owner does.
-    squatter = await api.person(email)
+    squatter = await api.person(email, verified=False)
     refused = await api.accept(invitation["token"], squatter)
     assert (refused.status_code, refused.json()["code"]) == (403, "email_unverified")
     assert (await api.call("GET", f"/workspaces/{team.ws}", squatter)).status_code == 404
