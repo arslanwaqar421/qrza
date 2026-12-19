@@ -37,12 +37,32 @@ describe("groups page", () => {
       [`${LIST}&oversight=true`]: () =>
         Response.json({ items: [GROUP, { ...GROUP, id: "g2", name: "Office lunch", is_manager: false }], next_offset: null }),
     });
-    renderAs(workspace({ role: "admin" }));
+    renderAs(workspace({ role: "admin", oversight_enabled: true }));
     await screen.findByText("Hunza trip");
     expect(screen.queryByText("Office lunch")).toBeNull();
     await userEvent.setup().click(screen.getByLabelText(/Show every group/));
     const link = await screen.findByRole("link", { name: "Office lunch" });
     expect(link.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}/groups/g2?view=oversight`);
+  });
+
+  it("tells an Admin that oversight is off instead of offering it", async () => {
+    const calls = stubFetch({ [LIST]: () => Response.json({ items: [GROUP], next_offset: null }) });
+    renderAs(workspace({ role: "admin", oversight_enabled: false }));
+    await screen.findByText("Hunza trip");
+    expect(screen.queryByLabelText(/Show every group/)).toBeNull();
+    expect(screen.getByText(/Oversight is off, so you see only the groups you take part in/)).toBeTruthy();
+    expect(calls.every((c) => !c.key.includes("oversight=true"))).toBe(true);
+  });
+
+  it("explains a refusal when oversight was turned off meanwhile", async () => {
+    stubFetch({
+      [LIST]: () => Response.json({ items: [GROUP], next_offset: null }),
+      [`${LIST}&oversight=true`]: () => Response.json({ code: "oversight_disabled" }, { status: 403 }),
+    });
+    renderAs(workspace({ role: "admin", oversight_enabled: true }));
+    await screen.findByText("Hunza trip");
+    await userEvent.setup().click(screen.getByLabelText(/Show every group/));
+    expect(await screen.findByRole("heading", { name: "Oversight is off" })).toBeTruthy();
   });
 
   it("hides oversight and group creation from a viewer", async () => {

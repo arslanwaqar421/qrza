@@ -1,17 +1,30 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { currentUser, safeNextPath, setSignedOutHandler, type Account } from "./api";
 
-const SessionContext = createContext<Account | null>(null);
+interface SessionState {
+  account: Account;
+  /** Replace the signed-in user's details, e.g. after editing the profile. */
+  setAccount: (account: Account) => void;
+}
+
+const SessionContext = createContext<SessionState | null>(null);
 
 /** The signed-in user. Only use inside SessionGate. */
 export function useAccount(): Account {
-  const account = useContext(SessionContext);
-  if (!account) throw new Error("useAccount must be used inside SessionGate");
-  return account;
+  const state = useContext(SessionContext);
+  if (!state) throw new Error("useAccount must be used inside SessionGate");
+  return state.account;
+}
+
+/** Updates the signed-in user's details shown across the app. Only use inside SessionGate. */
+export function useSetAccount(): (account: Account) => void {
+  const state = useContext(SessionContext);
+  if (!state) throw new Error("useSetAccount must be used inside SessionGate");
+  return state.setAccount;
 }
 
 type State = { kind: "loading" } | { kind: "ready"; account: Account } | { kind: "failed" };
@@ -23,6 +36,11 @@ type State = { kind: "loading" } | { kind: "ready"; account: Account } | { kind:
 export function SessionGate({ children }: { children: ReactNode }) {
   const router = useRouter();
   const [state, setState] = useState<State>({ kind: "loading" });
+  const setAccount = useCallback((account: Account) => setState({ kind: "ready", account }), []);
+  const value = useMemo(
+    () => (state.kind === "ready" ? { account: state.account, setAccount } : null),
+    [state, setAccount],
+  );
 
   // The session is read once, when the gate mounts. A later 401 from any API
   // call sends the user to sign in, back to whatever page they are on by then.
@@ -55,5 +73,5 @@ export function SessionGate({ children }: { children: ReactNode }) {
       </p>
     );
   }
-  return <SessionContext.Provider value={state.account}>{children}</SessionContext.Provider>;
+  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

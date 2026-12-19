@@ -85,6 +85,20 @@ export interface Account {
   display_name: string;
   email_verified_at: string | null;
   last_active_workspace_id: string | null;
+  /** Only on the full profile (GET /me); sign-in answers leave them out. */
+  phone_e164?: string | null;
+  locale?: Locale;
+}
+
+export type Locale = "en" | "ur";
+
+/** The signed-in user's full profile (GET and PATCH /me). */
+export interface Profile extends Account {
+  phone_e164: string | null;
+  locale: Locale;
+  onboarding_completed_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 /** The signed-in user, or null when there is no session. */
@@ -119,6 +133,21 @@ export async function signUp(email: string, password: string, displayName: strin
 /** Mail the signed-in user a new verification link. */
 export async function resendVerification(): Promise<void> {
   const response = await send("/api/session/resend-verification", "POST");
+  if (!response.ok) throw await toError(response);
+}
+
+/**
+ * Change the signed-in user's password. The API then ends every other sign-in;
+ * this one stays signed in. Throws ApiError (invalid_current_password, ...).
+ */
+export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  const response = await send("/api/session/password", "POST", {
+    body: { current_password: currentPassword, new_password: newPassword },
+  });
+  if (response.status === 401) {
+    onSignedOut();
+    throw await toError(response);
+  }
   if (!response.ok) throw await toError(response);
 }
 
@@ -174,6 +203,10 @@ export function describeError(error: unknown): string {
     invitation_email_mismatch: "This invitation was sent to a different email address than the one you're signed in with.",
     already_workspace_member: "You're already a member of this workspace, so you can be added to the group directly.",
     email_unavailable: "This email cannot be used to create an account.",
+    invalid_current_password: "The current password is incorrect.",
+    oversight_disabled:
+      "Oversight is off for this workspace, so you can only open groups you take part in. The workspace Owner can turn it on in Settings.",
+    invalid_period: "The start date must be before the end date.",
   };
   return messages[error.code] ?? error.detail ?? "Something went wrong. Try again.";
 }
