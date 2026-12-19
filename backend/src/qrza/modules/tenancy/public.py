@@ -6,7 +6,8 @@ Other modules may import only from this file, never from tenancy.api, .service,
 path, answers 404 to anyone who is not an active member, and gives the route a
 ``WorkspaceScope`` whose ``session`` runs with the caller and that workspace in
 its tenant context. ``get_workspace`` reads the scope's workspace with the
-caller's role; ``set_workspace_owner`` names a new Owner, for an accepted
+caller's role; ``list_workspaces`` pages the user's own workspaces with their
+role; ``set_workspace_owner`` names a new Owner, for an accepted
 ownership transfer only. ``Sessions`` is the app's session factory, for routes that open
 their own transactions.
 """
@@ -17,7 +18,11 @@ from qrza.modules.tenancy.api.routes import router, workspace_response
 from qrza.modules.tenancy.api.schemas import WorkspaceResponse
 from qrza.modules.tenancy.domain.model import MANAGER_ROLES, Workspace
 from qrza.modules.tenancy.service.context import WorkspaceScope
-from qrza.modules.tenancy.service.workspaces import get_workspace, set_workspace_owner
+from qrza.modules.tenancy.service.workspaces import (
+    get_workspace,
+    list_workspaces,
+    set_workspace_owner,
+)
 
 __all__ = [
     "MANAGER_ROLES",
@@ -27,6 +32,7 @@ __all__ = [
     "WorkspaceScope",
     "WorkspaceSession",
     "get_workspace",
+    "list_workspaces",
     "router",
     "set_workspace_owner",
     "workspace_response",

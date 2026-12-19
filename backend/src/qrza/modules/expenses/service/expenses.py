@@ -141,17 +141,21 @@ async def list_expenses(
 async def get_expense(
     scope: WorkspaceScope, expense_id: uuid.UUID, *, oversight: bool = False
 ) -> ExpenseDetail:
-    async with oversight_reading(scope, oversight):
-        return await _detail(scope, expense_id)
+    async with oversight_reading(scope, oversight) as read:
+        detail = await _detail(scope, expense_id)
+        read.about(detail.summary.group_id, "expense", expense_id)
+    return detail
 
 
 async def expense_history(
     scope: WorkspaceScope, expense_id: uuid.UUID, *, oversight: bool = False
 ) -> list[RevisionView]:
     """Every revision of the expense, oldest first, with its payers and splits."""
-    async with oversight_reading(scope, oversight):
-        if not await reads.expense_exists(scope.session, expense_id):
+    async with oversight_reading(scope, oversight) as read:
+        group_id = await reads.expense_group(scope.session, expense_id)
+        if group_id is None:
             raise ExpenseNotFoundError
+        read.about(group_id, "expense", expense_id, part="history")
         revisions = await reads.revisions_of(scope.session, expense_id)
         ids = [r.id for r in revisions]
         payers = _by_revision(await reads.payers_of(scope.session, ids))

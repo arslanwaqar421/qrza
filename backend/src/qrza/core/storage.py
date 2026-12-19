@@ -16,11 +16,12 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from qrza.core.config import Settings
+from qrza.core.config import Environment, Settings
 from qrza.core.logging import get_logger
 
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
+    from mypy_boto3_s3.type_defs import CopySourceTypeDef
 
 _NOT_FOUND = (404, "404", "NoSuchKey", "NotFound")
 # Clients post under this prefix; the worker copies what it accepts out of it,
@@ -39,6 +40,10 @@ class StorageError(RuntimeError):
     """Object storage could not be reached or refused a request; trying again may help."""
 
 
+class StorageSetupError(RuntimeError):
+    """The bucket cannot be set up safely in this environment."""
+
+
 @dataclass(frozen=True, slots=True)
 class PresignedPost:
     url: str = field(repr=False)
@@ -49,6 +54,8 @@ class PresignedPost:
 class StoredObject:
     size: int
     content_type: str | None
+    # The object's ETag, to copy exactly this version of it (``copy``'s ``if_match``).
+    etag: str | None = None
 
 
 class ObjectStorage(Protocol):
@@ -70,8 +77,10 @@ class ObjectStorage(Protocol):
         """The first ``length`` bytes (fewer if it is shorter) of the object; b"" if
         there is none."""
 
-    def copy(self, source: str, target: str) -> bool:
-        """Copy ``source`` to ``target`` as it is now. False if ``source`` is gone."""
+    def copy(self, source: str, target: str, *, if_match: str | None = None) -> bool:
+        """Copy ``source`` to ``target`` as it is now. False if ``source`` is gone.
+        With ``if_match``, only if ``source`` still has that ETag; if it changed,
+        ``StorageError`` is raised and nothing is copied."""
 
     def delete(self, key: str) -> None:
         """Remove the object; nothing happens if it is gone already."""
@@ -96,7 +105,10 @@ def create_s3_client(settings: Settings, endpoint_url: str | None = None) -> "S3
 
 def ensure_bucket(settings: Settings, client: "S3Client | None" = None) -> bool:
     """Create the configured bucket if it is missing and set its lifecycle rule.
-    Returns True if the bucket was created."""
+    Returns True if the bucket was created.
+
+    Outside local and test environments, storage that cannot expire ``uploads/``
+    is refused (``StorageSetupError``): leftover uploads would fill the disk."""
     client = client or create_s3_client(settings)
     created = False
     try:
@@ -107,14 +119,20 @@ def ensure_bucket(settings: Settings, client: "S3Client | None" = None) -> bool:
             raise
         client.create_bucket(Bucket=settings.s3_bucket)
         created = True
-    _set_lifecycle(client, settings.s3_bucket)
+    local = settings.environment in (Environment.LOCAL, Environment.TEST)
+    if not _set_lifecycle(client, settings.s3_bucket) and not local:
+        raise StorageSetupError(
+            f"the bucket's lifecycle rules for {UPLOADS_PREFIX} and {EXPORTS_PREFIX} cannot"
+            f" be set, so leftover files would never expire; refusing in {settings.environment}"
+        )
     return created
 
 
-def _set_lifecycle(client: "S3Client", bucket: str) -> None:
+def _set_lifecycle(client: "S3Client", bucket: str) -> bool:
     """Expire what is left under ``uploads/`` after a day (uploads never
     completed, refused, or whose cleanup failed) and report exports under
-    ``exports/`` after a day. Setting it again replaces it."""
+    ``exports/`` after a day. Setting it again replaces it. False when the
+    storage does not support lifecycle rules."""
     try:
         client.put_bucket_lifecycle_configuration(
             Bucket=bucket,
@@ -139,6 +157,8 @@ def _set_lifecycle(client: "S3Client", bucket: str) -> None:
         if _code(error) not in _UNSUPPORTED:
             raise
         log.warning("storage_lifecycle_unsupported", error=_code(error))
+        return False
+    return True
 
 
 def _not_found(error: ClientError) -> bool:
@@ -217,6 +237,7 @@ class S3ObjectStorage:
         return StoredObject(
             size=found["ContentLength"],
             content_type=found.get("ContentType"),
+            etag=found.get("ETag"),
         )
 
     def read_prefix(self, key: str, length: int) -> bytes:
@@ -233,14 +254,25 @@ class S3ObjectStorage:
         except BotoCoreError as error:
             raise StorageError(type(error).__name__) from None
 
-    def copy(self, source: str, target: str) -> bool:
+    def copy(self, source: str, target: str, *, if_match: str | None = None) -> bool:
+        # A changed source answers 412 PreconditionFailed: a StorageError, retried.
+        copy_source: CopySourceTypeDef = {"Bucket": self._bucket, "Key": source}
         try:
-            self._internal.copy_object(
-                Bucket=self._bucket,
-                Key=target,
-                CopySource={"Bucket": self._bucket, "Key": source},
-                MetadataDirective="COPY",
-            )
+            if if_match:
+                self._internal.copy_object(
+                    Bucket=self._bucket,
+                    Key=target,
+                    CopySource=copy_source,
+                    MetadataDirective="COPY",
+                    CopySourceIfMatch=if_match,
+                )
+            else:
+                self._internal.copy_object(
+                    Bucket=self._bucket,
+                    Key=target,
+                    CopySource=copy_source,
+                    MetadataDirective="COPY",
+                )
         except ClientError as error:
             if _not_found(error) and _code(error) != "NoSuchBucket":
                 return False

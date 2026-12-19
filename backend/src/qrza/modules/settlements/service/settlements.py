@@ -181,10 +181,11 @@ async def get_settlement(
     scope: WorkspaceScope, settlement_id: uuid.UUID, *, oversight: bool = False
 ) -> tuple[Settlement, list[StatusChange], list[Attachment]]:
     """The settlement, its status history and its attached proof."""
-    async with oversight_reading(scope, oversight):
+    async with oversight_reading(scope, oversight) as read:
         row = await repo.get(scope.session, settlement_id)
         if row is None:
             raise SettlementNotFoundError()
+        read.about(row.group_id, "settlement", settlement_id)
         changes = await repo.history(scope.session, settlement_id)
         proof = await settlement_attachments(scope.session, settlement_id)
     history = [

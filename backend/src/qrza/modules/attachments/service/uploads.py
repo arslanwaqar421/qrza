@@ -3,14 +3,18 @@
 1. ``request_upload`` records a pending file and returns a presigned POST for
    exactly its server-made key, its declared type and at most its declared
    size, valid for 5 minutes. Owners, Admins and Members may upload (a Viewer
-   only reads), with at most ``MAX_PENDING_UPLOADS`` waiting at once.
+   only reads), with at most ``MAX_PENDING_UPLOADS`` waiting at once, while the
+   workspace is not archived and its files stay within
+   ``WORKSPACE_STORAGE_BYTES``.
 2. ``complete`` marks the caller's own pending upload uploaded; the route then
    queues the check (``qrza.check_upload``) once that has committed.
-3. ``check_upload`` (the worker) runs as the uploader in the file's workspace:
-   unless they may no longer upload there, it copies the uploaded object to the
-   file's own key (which only the server writes) and reads that copy's size,
-   type and first bytes; if it is what was declared it marks the file ready,
-   otherwise it deletes both objects and marks the file quarantined.
+3. ``check_upload`` (the worker) runs as the uploader in the file's workspace,
+   holding the file's check lock: unless they may no longer upload there, it
+   reads the uploaded object's size and type, and if they fit what was declared
+   copies exactly that version of it to the file's own key (which only the
+   server writes) and reads that copy's size, type and first bytes; if it is
+   what was declared it marks the file ready, otherwise it deletes both
+   objects and marks the file quarantined.
 4. ``download_url`` gives a 5-minute presigned GET for a ready file the caller
    can see; Owners and Admins may ask to look with oversight.
 
@@ -41,9 +45,11 @@ from qrza.modules.attachments.domain.errors import (
     FileTooLargeError,
     FileTypeNotAllowedError,
     NoSuchFileError,
+    StorageQuotaExceededError,
     TooManyPendingUploadsError,
     UploadExpiredError,
     UploadForbiddenError,
+    WorkspaceArchivedError,
 )
 from qrza.modules.attachments.domain.files import (
     CONTENT_TYPES,
@@ -51,8 +57,10 @@ from qrza.modules.attachments.domain.files import (
     MAX_FILE_BYTES,
     SIGNATURE_BYTES,
     UPLOAD_WINDOW_SECONDS,
+    WORKSPACE_STORAGE_BYTES,
     StoredFacts,
     download_name,
+    fits,
     upload_key,
     verdict,
 )
@@ -135,9 +143,14 @@ async def request_upload(
     if size_bytes > MAX_FILE_BYTES:
         raise FileTooLargeError()
     session = scope.session
+    if not await repo.workspace_writable(session):
+        raise WorkspaceArchivedError()
     await repo.lock_uploads(session)
     if await repo.count_pending(session) >= MAX_PENDING_UPLOADS:
         raise TooManyPendingUploadsError()
+    await repo.lock_workspace_uploads(session)
+    if await repo.workspace_bytes(session) + size_bytes > WORKSPACE_STORAGE_BYTES:
+        raise StorageQuotaExceededError()
     row = await repo.insert(
         session, purpose=purpose, content_type=content_type, size_bytes=size_bytes
     )
@@ -173,8 +186,11 @@ async def complete(scope: WorkspaceScope, file_id: uuid.UUID) -> CheckRequest:
 async def download_url(
     scope: WorkspaceScope, storage: ObjectStorage, file_id: uuid.UUID, *, oversight: bool = False
 ) -> Download:
-    async with oversight_reading(scope, oversight):
+    async with oversight_reading(scope, oversight) as read:
         row = await repo.get(scope.session, file_id)
+        group_id = await repo.group_of(scope.session, file_id) if row is not None else None
+        if group_id is not None:
+            read.about(group_id, "file", file_id)
     if row is None:
         raise NoSuchFileError()
     if row.status != "ready":
@@ -200,38 +216,25 @@ async def check_upload(
     status, or None when there was nothing to check (not found, or not
     uploaded: checked already, or never completed) or the verdict could not be
     recorded (the uploader may no longer upload there). ``StorageError`` is
-    raised for the caller to retry; the file then stays uploaded."""
+    raised for the caller to retry; the file then stays uploaded.
+
+    The whole check runs in one transaction holding the file's check lock, so a
+    second check of the same file waits, then finds it checked and does nothing."""
     context = TenantContext(user_id=request.user_id, workspace_id=request.workspace_id)
     async with tenant_session(sessions, context) as session:
+        await repo.lock_check(session, request.file_id)
         row = await repo.get(session, request.file_id)
-        allowed = row is not None and await repo.caller_role(session) in _UPLOADERS
-    if row is None or row.status != "uploaded":
-        return None
-    source = upload_key(row.object_key)
-    target = row.object_key
-    # Copy first, then check the copy: only the server writes to ``target``, so
-    # what is checked is exactly what is served, whatever happens in ``source``.
-    copied = allowed and await _off_loop(lambda: storage.copy(source, target))
-    stored = await _off_loop(lambda: storage.head(target)) if copied else None
-    head = b""
-    if stored is not None and stored.size >= 1:
-        head = await _off_loop(lambda: storage.read_prefix(target, SIGNATURE_BYTES))
-    facts = StoredFacts(
-        size=stored.size if stored else None,
-        content_type=stored.content_type if stored else None,
-        head=head,
-    )
-    ready = stored is not None and verdict(row.content_type, row.size_bytes, facts)
-    if not ready:
-        # Deleted before the verdict is recorded: if recording fails, the retry
-        # finds no object and quarantines the file again.
-        await _off_loop(lambda: storage.delete(target))
-        await _off_loop(lambda: storage.delete(source))
-    async with tenant_session(sessions, context) as session:
-        moved = await repo.mark_checked(session, row.id, ready=ready, actual_size=facts.size)
+        if row is None or row.status != "uploaded":
+            return None
+        allowed = await repo.caller_role(session) in _UPLOADERS
+        facts, ready = await _inspect(storage, row, allowed=allowed)
+        moved = await repo.mark_checked(
+            session, row.id, ready=ready, actual_size=_recorded(facts.size)
+        )
     status = "ready" if ready else "quarantined"
     if ready:
         # Kept until the verdict is recorded, so a retry can copy it again.
+        source = upload_key(row.object_key)
         try:  # the checked copy is what is served; what is left here is never read
             await _off_loop(lambda: storage.delete(source))
         except StorageError as error:
@@ -240,3 +243,52 @@ async def check_upload(
         log.info("file_checked", file_id=str(row.id), status=status)
         return status
     return None
+
+
+# actual_size_bytes is an integer column; a larger object is recorded as this.
+_MAX_RECORDED_SIZE = 2_147_483_647
+
+
+def _recorded(size: int | None) -> int | None:
+    return None if size is None else min(size, _MAX_RECORDED_SIZE)
+
+
+async def _inspect(
+    storage: ObjectStorage, row: repo.FileRow, *, allowed: bool
+) -> tuple[StoredFacts, bool]:
+    """Look at the uploaded object and decide. Unless the uploader may still
+    upload, nothing is read. The posted object's size and type are read first,
+    so one that is too large or of another type is never copied; otherwise it
+    is copied (only if its ETag is still the one read) to the file's own key,
+    which only the server writes, and that copy is checked: what is checked is
+    exactly what is served, whatever happens under ``uploads/``. A refused file
+    has both objects deleted before the verdict is recorded, so if recording
+    fails the retry finds no object and quarantines the file again."""
+    source = upload_key(row.object_key)
+    target = row.object_key
+    posted = await _off_loop(lambda: storage.head(source)) if allowed else None
+    stored = None
+    facts = StoredFacts(
+        size=posted.size if posted else None,
+        content_type=posted.content_type if posted else None,
+        head=b"",
+    )
+    if posted is not None and fits(
+        row.content_type, row.size_bytes, posted.size, posted.content_type
+    ):
+        etag = posted.etag
+        copied = await _off_loop(lambda: storage.copy(source, target, if_match=etag))
+        stored = await _off_loop(lambda: storage.head(target)) if copied else None
+        head = b""
+        if stored is not None and stored.size >= 1:
+            head = await _off_loop(lambda: storage.read_prefix(target, SIGNATURE_BYTES))
+        facts = StoredFacts(
+            size=stored.size if stored else None,
+            content_type=stored.content_type if stored else None,
+            head=head,
+        )
+    ready = stored is not None and verdict(row.content_type, row.size_bytes, facts)
+    if not ready:
+        await _off_loop(lambda: storage.delete(target))
+        await _off_loop(lambda: storage.delete(source))
+    return facts, ready

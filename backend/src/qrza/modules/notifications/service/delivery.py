@@ -10,13 +10,16 @@ task per notification with just those two ids.
 The worker runs ``deliver`` as the recipient: it reads the notification, their
 preferences, devices and, for email, their own profile, all through the same
 row-level security as the API. An account that is not active gets nothing, nor
-does anyone no longer an active member of the notification's workspace (a
-retry can come an hour later); otherwise mandatory categories always go out,
-push only to devices whose sign-in is live, email only to a verified address.
-A ``comment`` notification goes out by push and email only when the recipient
-has no other one about the same expense from the five minutes before it (a busy
-thread rings once; the inbox keeps every row). A device Expo reports as no
-longer registered is removed.
+does anyone no longer an active member of the notification's workspace or, for
+an external participant, of the group it is about (a retry can come an hour
+later, and checks again); otherwise mandatory categories always go out, push
+only to devices whose sign-in is live and with generic text (the ids in its data
+let the app fetch the details after sign-in), email only to a verified address.
+Once a push reached a device or a mail was queued, the notification's
+``sent_at`` is set. A ``comment`` notification goes out by push and email only
+when no earlier one to the recipient about the same expense was sent in the five
+minutes before it (a busy thread rings at most once every five minutes; the
+inbox keeps every row). A device Expo reports as no longer registered is removed.
 Tokens and message text are never logged.
 """
 
@@ -42,7 +45,8 @@ from qrza.modules.notifications.service.notifications import Sessions
 DELIVER_TASK = "qrza.deliver_notification"
 DELIVERY_QUEUE = "notifications"
 
-# Categories sent out at most once per entity in this many seconds.
+# Categories sent out at most once per entity in this many seconds (counting
+# only the ones actually sent).
 QUIET_CATEGORIES = frozenset({"comment"})
 QUIET_SECONDS = 300
 
@@ -82,8 +86,9 @@ class DeliveryHook:
         self.queue = queue
 
     async def __call__(self, session: AsyncSession, context: TenantContext) -> AfterCommit | None:
-        # Notifications are only written with a user and a workspace in context.
-        if context.user_id is None or context.workspace_id is None:
+        # Notifications are only written with a user in context: most with a
+        # workspace too, security notices (a device that moved) without one.
+        if context.user_id is None:
             return None
         caused = await repo.caused(session)
         if not caused:
@@ -100,6 +105,26 @@ class DeliveryHook:
         return enqueue
 
 
+# What a push says: never a name, an amount, a comment or a description (a lock
+# screen shows it to anyone holding the phone), only what kind of thing happened.
+# The app reads the notification itself after sign-in, from the ids in ``data``.
+PUSH_TITLE = "QRZA"
+PUSH_BODIES: dict[str, str] = {
+    "expense_added": "An expense was added in one of your groups.",
+    "expense_changed": "An expense in one of your groups changed.",
+    "comment": "There is a new comment on an expense.",
+    "settlement_pending": "A settlement needs your attention.",
+    "settlement_confirmed": "A settlement was confirmed.",
+    "settlement_rejected": "A settlement was rejected.",
+    "invitation": "You have a new invitation.",
+    "role_changed": "Your role in a workspace changed.",
+    "ownership_transfer": "There is an update about a workspace's ownership.",
+    "security": "There is a security update about your account.",
+    "recurring_failed": "A scheduled expense could not be added.",
+}
+PUSH_FALLBACK_BODY = "You have a new notification."
+
+
 def _push(note: NotificationRow, token: str) -> PushMessage:
     data = {"notification_id": str(note.id), "category": note.category}
     if note.workspace_id is not None:
@@ -107,7 +132,8 @@ def _push(note: NotificationRow, token: str) -> PushMessage:
     if note.entity_type is not None and note.entity_id is not None:
         data["entity_type"] = note.entity_type
         data["entity_id"] = str(note.entity_id)
-    return PushMessage(to=token, title=note.title, body=note.body, data=data)
+    body = PUSH_BODIES.get(note.category, PUSH_FALLBACK_BODY)
+    return PushMessage(to=token, title=PUSH_TITLE, body=body, data=data)
 
 
 def _email(note: NotificationRow, to: str, links: AppLinks) -> EmailMessage:
@@ -143,7 +169,7 @@ async def deliver(
         note = await repo.own(session, notification_id)
         if note is None:
             return
-        if note.category in QUIET_CATEGORIES and await repo.has_recent_like(
+        if note.category in QUIET_CATEGORIES and await repo.has_recent_sent_like(
             session, note, QUIET_SECONDS
         ):
             return
@@ -154,9 +180,10 @@ async def deliver(
             else []
         )
     failed: PushError | None = None
+    sent = False
     if push is not None and targets:
         try:
-            await _send_push(sessions, user_id, push, note, targets)
+            sent = await _send_push(sessions, user_id, push, note, targets)
         except PushError as error:
             failed = error
     if (
@@ -168,12 +195,16 @@ async def deliver(
     ):
         try:
             await mailer.send(_email(note, profile.email, links))
+            sent = True
         except Exception as error:  # the push stands; addresses and text stay out of logs
             log.error(
                 "notification_mail_enqueue_failed",
                 error=type(error).__name__,
                 notification_id=str(note.id),
             )
+    if sent:
+        async with tenant_session(sessions, TenantContext(user_id=user_id)) as session:
+            await repo.mark_sent(session, note.id)
     if failed is not None:
         raise failed
 
@@ -184,7 +215,8 @@ async def _send_push(
     push: PushSender,
     note: NotificationRow,
     targets: Sequence[devices.Target],
-) -> None:
+) -> bool:
+    """Push to ``targets``; whether any device took it."""
     tickets = await push.send([_push(note, t.token) for t in targets])
     gone = [
         t
@@ -197,3 +229,4 @@ async def _send_push(
     refused = sorted({t.error for t in tickets if t.error and t.error != DEVICE_NOT_REGISTERED})
     if refused:
         log.warning("push_tickets_refused", errors=refused, notification_id=str(note.id))
+    return any(t.error is None for t in tickets)

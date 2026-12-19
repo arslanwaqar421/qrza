@@ -125,6 +125,12 @@ async def own_profile(session: AsyncSession) -> OwnProfile | None:
     )
 
 
+async def mark_password_change(session: AsyncSession) -> None:
+    """Mark this transaction's password write as a change by the user, so the
+    database records their security notification (migration 0026)."""
+    await session.execute(text("SELECT set_config('qrza.password_change', 'on', true)"))
+
+
 async def replace_password_hash(session: AsyncSession, password_hash: str) -> None:
     await session.execute(
         text("UPDATE users SET password_hash = :hash WHERE id = app.current_user_id()"),

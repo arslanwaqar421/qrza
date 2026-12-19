@@ -9,14 +9,23 @@ for them alone. The personal report never uses oversight.
 In the personal report, ``outstanding`` matches /balances/me: it includes
 debts in groups the caller can no longer open (say, after leaving with an open
 balance), while ``paid`` and ``share`` cover only groups they can open.
+
+Each report caps how long its statements may run (``repo.STATEMENT_TIMEOUT_MS``,
+for the rest of the transaction); one that runs out ends with
+``ReportTimeoutError`` rather than holding a database connection.
 """
 
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from typing import Protocol
 
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from qrza.core.db import sqlstate
 from qrza.modules.groups.public import oversight_reading, visible_group
-from qrza.modules.reporting.domain.errors import ReportForbiddenError
+from qrza.modules.reporting.domain.errors import ReportForbiddenError, ReportTimeoutError
 from qrza.modules.reporting.domain.reports import (
     Breakdown,
     Category,
@@ -61,6 +70,21 @@ def _breakdown[R: _Grouped, T](
     return Breakdown(total, by_month, by_category)
 
 
+_QUERY_CANCELED = "57014"
+
+
+@asynccontextmanager
+async def _bounded(session: AsyncSession) -> AsyncIterator[None]:
+    """Run the block's queries under the report statement timeout."""
+    await repo.limit_statement_time(session)
+    try:
+        yield
+    except DBAPIError as error:
+        if sqlstate(error) == _QUERY_CANCELED:
+            raise ReportTimeoutError from None
+        raise
+
+
 def _spent(rows: Sequence[repo.SpentRow], currency: str) -> Breakdown[Spent]:
     return _breakdown(rows, lambda r: Spent(r.expenses, to_units(r.amount, currency)), Spent(0, 0))
 
@@ -70,10 +94,11 @@ async def personal(scope: WorkspaceScope, period: Period) -> PersonalReport:
     completed in the period, and what is open between them and others now."""
     currency = (await get_workspace(scope)).base_currency
     session = scope.session
-    rows = await repo.my_paid_share(session, period.start, period.end)
     since, until = day_bounds(period)
-    paid, received = await repo.my_settled(session, since, until)
-    owed_to_me, i_owe = await repo.my_outstanding(session)
+    async with _bounded(session):
+        rows = await repo.my_paid_share(session, period.start, period.end)
+        paid, received = await repo.my_settled(session, since, until)
+        owed_to_me, i_owe = await repo.my_outstanding(session)
     return PersonalReport(
         period=period,
         currency=currency,
@@ -95,7 +120,7 @@ async def group(
     """One group's totals and each person's paid, share and net; 404 unless the
     caller can open the group."""
     currency = (await get_workspace(scope)).base_currency
-    async with oversight_reading(scope, oversight, group_id=group_id):
+    async with _bounded(scope.session), oversight_reading(scope, oversight, group_id=group_id):
         await visible_group(scope, group_id)
         rows = await repo.spent(scope.session, period.start, period.end, group_id)
         found = await repo.people(scope.session, period.start, period.end, group_id)
@@ -122,7 +147,7 @@ async def workspace(
     if not scope.is_manager:
         raise ReportForbiddenError
     currency = (await get_workspace(scope)).base_currency
-    async with oversight_reading(scope, oversight):
+    async with _bounded(scope.session), oversight_reading(scope, oversight):
         rows = await repo.spent(scope.session, period.start, period.end)
         open_balances = await repo.open_balances(scope.session)
     return WorkspaceReport(

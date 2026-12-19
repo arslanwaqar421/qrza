@@ -9,15 +9,23 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from botocore.exceptions import ClientError
 from celery.exceptions import Retry
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, ProgrammingError
 from structlog.testing import capture_logs
 
-from qrza import worker
-from qrza.core.config import Settings
-from qrza.core.storage import S3ObjectStorage, StorageError, ensure_bucket
+from qrza import cli, worker
+from qrza.core.config import Environment, Settings
+from qrza.core.storage import (
+    S3ObjectStorage,
+    StorageError,
+    StorageSetupError,
+    StoredObject,
+    ensure_bucket,
+)
 from qrza.modules.attachments.domain.files import (
     MAX_FILE_BYTES,
     StoredFacts,
     download_name,
+    fits,
     has_signature,
     upload_key,
     verdict,
@@ -64,6 +72,16 @@ def test_the_verdict_needs_size_type_and_signature() -> None:
     assert not verdict("image/png", 100, facts(content_type="image/jpeg"))
     assert not verdict("image/png", 100, facts(content_type=None))
     assert not verdict("image/png", 100, facts(head=JPEG))
+
+
+def test_what_fits_is_read_before_any_copy() -> None:
+    assert fits("image/png", 100, 100, "image/png")
+    assert fits("image/png", 100, 1, "image/png; charset=binary")
+    assert not fits("image/png", 100, 101, "image/png")
+    assert not fits("image/png", 100, 0, "image/png")
+    assert not fits("image/png", 100, None, "image/png")
+    assert not fits("image/png", 100, 50, "text/html")
+    assert not fits("image/png", MAX_FILE_BYTES + 5, MAX_FILE_BYTES + 1, "image/png")
 
 
 def test_names_and_keys_are_server_made() -> None:
@@ -155,6 +173,10 @@ class StubClient:
         if self.copy_error is not None:
             raise self.copy_error
 
+    def head_object(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("head_object", kwargs))
+        return {"ContentLength": 104, "ContentType": "image/png", "ETag": '"abc"'}
+
 
 class Body:
     def __init__(self, data: bytes) -> None:
@@ -203,6 +225,27 @@ def test_the_bucket_expires_leftover_uploads_and_exports_after_a_day(
     }
 
 
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+def test_storage_without_lifecycle_support_is_refused_when_deployed(
+    settings: Settings, environment: Environment
+) -> None:
+    deployed = settings.model_copy(update={"environment": environment})
+    client = StubClient(lifecycle=client_error("NotImplemented", 501))
+    with pytest.raises(StorageSetupError, match="uploads/"):
+        ensure_bucket(deployed, client)  # type: ignore[arg-type]
+
+
+def test_bootstrap_storage_fails_when_the_bucket_cannot_be_set_up(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refuse(settings: Settings) -> bool:
+        raise StorageSetupError("lifecycle rules are not supported")
+
+    monkeypatch.setattr(cli, "ensure_bucket", refuse)
+    assert cli.main(["bootstrap-storage"]) == 1
+    assert "lifecycle rules are not supported" in capsys.readouterr().err
+
+
 def test_storage_without_lifecycle_support_is_only_warned_about(settings: Settings) -> None:
     client = StubClient(lifecycle=client_error("NotImplemented", 501))
     with capture_logs() as logs:
@@ -244,6 +287,28 @@ def test_a_put_stores_the_bytes_with_their_type() -> None:
     client.copy_error = client_error("AccessDenied", 403)
     with pytest.raises(StorageError):
         stored.put("exports/ws/a/b.csv", b"", "text/csv")
+
+
+def test_a_head_reads_size_type_and_etag() -> None:
+    client = StubClient()
+    stored = S3ObjectStorage(client, client, "b")  # type: ignore[arg-type]
+    assert stored.head("uploads/k") == StoredObject(104, "image/png", '"abc"')
+
+
+def test_a_copy_can_be_made_conditional_on_the_source_etag() -> None:
+    client = StubClient()
+    stored = S3ObjectStorage(client, client, "b")  # type: ignore[arg-type]
+    assert stored.copy("uploads/k", "k", if_match='"abc"') is True
+    assert client.calls[-1][1] == {
+        "Bucket": "b",
+        "Key": "k",
+        "CopySource": {"Bucket": "b", "Key": "uploads/k"},
+        "MetadataDirective": "COPY",
+        "CopySourceIfMatch": '"abc"',
+    }
+    client.copy_error = client_error("PreconditionFailed", 412)
+    with pytest.raises(StorageError, match="PreconditionFailed"):
+        stored.copy("uploads/k", "k", if_match='"abc"')
 
 
 def test_a_copy_is_unconditional_and_reports_a_missing_source() -> None:
@@ -313,3 +378,67 @@ def test_a_storage_failure_is_retried_with_hidden_arguments(
     assert (options["argsrepr"], options["kwargsrepr"]) == ("()", "{...}")
     assert options["max_retries"] == 5
     assert [entry["event"] for entry in logs] == ["upload_check_retrying", "upload_check_gave_up"]
+
+
+def database_error(kind: type[DBAPIError], *, invalidated: bool = False) -> DBAPIError:
+    return kind(
+        "SELECT secret FROM somewhere", {"p": 1}, Exception("x"), connection_invalidated=invalidated
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(database_error(OperationalError), id="operational"),
+        pytest.param(database_error(InterfaceError), id="interface"),
+        pytest.param(database_error(DBAPIError, invalidated=True), id="connection-lost"),
+        pytest.param(ConnectionRefusedError(111, "refused"), id="os-error"),
+    ],
+)
+def test_a_transient_database_failure_is_retried_like_storage(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    async def failing(request: CheckRequest) -> None:
+        raise error
+
+    monkeypatch.setattr(worker, "_check", failing)
+    task = celery_app.tasks["qrza.check_upload"]
+    asked: list[dict[str, Any]] = []
+
+    def retry(**options: Any) -> Retry:
+        asked.append(options)
+        return Retry(exc=options["exc"], when=options["countdown"])
+
+    monkeypatch.setattr(task, "retry", retry)
+    with capture_logs() as logs:
+        assert task.apply(kwargs=KWARGS).state == "RETRY"
+        assert task.apply(kwargs=KWARGS, retries=5).state == "SUCCESS"  # gave up
+    (options,) = asked
+    assert (options["argsrepr"], options["kwargsrepr"]) == ("()", "{...}")
+    assert options["max_retries"] == 5
+    # Only the error's type is logged or retried with, never its SQL.
+    assert isinstance(options["exc"], worker.TransientCheckError)
+    assert str(options["exc"]) == type(error).__name__
+    assert [(e["event"], e["error"]) for e in logs] == [
+        ("upload_check_retrying", type(error).__name__),
+        ("upload_check_gave_up", type(error).__name__),
+    ]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(database_error(ProgrammingError), id="bad-statement"),
+        pytest.param(ValueError("bug"), id="bug"),
+    ],
+)
+def test_other_failures_are_not_retried(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    async def failing(request: CheckRequest) -> None:
+        raise error
+
+    monkeypatch.setattr(worker, "_check", failing)
+    task = celery_app.tasks["qrza.check_upload"]
+    retried: list[dict[str, Any]] = []
+    monkeypatch.setattr(task, "retry", lambda **options: retried.append(options))
+    assert task.apply(kwargs=KWARGS).state == "FAILURE"
+    assert retried == []

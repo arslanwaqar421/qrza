@@ -17,6 +17,31 @@ KWARGS = {
     "workspace_id": str(JOB.workspace_id),
     "user_id": str(JOB.user_id),
 }
+MARK = f"qrza:recurring:queued:{JOB.recurring_id}"
+
+
+class Marks:
+    """Redis as the queued marks use it: SET NX EX and DEL."""
+
+    def __init__(self) -> None:
+        self.keys: dict[str, int] = {}
+
+    def set(self, key: str, value: str, *, nx: bool, ex: int) -> bool | None:
+        assert (value, nx) == ("1", True)
+        if key in self.keys:
+            return None
+        self.keys[key] = ex
+        return True
+
+    def delete(self, key: str) -> int:
+        return 1 if self.keys.pop(key, None) is not None else 0
+
+
+@pytest.fixture(autouse=True)
+def marks(monkeypatch: pytest.MonkeyPatch) -> Marks:
+    fake = Marks()
+    monkeypatch.setattr(worker, "_marks", lambda: fake)
+    return fake
 
 
 def test_beat_runs_the_scan_every_15_minutes_on_the_scheduled_queue() -> None:
@@ -76,11 +101,20 @@ def test_database_errors_are_retried_with_hidden_arguments(
         return Retry(exc=options["exc"], when=options["countdown"])
 
     monkeypatch.setattr(task, "retry", retry)
+    gave_up: list[Job] = []
+
+    async def count(job: Job) -> None:
+        gave_up.append(job)
+
+    monkeypatch.setattr(worker, "_gave_up", count)
     assert task.apply(kwargs=KWARGS).state == "RETRY"
+    assert gave_up == []
     assert task.apply(kwargs=KWARGS, retries=5).state == "SUCCESS"  # gave up
     (options,) = asked
     assert (options["argsrepr"], options["kwargsrepr"]) == ("()", "{...}")
     assert options["max_retries"] == 5
+    # Giving up counts one failure, so the template pauses in the end.
+    assert gave_up == [JOB]
 
 
 def test_other_errors_fail_without_a_retry(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -93,3 +127,72 @@ def test_other_errors_fail_without_a_retry(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(task, "retry", lambda **options: asked.append(options))
     assert task.apply(kwargs=KWARGS).state == "FAILURE"
     assert asked == []
+
+
+def test_a_due_template_is_queued_once_until_its_task_finishes(
+    monkeypatch: pytest.MonkeyPatch, marks: Marks
+) -> None:
+    async def due() -> list[Job]:
+        return [JOB]
+
+    async def occurrence(job: Job) -> None:
+        return None
+
+    sent: list[str] = []
+    monkeypatch.setattr(worker, "_due", due)
+    monkeypatch.setattr(worker, "_occurrence", occurrence)
+    monkeypatch.setattr(celery_app, "send_task", lambda name, **o: sent.append(name))
+    scan = celery_app.tasks["qrza.run_recurring"]
+    assert scan.apply().state == "SUCCESS"
+    assert marks.keys == {MARK: 3600}
+    # Still queued (the queue is behind): the next scan leaves it alone.
+    assert scan.apply().state == "SUCCESS"
+    assert len(sent) == 1
+    # Its task ran: the next scan may queue it again, if it is still due.
+    assert celery_app.tasks["qrza.create_recurring_occurrence"].apply(kwargs=KWARGS).state == (
+        "SUCCESS"
+    )
+    assert marks.keys == {}
+    assert scan.apply().state == "SUCCESS"
+    assert len(sent) == 2
+
+
+def test_a_failed_send_leaves_no_mark(monkeypatch: pytest.MonkeyPatch, marks: Marks) -> None:
+    async def due() -> list[Job]:
+        return [JOB]
+
+    def broken(name: str, **options: Any) -> None:
+        raise ConnectionError("broker down")
+
+    monkeypatch.setattr(worker, "_due", due)
+    monkeypatch.setattr(celery_app, "send_task", broken)
+    assert celery_app.tasks["qrza.run_recurring"].apply().state == "FAILURE"
+    assert marks.keys == {}
+
+
+def test_a_retry_keeps_the_mark_and_the_end_of_the_task_clears_it(
+    monkeypatch: pytest.MonkeyPatch, marks: Marks
+) -> None:
+    async def down(job: Job) -> None:
+        raise OperationalError("SELECT 1", {}, ConnectionError("refused"))
+
+    async def broken(job: Job) -> None:
+        raise IntegrityError("INSERT", {}, ValueError("duplicate"))
+
+    async def count(job: Job) -> None:
+        raise OperationalError("SELECT 1", {}, ConnectionError("still down"))
+
+    task = celery_app.tasks["qrza.create_recurring_occurrence"]
+    monkeypatch.setattr(task, "retry", lambda **o: Retry(exc=o["exc"], when=o["countdown"]))
+    monkeypatch.setattr(worker, "_gave_up", count)
+    monkeypatch.setattr(worker, "_occurrence", down)
+    marks.keys[MARK] = 3600
+    assert task.apply(kwargs=KWARGS).state == "RETRY"
+    assert MARK in marks.keys
+    # Gave up; counting the failure failed too (logged): the mark goes all the same.
+    assert task.apply(kwargs=KWARGS, retries=5).state == "SUCCESS"
+    assert marks.keys == {}
+    marks.keys[MARK] = 3600
+    monkeypatch.setattr(worker, "_occurrence", broken)
+    assert task.apply(kwargs=KWARGS).state == "FAILURE"
+    assert marks.keys == {}

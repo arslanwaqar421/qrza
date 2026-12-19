@@ -199,16 +199,17 @@ async def get_summary(session: AsyncSession, expense_id: uuid.UUID) -> SummaryRo
     return _summary(row) if row is not None else None
 
 
-async def expense_exists(session: AsyncSession, expense_id: uuid.UUID) -> bool:
-    """The caller can see the expense in the current workspace."""
+async def expense_group(session: AsyncSession, expense_id: uuid.UUID) -> uuid.UUID | None:
+    """The group of the expense, if the caller can see it in the current workspace."""
     rows = await session.execute(
         text(
-            "SELECT EXISTS (SELECT 1 FROM expenses e"
-            " WHERE e.id = :e AND e.workspace_id = app.current_workspace())"
+            "SELECT e.group_id FROM expenses e"
+            " WHERE e.id = :e AND e.workspace_id = app.current_workspace()"
         ),
         {"e": expense_id},
     )
-    return bool(rows.scalar_one())
+    found = rows.scalar_one_or_none()
+    return found if isinstance(found, uuid.UUID) else None
 
 
 async def category_usable(session: AsyncSession, category_id: uuid.UUID) -> bool:

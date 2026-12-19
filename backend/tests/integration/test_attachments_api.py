@@ -501,3 +501,8 @@ async def test_owners_and_admins_download_with_oversight_only(
     assert codes(refused) == [(403, "forbidden")]
     # Oversight lasts only for that request.
     assert (await api.call("GET", path, team.admin)).status_code == 404
+    # The read is recorded against the expense's group and the file.
+    events = await api.ok("GET", f"{team.path}/audit-events", team.owner, action="oversight.read")
+    [read] = events["items"]
+    assert (read["group_id"], read["entity_type"], read["entity_id"]) == (group, "file", file_id)
+    assert read["summary"] == "Admin viewed an attachment in the group Trip with oversight"

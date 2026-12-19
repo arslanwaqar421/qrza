@@ -1,7 +1,7 @@
 """Append-only audit log, and the workspace switch for Owner/Admin oversight.
 
 Revision ID: 0040
-Revises: 0024
+Revises: 0026
 Create Date: 2026-12-19
 
 ``audit_events`` (DB design 6.6, SAD module 13) records who did what in a
@@ -13,7 +13,8 @@ outbox), so an action and its audit record can never be separated:
 - workspace invitations and ownership transfers, and every change of state;
 - workspace settings (name, policy, currency, oversight switch), archive, restore;
 - groups (created, renamed, archived, restored), their participants and their
-  invitations;
+  invitations; a group left without a manager and handed to the Owner (0025) is
+  ``participant.handed_over``, never an addition by whoever caused it;
 - expenses (created, edited, reversed), settlements (recorded, confirmed,
   rejected, cancelled) and debt write-offs.
 
@@ -25,8 +26,8 @@ addresses (invitee emails are masked).
 
 Nobody changes or deletes a row (no grant, and a trigger refuses it even for
 the owner). qrza_app may insert directly only an ``oversight.read`` event, as
-an Owner or Admin reading with oversight on; everything else comes from the
-triggers. Owners and Admins read the workspace-wide events; a group's events
+an Owner or Admin reading with oversight on (naming the group read and, for one
+record in it, its type and id); everything else comes from the triggers. Owners and Admins read the workspace-wide events; a group's events
 are read only by whoever can open the group (its participants, or an Owner or
 Admin reading with oversight, which is itself audited and shown to every Owner
 and Admin), so the log is never a way round the oversight switch.
@@ -43,7 +44,7 @@ from alembic import op
 from qrza.core.sql import split_statements
 
 revision: str = "0040"
-down_revision: str | Sequence[str] | None = "0024"
+down_revision: str | Sequence[str] | None = "0026"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -443,6 +444,25 @@ DECLARE
     act text;
     line text;
 BEGIN
+    -- A group left without a manager handed to the workspace Owner (0025): a new
+    -- 'handover' participation, or an earlier one made active again from inside
+    -- hand_over_unmanaged_groups (deeper than a trigger on a client's statement)
+    -- while it marks this group. Not an addition by whoever caused it.
+    IF NEW.status = 'active' AND NEW.participant_type = 'member'
+       AND ((TG_OP = 'INSERT' AND NEW.joined_via = 'handover')
+            OR (TG_OP = 'UPDATE' AND OLD.status IS DISTINCT FROM 'active'
+                AND pg_trigger_depth() > 1
+                AND current_setting('qrza.handover_group', true) = NEW.group_id::text)) THEN
+        PERFORM app.audit_write(NEW.workspace_id, NEW.group_id, 'participant.handed_over',
+            'participant', NEW.user_id,
+            'The group had no manager left, so it was handed to '
+                || coalesce(nullif(app.audit_name(NEW.user_id, NEW.group_id, '') || ', ', ', '),
+                            '') || 'the workspace Owner',
+            CASE WHEN TG_OP = 'UPDATE' THEN jsonb_build_object('status', OLD.status) END,
+            jsonb_build_object('status', NEW.status, 'participant_type', NEW.participant_type,
+                               'reason', 'no_manager_left'));
+        RETURN NULL;
+    END IF;
     IF TG_OP = 'INSERT' THEN
         IF NEW.joined_via = 'creator' THEN
             RETURN NULL;  -- part of group.created

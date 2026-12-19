@@ -76,6 +76,10 @@ DEFINER_EXECUTE = {
     "app.group_is_writable": "Policies and guards: a group of this workspace is not archived.",
     "app.workspace_is_writable": "Policies and guards: this workspace is not archived.",
     "app.group_profiles": "Co-participants' id and display_name, for groups the caller can see.",
+    "app.workspace_file_bytes": (
+        "Upload quota: one total of the current workspace's live file sizes, for its"
+        " Owners, Admins and Members only; no row or uploader."
+    ),
     "app.current_user_profile": "The caller's own profile, which column privileges hide.",
     "app.membership_ended": (
         "Participant policies, from a trigger only: someone's membership of the current"
@@ -113,13 +117,29 @@ DEFINER_EXECUTE = {
         "Inviting, from the invitation guard only, for Owners and Admins of the current"
         " workspace: an email belongs to one of its active members."
     ),
-    "app.takes_part_in_workspace": (
-        "Inbox: the caller has an active group participation in that workspace, so an"
-        " external participant sees their own notifications from it."
+    "app.is_external_participant": (
+        "Inbox and delivery: the caller actively takes part in that group of that workspace"
+        " as an external, so they see their own notifications about that group alone."
     ),
     "app.group_roster": (
         "Names and derived roles of a visible group's active participants, so an external"
         " participant sees the list members see."
+    ),
+    "app.group_lacks_manager": (
+        "From a trigger only: a group of the current workspace has active participants and"
+        " none of them manages it; true or false, nothing else."
+    ),
+    "app.is_handover_target": (
+        "Handover policies, from the trigger that marked that group only: the person is the"
+        " current workspace's active Owner and the group lacks a manager."
+    ),
+    "app.groups_to_check_for_handover": (
+        "From a trigger only: ids of the current workspace's groups someone takes part in, or"
+        " stopped taking part in during this transaction, to check for a manager."
+    ),
+    "app.lock_unmanaged_group": (
+        "From a trigger only: locks a group of the current workspace and answers its Owner's"
+        " id when it still lacks a manager, else NULL."
     ),
     "app.invitation_for_removed_member": (
         "From a trigger only: a pending email invitation of the current workspace is"
@@ -147,10 +167,19 @@ DEFINER_EXECUTE = {
         " active recurring expense due by today; read-only, no other column. Each one is"
         " then posted as its creator, in its workspace, under RLS."
     ),
+    "app.recurring_workspace_full": (
+        "The recurring expense guard: whether the current workspace holds its most"
+        " recurring expenses that have not ended; yes or no, nothing else."
+    ),
 }
 # Reports have no user and never sign anyone in.
 NOT_FOR_REPORTS = {
     "app.is_active_member",
+    "app.workspace_file_bytes",
+    "app.group_lacks_manager",
+    "app.is_handover_target",
+    "app.groups_to_check_for_handover",
+    "app.lock_unmanaged_group",
     "app.membership_ended",
     "app.invitation_acceptable",
     "app.invitation_accepted_now",
@@ -163,12 +192,13 @@ NOT_FOR_REPORTS = {
     "app.group_invitation_accepted_now",
     "app.workspace_member_email",
     "app.group_roster",
-    "app.takes_part_in_workspace",
+    "app.is_external_participant",
     "app.current_user_profile",
     "app.auth_user_for_login",
     "app.auth_session_for_refresh",
     "app.auth_token_owner",
     "app.due_recurring_expenses",
+    "app.recurring_workspace_full",
 }
 
 
@@ -841,7 +871,8 @@ NEXT_REVISION = (
 RECURRING = (
     "INSERT INTO qrza.recurring_expenses (id, workspace_id, group_id, created_by, template,"
     " rule, interval_count, start_date, next_occurrence) VALUES ({id}, :ws, :g, :me,"
-    " '{{\"title\": \"Rent\"}}', 'monthly', 1, '2099-12-01', '2099-12-01')"
+    " '{{\"title\": \"Rent\"}}', 'monthly', 1, (now() AT TIME ZONE 'UTC')::date + 30,"
+    " (now() AT TIME ZONE 'UTC')::date + 30)"
 )
 OCCURRENCE = (
     "INSERT INTO qrza.recurring_occurrences (workspace_id, recurring_expense_id,"

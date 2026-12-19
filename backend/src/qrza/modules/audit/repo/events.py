@@ -125,3 +125,12 @@ async def actor_name(session: AsyncSession, user_id: uuid.UUID) -> str | None:
     )
     name = result.scalar_one_or_none()
     return str(name) if name is not None else None
+
+
+async def group_name(session: AsyncSession, group_id: uuid.UUID) -> str | None:
+    """The group's name, cut to 60 characters, if the caller can read it."""
+    result = await session.execute(
+        text("SELECT left(name, 60) FROM groups WHERE id = :id"), {"id": group_id}
+    )
+    name = result.scalar_one_or_none()
+    return str(name) if name is not None else None

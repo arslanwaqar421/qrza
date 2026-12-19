@@ -44,6 +44,42 @@ async def lock_uploads(session: AsyncSession) -> None:
     )
 
 
+async def lock_workspace_uploads(session: AsyncSession) -> None:
+    """Serialise upload requests in the workspace in context until this
+    transaction ends, so its storage quota holds under concurrent requests.
+    Taken after ``lock_uploads``, always in that order."""
+    await session.execute(
+        text(
+            "SELECT pg_advisory_xact_lock(hashtextextended("
+            "'qrza.uploads.workspace:' || app.current_workspace()::text, 0))"
+        )
+    )
+
+
+async def lock_check(session: AsyncSession, file_id: uuid.UUID) -> None:
+    """Serialise checks of one file until this transaction ends, so two checks of
+    it (a retry and a re-queued one) never copy, delete or record at once."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended('qrza.file_check:' || :id, 0))"),
+        {"id": str(file_id)},
+    )
+
+
+async def workspace_writable(session: AsyncSession) -> bool:
+    """Whether the workspace in context is active (not archived)."""
+    result = await session.execute(
+        text("SELECT app.workspace_is_writable(app.current_workspace())")
+    )
+    return bool(result.scalar_one())
+
+
+async def workspace_bytes(session: AsyncSession) -> int:
+    """Bytes the workspace in context holds in files that count against its quota:
+    uploaded, ready, or pending with the upload window still open."""
+    result = await session.execute(text("SELECT app.workspace_file_bytes()"))
+    return int(result.scalar_one() or 0)
+
+
 async def caller_role(session: AsyncSession) -> str | None:
     """The caller's role in the workspace in context; None unless an active member."""
     result = await session.execute(text("SELECT app.member_role(app.current_workspace())"))
@@ -88,6 +124,24 @@ async def get(session: AsyncSession, file_id: uuid.UUID, *, lock: bool = False) 
         )
     ).first()
     return FileRow(*row) if row else None
+
+
+async def group_of(session: AsyncSession, file_id: uuid.UUID) -> uuid.UUID | None:
+    """The group of the expense or settlement the file is attached to, as far as
+    the caller can see it."""
+    found = (
+        await session.execute(
+            text(
+                "SELECT coalesce("
+                "(SELECT e.group_id FROM expense_attachments a"
+                " JOIN expenses e ON e.id = a.expense_id WHERE a.file_id = :id),"
+                "(SELECT s.group_id FROM settlement_attachments a"
+                " JOIN settlements s ON s.id = a.settlement_id WHERE a.file_id = :id))"
+            ),
+            {"id": file_id},
+        )
+    ).scalar_one_or_none()
+    return found if isinstance(found, uuid.UUID) else None
 
 
 async def mark_uploaded(session: AsyncSession, file_id: uuid.UUID) -> None:

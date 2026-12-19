@@ -44,15 +44,18 @@ async def register(
 ) -> DeviceRow:
     """Add the token as the caller's device, or update it if it is already theirs.
     A token another account registered moves to the caller (the device signed in
-    to this account since). A new token takes over one of the caller's removed
-    rows, under a new id, when they have one, so their rows stay bounded."""
+    to this account since): that binding ends, so the other account's pushes
+    stop going to the device, and the device answers to a new id. A new token
+    takes over one of the caller's removed rows, under a new id, when they have
+    one, so their rows stay bounded."""
     values = {"sid": session_id, "token": token, "platform": platform, "version": app_version}
     await session.execute(_PRESENT, {"token": token})
     row = (
         await session.execute(
             text(
                 "UPDATE push_devices SET created_at = CASE WHEN user_id = app.current_user_id()"
-                " THEN created_at ELSE now() END, user_id = app.current_user_id(),"
+                " THEN created_at ELSE now() END, id = CASE WHEN user_id = app.current_user_id()"
+                " THEN id ELSE gen_random_uuid() END, user_id = app.current_user_id(),"
                 " session_id = :sid, platform = :platform, app_version = :version,"
                 " updated_at = now() WHERE expo_push_token = :token"
                 " RETURNING id, platform, app_version, created_at"
@@ -73,6 +76,8 @@ async def register(
                     " user_id = EXCLUDED.user_id, session_id = EXCLUDED.session_id,"
                     " platform = EXCLUDED.platform, app_version = EXCLUDED.app_version,"
                     " updated_at = now(),"
+                    " id = CASE WHEN push_devices.user_id = EXCLUDED.user_id"
+                    " THEN push_devices.id ELSE gen_random_uuid() END,"
                     " created_at = CASE WHEN push_devices.user_id = EXCLUDED.user_id"
                     " THEN push_devices.created_at ELSE now() END"
                     " RETURNING id, platform, app_version, created_at"

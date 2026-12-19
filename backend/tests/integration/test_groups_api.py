@@ -22,7 +22,7 @@ from qrza.modules.debts.public import group_balances as ledger_balances
 from qrza.modules.expenses.public import ExpenseDraft, Participant, SplitMethod, post_expense
 from qrza.modules.groups.api import routes
 
-from .helpers import FOOD, Sessions, run
+from .helpers import FOOD, Sessions, mark_email_verified, run
 from .test_workspaces_api import API, PASSWORD, problem, random_ip
 
 pytestmark = pytest.mark.integration
@@ -45,7 +45,7 @@ class Api:
     app: FastAPI
     http: httpx2.AsyncClient
 
-    async def person(self, name: str) -> Person:
+    async def person(self, name: str, *, verified: bool = True) -> Person:
         email = f"user-{uuid.uuid4().hex[:12]}@example.test"
         response = await self.http.post(
             f"{API}/auth/register",
@@ -53,6 +53,8 @@ class Api:
         )
         assert response.status_code == 201, response.text
         body = response.json()
+        if verified:
+            await mark_email_verified(uuid.UUID(body["user"]["id"]))
         return Person(uuid.UUID(body["user"]["id"]), email, name, body["access_token"])
 
     async def call(
