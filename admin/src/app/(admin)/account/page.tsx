@@ -46,6 +46,10 @@ function ProfileForm({ profile, onSaved }: { profile: Profile; onSaved: () => vo
     const locale = String(form.get("locale") ?? profile.locale) as Locale;
     setSaved(false);
     setError(null);
+    if (displayName === "") {
+      setProblem("Enter a display name.");
+      return;
+    }
     if (phone !== "" && !E164.test(phone)) {
       setProblem("Enter the phone number with its country code, for example +923001234567.");
       return;

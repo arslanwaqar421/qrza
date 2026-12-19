@@ -77,6 +77,18 @@ describe("account page", () => {
     expect(calls.find((c) => c.key === "PATCH /api/bff/me")?.body).toEqual({ phone_e164: null });
   });
 
+  it("refuses a display name of only spaces without asking the API", async () => {
+    const calls = stubFetch({ "GET /api/bff/me": () => Response.json(profile()) });
+    render(<AccountPage />);
+    const name = await screen.findByLabelText("Display name");
+    const user = userEvent.setup();
+    await user.clear(name);
+    await user.type(name, "   ");
+    await user.click(screen.getByRole("button", { name: "Save profile" }));
+    expect(await screen.findByText("Enter a display name.")).toBeTruthy();
+    expect(calls.some((c) => c.key === "PATCH /api/bff/me")).toBe(false);
+  });
+
   it("changes the password and says other sign-ins ended", async () => {
     const calls = stubFetch({
       "GET /api/bff/me": () => Response.json(profile()),
