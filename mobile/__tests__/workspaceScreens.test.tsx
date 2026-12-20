@@ -17,7 +17,8 @@ const mockState = {
     email: "ayesha@example.com",
     display_name: "Ayesha",
     email_verified_at: null,
-    last_active_workspace_id: null,
+    last_active_workspace_id: null as string | null,
+    onboarding_completed_at: "2026-12-18T00:00:00Z" as string | null | undefined,
   },
 };
 const mockSession = {
@@ -26,6 +27,7 @@ const mockSession = {
   onSignOut: () => () => {},
   restore: jest.fn(async () => {}),
   refreshUser: jest.fn(async () => {}),
+  updateUser: jest.fn(),
   authorized: jest.fn(async (path: string, options: RequestOptions = {}) =>
     mockApi.handler(path, options),
   ),
@@ -52,6 +54,23 @@ function serve(workspaces: Workspace[], extra?: Handler) {
     const answer = extra?.(path, options);
     if (answer !== undefined) return answer;
     if (path === "/workspaces" && !options.method) return { items: workspaces, next_offset: null };
+    if (path === "/me/workspaces" && !options.method) {
+      return {
+        items: workspaces.map((w) => ({
+          id: w.id,
+          type: w.type,
+          name: w.name,
+          base_currency: w.base_currency,
+          status: w.status,
+          role: w.role,
+          unread_count: 0,
+          unread_more: false,
+          last_active: false,
+        })),
+        next_offset: null,
+      };
+    }
+    if (path === "/me/active-workspace" && options.method === "PUT") return null;
     const match = /^\/workspaces\/([^/]+)$/.exec(path);
     if (match && !options.method) {
       const found = workspaces.find((w) => w.id === match[1]);
@@ -89,7 +108,7 @@ describe("home", () => {
   it("shows an error with a retry", async () => {
     let fail = true;
     serve([flat], (path) => {
-      if (path === "/workspaces" && fail) throw new ApiError(503, "service_unavailable", null);
+      if (path === "/me/workspaces" && fail) throw new ApiError(503, "service_unavailable", null);
       return undefined;
     });
     await renderRouter("src/app", { initialUrl: "/" });
@@ -102,7 +121,7 @@ describe("home", () => {
   it("keeps the list and shows a notice when a refetch fails", async () => {
     let fail = false;
     serve([flat], (path) => {
-      if (path === "/workspaces" && fail) throw new ApiError(503, "service_unavailable", null);
+      if (path === "/me/workspaces" && fail) throw new ApiError(503, "service_unavailable", null);
       return undefined;
     });
     await renderRouter("src/app", { initialUrl: "/" });

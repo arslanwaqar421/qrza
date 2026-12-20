@@ -69,6 +69,7 @@ const user = {
   display_name: "Ayesha",
   email_verified_at: null as string | null,
   last_active_workspace_id: null,
+  onboarding_completed_at: "2026-12-18T00:00:00Z" as string | null | undefined,
 };
 
 beforeEach(() => {

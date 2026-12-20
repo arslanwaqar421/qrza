@@ -16,7 +16,7 @@ const user = {
 const profile = {
   ...user,
   phone_e164: null,
-  locale: "en",
+  locale: "en" as const,
   onboarding_completed_at: null,
   created_at: "2026-12-18T00:00:00Z",
   updated_at: "2026-12-18T00:00:00Z",
@@ -117,7 +117,7 @@ describe("Session", () => {
       { saved: "refresh-1" },
     );
     await session.restore();
-    expect(session.getState()).toEqual({ status: "signedIn", user });
+    expect(session.getState()).toEqual({ status: "signedIn", user: { ...user, onboarding_completed_at: null } });
     expect(calls[0].options.body).toEqual({ refresh_token: "refresh-1" });
     expect(calls[1].options.accessToken).toBe("access-2");
     expect(store.value).toBe("refresh-2");
@@ -452,7 +452,7 @@ describe("Session", () => {
     );
     await Promise.all([session.restore(), session.restore()]);
     expect(calls.map((c) => c.path)).toEqual(["/auth/refresh", "/me"]);
-    expect(session.getState()).toEqual({ status: "signedIn", user });
+    expect(session.getState()).toEqual({ status: "signedIn", user: { ...user, onboarding_completed_at: null } });
   });
 
   it("clears an unreadable keystore entry and starts signed out", async () => {
@@ -679,8 +679,37 @@ describe("Session", () => {
     await session.refreshUser();
     expect(session.getState()).toEqual({
       status: "signedIn",
-      user: { ...user, email_verified_at: "2026-12-18T10:00:00Z" },
+      user: { ...user, email_verified_at: "2026-12-18T10:00:00Z", onboarding_completed_at: null },
     });
+  });
+
+  it("takes in a profile answer only for the person signed in now", async () => {
+    const { session } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      throw new Error(`unexpected ${path}`);
+    });
+    await session.signIn("a@example.com", "pw");
+    session.acceptProfile({ ...profile, id: "someone-else", display_name: "Bilal" });
+    expect(session.getState()).toEqual({ status: "signedIn", user });
+    session.acceptProfile({ ...profile, display_name: "Ayesha K", locale: "ur" as const });
+    expect(session.getState()).toEqual({
+      status: "signedIn",
+      user: { ...user, display_name: "Ayesha K", onboarding_completed_at: null },
+    });
+  });
+
+  it("refreshes before the next request once the access token is expired by hand", async () => {
+    const { session, calls } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      if (path === "/auth/refresh") return tokens(2);
+      if (path === "/me") return profile;
+      throw new Error(`unexpected ${path}`);
+    });
+    await session.signIn("a@example.com", "pw");
+    session.expireAccessToken();
+    await session.authorized("/me");
+    expect(calls.map((c) => c.path)).toEqual(["/auth/login", "/auth/refresh", "/me"]);
+    expect(calls[2].options.accessToken).toBe("access-2");
   });
 
   it("drops a profile that arrives after the person signed out", async () => {
