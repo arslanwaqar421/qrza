@@ -33,6 +33,8 @@ from qrza.modules.groups.public import router as groups_router
 from qrza.modules.membership.public import router as membership_router
 from qrza.modules.notifications.public import CeleryDeliveryQueue, DeliveryHook
 from qrza.modules.notifications.public import router as notifications_router
+from qrza.modules.payment_accounts.public import PaymentCipher
+from qrza.modules.payment_accounts.public import router as payment_accounts_router
 from qrza.modules.recurring.public import router as recurring_router
 from qrza.modules.reporting.public import CeleryExportQueue
 from qrza.modules.reporting.public import exports_router as report_exports_router
@@ -141,6 +143,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(RequestIdMiddleware)
     register_error_handlers(app)
     app.state.signing_keys = keys
+    app.state.payment_cipher = PaymentCipher(
+        settings.payment_account_key_ring,
+        settings.payment_account_current_key_id,
+        settings.payment_account_index_key_bytes,
+    )
     app.state.app_links = AppLinks(settings.app_base_url)
 
     app.include_router(health_router)
@@ -162,6 +169,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         reporting_router,
         report_exports_router,
         audit_router,
+        payment_accounts_router,
     ):
         api_v1.include_router(module_router)
     app.include_router(api_v1)

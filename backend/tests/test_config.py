@@ -1,3 +1,4 @@
+import base64
 import runpy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -9,6 +10,8 @@ from pydantic import ValidationError
 from qrza.core.config import (
     LOCAL_APP_BASE_URL,
     LOCAL_MIGRATOR_DB_PASSWORD,
+    LOCAL_PAYMENT_ACCOUNT_INDEX_KEY,
+    LOCAL_PAYMENT_ACCOUNT_KEY,
     LOCAL_READONLY_DB_PASSWORD,
     LOCAL_S3_ACCESS_KEY,
     LOCAL_S3_SECRET_KEY,
@@ -32,6 +35,9 @@ DEPLOYED_SERVICES = {
     "smtp_host": "smtp.mail.example",
     "smtp_from": "QRZA <no-reply@qrza.example>",
     "app_base_url": "https://app.qrza.example",
+    # Not real keys: fixed test bytes, base64.
+    "payment_account_keys": f"1:{base64.b64encode(bytes(range(32))).decode()}",
+    "payment_account_index_key": base64.b64encode(bytes(range(32, 64))).decode(),
 }
 
 
@@ -60,6 +66,9 @@ def _no_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "QRZA_SMTP_FROM",
         "QRZA_SMTP_SECURITY",
         "QRZA_APP_BASE_URL",
+        "QRZA_PAYMENT_ACCOUNT_KEYS",
+        "QRZA_PAYMENT_ACCOUNT_KEY_ID",
+        "QRZA_PAYMENT_ACCOUNT_INDEX_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -468,3 +477,107 @@ def test_push_urls_are_checked(url: str) -> None:
 def test_the_expo_access_token_is_not_printed() -> None:
     settings = _local(expo_access_token="expo-secret-token")  # noqa: S106 - a test value
     assert "expo-secret-token" not in repr(settings)
+
+
+def _b64(key: bytes) -> str:
+    return base64.b64encode(key).decode()
+
+
+def _deployed(environment: Environment, **changes: object) -> Settings:
+    values = {**_deployed_secrets(), **changes}
+    return Settings(
+        environment=environment,
+        database_url=DEPLOYED_DATABASE_URL,
+        **values,  # type: ignore[arg-type]
+        _env_file=None,  # type: ignore[call-arg]
+    )
+
+
+RANDOM_A = bytes(range(64, 96))
+RANDOM_B = bytes(range(96, 128))
+
+
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+@pytest.mark.parametrize(
+    ("changes", "named"),
+    [
+        ({"payment_account_keys": None}, "payment_account_keys"),
+        ({"payment_account_index_key": None}, "payment_account_index_key"),
+        ({"payment_account_keys": f"1:{LOCAL_PAYMENT_ACCOUNT_KEY}"}, "payment_account_keys"),
+        # The local key with other padding or spacing is still the local key.
+        ({"payment_account_keys": f"2: {LOCAL_PAYMENT_ACCOUNT_KEY} "}, "payment_account_keys"),
+        (
+            {
+                "payment_account_keys": f"1:{_b64(RANDOM_A)},2:{LOCAL_PAYMENT_ACCOUNT_KEY}",
+                "payment_account_key_id": 1,
+            },
+            "payment_account_keys",
+        ),
+        ({"payment_account_index_key": LOCAL_PAYMENT_ACCOUNT_INDEX_KEY}, "index_key"),
+        ({"payment_account_index_key": LOCAL_PAYMENT_ACCOUNT_KEY}, "index_key"),
+        # Low entropy: a typed phrase or a repeated byte.
+        ({"payment_account_keys": f"1:{_b64(bytes(32))}"}, "payment_account_keys"),
+        ({"payment_account_keys": f"1:{_b64(b'ab' * 16)}"}, "payment_account_keys"),
+        ({"payment_account_index_key": _b64(b"x" * 32)}, "index_key"),
+        # The duplicate check needs its own key.
+        ({"payment_account_index_key": _b64(bytes(range(32)))}, "index_key"),
+    ],
+)
+def test_payment_account_keys_are_required_random_and_never_local_when_deployed(
+    environment: Environment, changes: dict[str, object], named: str
+) -> None:
+    with pytest.raises(ValidationError, match=named):
+        _deployed(environment, **changes)
+
+
+def test_deployed_settings_take_a_ring_with_a_current_key() -> None:
+    settings = _deployed(
+        Environment.PRODUCTION,
+        payment_account_keys=f"1:{_b64(bytes(range(32)))}, 2:{_b64(RANDOM_A)}",
+        payment_account_key_id=2,
+    )
+    assert settings.payment_account_key_ring == {1: bytes(range(32)), 2: RANDOM_A}
+    assert settings.payment_account_current_key_id == 2
+    assert settings.payment_account_index_key_bytes == bytes(range(32, 64))
+    assert _b64(RANDOM_A) not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    "ring",
+    [
+        "not base64!",
+        f"1:{_b64(b'too short')}",
+        f"1:{_b64(bytes(33))}",
+        _b64(RANDOM_A),  # no id
+        f"0:{_b64(RANDOM_A)}",
+        f"32768:{_b64(RANDOM_A)}",
+        f"x:{_b64(RANDOM_A)}",
+        f"1:{_b64(RANDOM_A)},1:{_b64(RANDOM_B)}",
+    ],
+)
+def test_payment_account_keys_must_be_ids_with_32_bytes_of_base64(ring: str) -> None:
+    with pytest.raises(ValidationError, match="payment_account_keys"):
+        _local(payment_account_keys=ring)
+
+
+def test_payment_account_index_key_must_be_32_bytes_of_base64() -> None:
+    with pytest.raises(ValidationError, match="payment_account_index_key"):
+        _local(payment_account_index_key=_b64(b"short"))
+
+
+def test_the_current_key_id_must_be_in_the_ring_and_named_when_it_holds_several() -> None:
+    ring = f"1:{_b64(RANDOM_A)},2:{_b64(RANDOM_B)}"
+    with pytest.raises(ValidationError, match="payment_account_key_id"):
+        _local(payment_account_keys=ring)
+    with pytest.raises(ValidationError, match="payment_account_key_id"):
+        _local(payment_account_keys=ring, payment_account_key_id=3)
+    assert _local(payment_account_keys=f"7:{_b64(RANDOM_A)}").payment_account_current_key_id == 7
+
+
+def test_local_runs_fall_back_to_the_public_payment_account_keys() -> None:
+    settings = _local()
+    assert settings.payment_account_key_ring == {1: base64.b64decode(LOCAL_PAYMENT_ACCOUNT_KEY)}
+    assert settings.payment_account_current_key_id == 1
+    assert settings.payment_account_index_key_bytes == base64.b64decode(
+        LOCAL_PAYMENT_ACCOUNT_INDEX_KEY
+    )

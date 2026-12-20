@@ -8,7 +8,8 @@ Other modules may import only from this file, never from audit.api, .service,
   the group is visible first); ``activity_page`` turns them into the response
   body, ``ActivityListResponse``.
 - ``record_oversight_read`` writes the event for one read under oversight, in
-  the reading transaction.
+  the reading transaction; ``record_payment_account_reveal`` the event for one
+  full view of someone else's payment account.
 
 Every other event is written by database triggers (migration 0040), in the
 transaction of the change it records.
@@ -17,7 +18,11 @@ transaction of the change it records.
 from qrza.modules.audit.api.routes import activity_page, router
 from qrza.modules.audit.api.schemas import ActivityListResponse
 from qrza.modules.audit.domain.model import AuditEvent
-from qrza.modules.audit.service.events import group_activity, record_oversight_read
+from qrza.modules.audit.service.events import (
+    group_activity,
+    record_oversight_read,
+    record_payment_account_reveal,
+)
 
 __all__ = [
     "ActivityListResponse",
@@ -25,5 +30,6 @@ __all__ = [
     "activity_page",
     "group_activity",
     "record_oversight_read",
+    "record_payment_account_reveal",
     "router",
 ]
