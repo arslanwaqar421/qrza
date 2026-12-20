@@ -20,6 +20,55 @@ function renderWith(ws: Workspace, reload = vi.fn()) {
   return reload;
 }
 
+describe("oversight switch", () => {
+  it("lets the Owner turn oversight on after confirming, and explains it", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const calls = stubFetch({
+      [`PATCH /api/bff/workspaces/${WORKSPACE_ID}`]: () => Response.json(workspace({ oversight_enabled: true })),
+    });
+    const reload = renderWith(workspace({ role: "owner" }));
+    expect(screen.getByRole("heading", { name: "Oversight is off" })).toBeTruthy();
+    expect(screen.getByText(/recorded in the audit log/)).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Turn oversight on" }));
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(calls[0].body).toEqual({ oversight_enabled: true });
+    confirm.mockRestore();
+  });
+
+  it("does nothing when the Owner cancels", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const calls = stubFetch({});
+    renderWith(workspace({ role: "owner" }));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Turn oversight on" }));
+    expect(calls).toHaveLength(0);
+    confirm.mockRestore();
+  });
+
+  it("turns it off without asking", async () => {
+    const calls = stubFetch({
+      [`PATCH /api/bff/workspaces/${WORKSPACE_ID}`]: () => Response.json(workspace({ oversight_enabled: false })),
+    });
+    const reload = renderWith(workspace({ role: "owner", oversight_enabled: true }));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Turn oversight off" }));
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(calls[0].body).toEqual({ oversight_enabled: false });
+  });
+
+  it("shows an Admin the state but no switch", () => {
+    renderWith(workspace({ role: "admin", oversight_enabled: true }));
+    expect(screen.queryByRole("button", { name: /Turn oversight/ })).toBeNull();
+    expect(screen.getByText(/Oversight is on/)).toBeTruthy();
+  });
+
+  it("offers no switch in a personal or archived workspace", () => {
+    renderWith(workspace({ role: "owner", type: "personal" }));
+    expect(screen.queryByRole("button", { name: /Turn oversight/ })).toBeNull();
+    cleanup();
+    renderWith(workspace({ role: "owner", status: "archived" }));
+    expect(screen.queryByRole("button", { name: /Turn oversight/ })).toBeNull();
+  });
+});
+
 describe("workspace settings", () => {
   it("sends only the fields that changed", async () => {
     const calls = stubFetch({

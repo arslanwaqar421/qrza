@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
-import { api } from "@/lib/client/api";
+import { api, ApiError, describeError, resendVerification } from "@/lib/client/api";
 import { CURRENCIES } from "@/lib/client/currencies";
 import { ROLE_LABEL } from "@/lib/client/labels";
 import type { Page, Workspace } from "@/lib/client/types";
@@ -87,10 +87,51 @@ function CreateWorkspace({ onCreated }: { onCreated: () => void }) {
           ))}
         </select>
       </label>
-      {error !== null && <ErrorText error={error} />}
+      {error !== null &&
+        (error instanceof ApiError && error.code === "email_not_verified" ? (
+          <VerifyToCreate />
+        ) : (
+          <ErrorText error={error} />
+        ))}
       <button type="submit" disabled={busy}>
         {busy ? "Creating…" : "Create workspace"}
       </button>
     </form>
+  );
+}
+
+/** The API creates organization workspaces only for a verified email address. */
+function VerifyToCreate() {
+  const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
+  const [error, setError] = useState<string | null>(null);
+
+  async function resend() {
+    setState("sending");
+    setError(null);
+    try {
+      await resendVerification();
+      setState("sent");
+    } catch (caught) {
+      setError(describeError(caught));
+      setState("idle");
+    }
+  }
+
+  return (
+    <div role="alert" className="stack">
+      <p className="fail">
+        Verify your email address before creating a workspace. Open the link we emailed you, then try again.
+      </p>
+      {state === "sent" ? (
+        <p role="status" className="ok">
+          A new link is on its way.
+        </p>
+      ) : (
+        <button type="button" className="secondary" onClick={resend} disabled={state === "sending"}>
+          {state === "sending" ? "Sending…" : "Resend verification email"}
+        </button>
+      )}
+      {error && <p className="fail">{error}</p>}
+    </div>
   );
 }

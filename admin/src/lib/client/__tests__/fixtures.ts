@@ -10,6 +10,7 @@ export function workspace(overrides: Partial<Workspace> = {}): Workspace {
     description: null,
     base_currency: "PKR",
     settlement_policy: "automatic",
+    oversight_enabled: false,
     status: "active",
     archived_at: null,
     version: 1,

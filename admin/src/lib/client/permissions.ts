@@ -74,6 +74,19 @@ export function canOversee(workspace: Workspace): boolean {
   return ADMINS.includes(workspace.role);
 }
 
+/** Owners and Admins read the workspace's audit log (backend audit service LOG_ROLES). */
+export function canReadAuditLog(workspace: Workspace): boolean {
+  return ADMINS.includes(workspace.role);
+}
+
+/**
+ * Only the Owner turns oversight on or off (backend tenancy service), in an
+ * active organization workspace: a personal one has nobody else's groups.
+ */
+export function canSwitchOversight(workspace: Workspace): boolean {
+  return active(workspace) && workspace.type === "organization" && workspace.role === "owner";
+}
+
 /** Owners, Admins and Members add categories. */
 export function canCreateCategory(workspace: Workspace): boolean {
   return active(workspace) && workspace.role !== "viewer";

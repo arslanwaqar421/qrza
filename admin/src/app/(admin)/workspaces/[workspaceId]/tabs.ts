@@ -1,4 +1,4 @@
-import { canManageInvitations } from "@/lib/client/permissions";
+import { canManageInvitations, canReadAuditLog } from "@/lib/client/permissions";
 import type { Workspace } from "@/lib/client/types";
 
 export interface Tab {
@@ -16,5 +16,6 @@ export function workspaceTabs(workspace: Workspace): Tab[] {
     { path: "/debts", label: "Debts" },
     { path: "/categories", label: "Categories" },
     ...(canManageInvitations(workspace) ? [{ path: "/invitations", label: "Invitations" }] : []),
+    ...(canReadAuditLog(workspace) ? [{ path: "/audit", label: "Audit log" }] : []),
   ];
 }

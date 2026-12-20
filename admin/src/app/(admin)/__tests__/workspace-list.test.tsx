@@ -10,6 +10,23 @@ import { WorkspaceList } from "../workspace-list";
 afterEach(cleanup);
 
 describe("WorkspaceList", () => {
+  it("asks an unverified user to verify before creating a workspace, with a resend", async () => {
+    const calls = stubFetch({
+      "GET /api/bff/workspaces?limit=200": () => Response.json({ items: [], next_offset: null }),
+      "POST /api/bff/workspaces": () =>
+        Response.json({ code: "email_not_verified", detail: "Verify your email to create a workspace." }, { status: 403 }),
+      "POST /api/session/resend-verification": () => new Response(null, { status: 202 }),
+    });
+    render(<WorkspaceList />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Name"), "Office");
+    await user.click(screen.getByRole("button", { name: "Create workspace" }));
+    expect(await screen.findByText(/Verify your email address before creating a workspace/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Resend verification email" }));
+    expect(await screen.findByText("A new link is on its way.")).toBeTruthy();
+    expect(calls.some((c) => c.key === "POST /api/session/resend-verification")).toBe(true);
+  });
+
   it("lists workspaces with role and currency", async () => {
     stubFetch({
       "GET /api/bff/workspaces?limit=200": () =>
