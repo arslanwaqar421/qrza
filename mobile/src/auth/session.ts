@@ -71,6 +71,9 @@ export class Session {
   // Bumped on every sign-in and sign-out, so a refresh that finishes after the
   // session changed cannot bring the old session back.
   private generation = 0;
+  // The first generation of the current sign-in, counting re-authentications
+  // (a new sign-in of the same person that replaces this one) as the same.
+  private lineStart = 0;
 
   /** The latest background revoke started by a sign-out; tests await it. */
   lastRevoke: Promise<void> = Promise.resolve();
@@ -190,6 +193,59 @@ export class Session {
       body: { email, password },
     });
     await this.begin(response);
+  }
+
+  /**
+   * Sign in again with the password, for reads that need a recent sign-in
+   * (revealing a payment account number). The person stays signed in: the new
+   * sign-in takes over at once, and the one it replaces ends as a sign-out
+   * would, its sign-out tasks run and the API told in the background
+   * (`lastRevoke`). Throws ApiError (invalid_credentials, ...) and keeps the
+   * current sign-in; SignedOutError when nobody with an email is signed in.
+   */
+  async reauthenticate(password: string): Promise<void> {
+    const before = this.state;
+    if (before.status !== "signedIn" || before.user.email === null) throw new SignedOutError();
+    const generation = this.generation;
+    const response = await this.http<SignInResponse>("/auth/login", {
+      method: "POST",
+      body: { email: before.user.email, password },
+    });
+    if (!isTokenResponse(response) || !isAccount(response.user)) {
+      throw new ApiError(200, "bad_response", null);
+    }
+    if (generation !== this.generation || response.user.id !== before.user.id) {
+      // Signed out (or someone else signed in) meanwhile: the new sign-in is not used.
+      this.lastRevoke = this.revoke("/auth/logout", response.access_token, null, [], {
+        superseded: () => true,
+      });
+      throw new SignedOutError();
+    }
+    const current = this.access;
+    const access =
+      current && current.expiresAt - EXPIRY_MARGIN_MS > this.now() ? current.token : null;
+    const refresh = this.refreshToken;
+    const line = this.lineStart;
+    // Taken before the new sign-in starts, so nothing of it is in reach.
+    const finishes = this.startSignOutTasks();
+    // The replaced sign-in is always superseded: a newer one exists.
+    const replaced: EndedSignIn = { superseded: () => true };
+    try {
+      await this.begin(response);
+      // Requests the replaced sign-in started carry on with the new one.
+      this.lineStart = line;
+    } finally {
+      // Ended at the API even when a sign-out landed while the new one began.
+      this.lastRevoke =
+        access || refresh
+          ? this.revoke("/auth/logout", access, refresh, finishes, replaced)
+          : this.finishSignOutTasks(finishes, null, replaced);
+    }
+  }
+
+  /** Whether a request started in `generation` may still run now. */
+  private continues(generation: number): boolean {
+    return generation >= this.lineStart && generation <= this.generation;
   }
 
   async register(email: string, password: string, displayName: string): Promise<void> {
@@ -325,6 +381,7 @@ export class Session {
       throw new ApiError(200, "bad_response", null);
     }
     this.generation += 1;
+    this.lineStart = this.generation;
     this.refreshing = null;
     await this.keepTokens(response, this.generation);
     this.setState({ status: "signedIn", user: response.user });
@@ -332,6 +389,7 @@ export class Session {
 
   private async endLocally(): Promise<void> {
     this.generation += 1;
+    this.lineStart = this.generation;
     this.access = null;
     this.refreshToken = null;
     this.refreshing = null;
@@ -427,13 +485,24 @@ export class Session {
    * A request only ever runs as the session it started in: if that session
    * ends or a new sign-in replaces it while the request waits, it fails with
    * SignedOutError and is never sent with the new session's token, so one
-   * person's write can never run as someone else.
+   * person's write can never run as someone else. The one exception is a
+   * re-authentication, the same person's new sign-in: a request of the
+   * sign-in it replaced carries on with the new one.
    */
   async authorized<T>(path: string, options: Omit<RequestOptions, "accessToken"> = {}): Promise<T> {
     const generation = this.generation;
     const tokenFor = async (): Promise<string> => {
-      const token = await this.accessToken();
-      if (generation !== this.generation) throw new SignedOutError();
+      let token: string;
+      try {
+        token = await this.accessToken();
+      } catch (error) {
+        // A refresh of the replaced sign-in fails once it is replaced: take
+        // the new sign-in's token instead.
+        const replaced = generation !== this.generation && this.continues(generation);
+        if (!(error instanceof SignedOutError) || !replaced) throw error;
+        token = await this.accessToken();
+      }
+      if (!this.continues(generation)) throw new SignedOutError();
       return token;
     };
     const first = await tokenFor();
@@ -442,7 +511,7 @@ export class Session {
     } catch (error) {
       if (!isRejectedToken(error)) throw error;
     }
-    if (generation !== this.generation) throw new SignedOutError();
+    if (!this.continues(generation)) throw new SignedOutError();
     // The access token was refused (revoked or expired early): refresh once,
     // unless another caller already did while this request was out.
     if (this.access?.token === first) this.access = null;
@@ -451,7 +520,7 @@ export class Session {
       return await this.http<T>(path, { ...options, accessToken: second });
     } catch (error) {
       if (!isRejectedToken(error)) throw error;
-      if (generation === this.generation) await this.endLocally();
+      if (this.continues(generation)) await this.endLocally();
       throw new SignedOutError();
     }
   }

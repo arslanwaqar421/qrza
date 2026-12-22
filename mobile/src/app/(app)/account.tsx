@@ -64,6 +64,12 @@ export default function Account() {
         onPress={() => router.push("/profile")}
       />
       <Button
+        title="Payment accounts"
+        variant="secondary"
+        disabled={busy !== null}
+        onPress={() => router.push("/payment-accounts")}
+      />
+      <Button
         title="Change password"
         variant="secondary"
         disabled={busy !== null}

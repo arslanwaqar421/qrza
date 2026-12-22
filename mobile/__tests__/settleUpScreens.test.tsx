@@ -622,6 +622,67 @@ describe("recording a payment", () => {
     await waitFor(() => expect(screen).toHavePathname(settleUrl));
   });
 
+  it("shows the payee's accounts to the one paying, with a reveal", async () => {
+    const accounts = "/workspaces/w1/users/u3/payment-accounts";
+    serve({
+      debt: { ...debtOf("d1", "u1", "u3", "500.00"), entries: [], settlements: [] },
+      extra: (path, options) => {
+        if (path === accounts && !options.method) {
+          return {
+            items: [
+              {
+                id: "a1",
+                user_id: "u3",
+                provider: { id: "p1", code: "jazzcash", name: "JazzCash", kind: "wallet" },
+                account_type: "mobile_wallet",
+                account_title: "Sana Ali",
+                masked_number: "•••• 4567",
+                last4: "4567",
+                has_iban: false,
+                nickname: null,
+                is_default: true,
+                status: "active",
+                version: 1,
+                created_at: "2026-12-18T00:00:00Z",
+                updated_at: "2026-12-18T00:00:00Z",
+              },
+            ],
+          };
+        }
+        if (path === `${accounts}/a1/reveal` && options.method === "POST") {
+          return { id: "a1", account_number: "03001234567", iban: null };
+        }
+        return undefined;
+      },
+    });
+    await renderRouter("src/app", { initialUrl: payUrl });
+    expect(await screen.findByText("Where to pay Sana")).toBeTruthy();
+    expect(await screen.findByText("JazzCash •••• 4567 · Default")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Show full number of JazzCash •••• 4567" }));
+    expect(await screen.findByText("03001234567")).toBeTruthy();
+    expect(screen.queryByText("IBAN")).toBeNull();
+    expect(callsTo(`${accounts}/a1/reveal`, "POST")).toHaveLength(1);
+  });
+
+  it("says when the payee has no account", async () => {
+    serve({
+      debt: { ...debtOf("d1", "u1", "u3", "500.00"), entries: [], settlements: [] },
+      extra: (path) => (path === "/workspaces/w1/users/u3/payment-accounts" ? { items: [] } : undefined),
+    });
+    await renderRouter("src/app", { initialUrl: payUrl });
+    expect(await screen.findByText("Sana hasn't added a payment account yet.")).toBeTruthy();
+  });
+
+  it("shows no accounts to the one being paid", async () => {
+    serve();
+    await renderRouter("src/app", { initialUrl: payUrl });
+    expect(await screen.findByText("Sana pays you")).toBeTruthy();
+    expect(screen.queryByText(/Where to pay/)).toBeNull();
+    expect(mockSession.authorized.mock.calls.some(([path]) => String(path).includes("payment-accounts"))).toBe(
+      false,
+    );
+  });
+
   it("says when the payment waits for the other person", async () => {
     serve({
       debt: { ...debtOf("d1", "u1", "u3", "500.00"), entries: [], settlements: [] },

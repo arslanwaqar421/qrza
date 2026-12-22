@@ -5,6 +5,7 @@ import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
 import { getDebt } from "../../../../../../api/debts";
 import { AbortedError, ApiError, messageFor, SignedOutError } from "../../../../../../api/errors";
 import { getGroup } from "../../../../../../api/groups";
+import { listAccountsOf, revealAccountOf } from "../../../../../../api/paymentAccounts";
 import {
   METHOD_LABELS,
   METHODS,
@@ -32,6 +33,7 @@ import { Button } from "../../../../../../ui/Button";
 import { Choice } from "../../../../../../ui/Choice";
 import { Loadable } from "../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../ui/Notice";
+import { RevealNumber } from "../../../../../../ui/RevealNumber";
 import { Row } from "../../../../../../ui/Row";
 import { Screen } from "../../../../../../ui/Screen";
 import { TextField } from "../../../../../../ui/TextField";
@@ -227,6 +229,9 @@ export default function RecordPayment() {
                 />
               ) : null}
             </View>
+            {iOwe && other ? (
+              <PayeeAccounts workspaceId={workspaceId} userId={other.id} name={otherName} />
+            ) : null}
             {blocked ? <Text style={styles.muted}>{blocked}</Text> : null}
             {!blocked && form ? (
               <>
@@ -280,8 +285,62 @@ export default function RecordPayment() {
   );
 }
 
+/**
+ * Where to send the money: the payee's active accounts, masked, each with a
+ * reveal and copy. The API shows them only to someone who owes that person
+ * (or has a payment to them waiting), and audits each reveal.
+ */
+function PayeeAccounts({
+  workspaceId,
+  userId,
+  name,
+}: {
+  workspaceId: string;
+  userId: string;
+  name: string;
+}) {
+  const load = useCallback(
+    (signal: AbortSignal) => listAccountsOf(workspaceId, userId, signal),
+    [workspaceId, userId],
+  );
+  const query = useQuery(load);
+  const accounts = query.data;
+  return (
+    <View style={styles.list}>
+      <Text style={styles.subtitle}>Where to pay {name}</Text>
+      <Loadable
+        loading={query.loading}
+        error={query.error}
+        hasData={accounts !== undefined}
+        onRetry={query.reload}
+      >
+        {accounts && accounts.length === 0 ? (
+          <Text style={styles.muted}>{`${name} hasn't added a payment account yet.`}</Text>
+        ) : null}
+        {accounts?.map((account) => {
+          const label = `${account.provider.name} ${account.masked_number}`;
+          return (
+            <View key={account.id} style={styles.account}>
+              <Text style={styles.body}>{account.account_title}</Text>
+              <Text style={styles.muted}>
+                {account.is_default ? `${label} · Default` : label}
+              </Text>
+              <RevealNumber
+                label={label}
+                reveal={() => revealAccountOf(workspaceId, userId, account.id)}
+              />
+            </View>
+          );
+        })}
+      </Loadable>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   form: { gap: space.md },
+  subtitle: { fontSize: 17, fontWeight: "600", color: colors.text },
+  account: { gap: space.xs, padding: space.md, borderRadius: 8, backgroundColor: colors.surface },
   header: { gap: space.xs },
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
   body: { fontSize: 16, color: colors.text },
