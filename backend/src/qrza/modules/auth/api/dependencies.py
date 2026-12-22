@@ -5,14 +5,16 @@ thread pool, which password hashing also uses, so a sync one would queue behind
 a burst of sign-ins.
 """
 
+from http import HTTPStatus
 from typing import Annotated
 
 from fastapi import Depends, Request
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.errors import ApiError
 from qrza.core.mail import AppLinks, Mailer
-from qrza.core.rate_limit import client_key
+from qrza.core.rate_limit import RateRule, client_key, enforce
 from qrza.core.signing_keys import SigningKeys
 from qrza.modules.auth.domain.errors import NotAuthenticatedError
 from qrza.modules.auth.domain.model import AuthenticatedUser
@@ -59,6 +61,31 @@ async def client_ip(request: Request) -> str:
     return client_key(request.client.host if request.client else None)
 
 
+# Every signed-in request, per user and minute (API spec 1.5), on top of each
+# route's own limits.
+READS_PER_USER = 600
+WRITES_PER_USER = 120
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+async def _limit_requests(request: Request, user: AuthenticatedUser) -> None:
+    """Count the request against the caller's read or write budget. Unlike the
+    routes' own limits this one fails open: with Redis down every signed-in
+    read would fail, and the limits that guard against guessing still close."""
+    read = request.method in _READ_METHODS
+    rule = RateRule(
+        "requests_read:user" if read else "requests_write:user",
+        str(user.user_id),
+        READS_PER_USER if read else WRITES_PER_USER,
+    )
+    redis: Redis = request.app.state.redis
+    try:
+        await enforce(redis, [rule])
+    except ApiError as error:
+        if error.status != HTTPStatus.SERVICE_UNAVAILABLE:
+            raise
+
+
 def unauthenticated(*, token_given: bool) -> ApiError:
     challenge = 'Bearer error="invalid_token"' if token_given else "Bearer"
     return ApiError(
@@ -73,7 +100,8 @@ async def require_user(request: Request) -> AuthenticatedUser:
     """The caller proven by ``Authorization: Bearer <access token>``, or 401.
 
     Checks the token's signature and claims, then that the user is active, the
-    token's version is the user's current one and its session is not revoked.
+    token's version is the user's current one and its session is not revoked;
+    then counts the request against the user's read or write limit (429 past it).
     """
     header = request.headers.get("authorization")
     if not header:
@@ -82,11 +110,13 @@ async def require_user(request: Request) -> AuthenticatedUser:
     if scheme.lower() != "bearer" or not token.strip():
         raise unauthenticated(token_given=False)
     try:
-        return await accounts.authenticate(
+        user = await accounts.authenticate(
             await session_factory(request), await signing_keys(request), token.strip()
         )
     except NotAuthenticatedError:
         raise unauthenticated(token_given=True) from None
+    await _limit_requests(request, user)
+    return user
 
 
 CurrentUser = Annotated[AuthenticatedUser, Depends(require_user)]

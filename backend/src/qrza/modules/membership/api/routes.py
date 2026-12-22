@@ -96,6 +96,9 @@ TRANSFER_WRITES_PER_USER = 10
 # Per hour.
 INVITE_PER_WORKSPACE = 30
 HOUR = 3600
+# Per day (API spec 1.5).
+INVITE_PER_WORKSPACE_DAY = 50
+DAY = 86400
 
 SEARCH_MAX = 80  # a display name is at most 80 characters
 
@@ -242,14 +245,24 @@ async def _issue(
     per_workspace = RateRule(
         "invitation_create:workspace", str(scope.workspace_id), INVITE_PER_WORKSPACE, HOUR
     )
+    per_workspace_day = RateRule(
+        "invitation_create:workspace_day", str(scope.workspace_id), INVITE_PER_WORKSPACE_DAY, DAY
+    )
     reservation = await reserve(redis, per_workspace)
+    try:
+        day_reservation = await reserve(redis, per_workspace_day)
+    except ApiError:
+        await refund(redis, reservation)
+        raise
     try:
         issued = await invitations.create_invitation(scope, new)
     except MembershipError as error:
+        await refund(redis, day_reservation)
         await refund(redis, reservation)
         raise _api_error(error) from None
     except BaseException:
         # Nothing was created, so the workspace's budget is not spent.
+        await refund(redis, day_reservation)
         await refund(redis, reservation)
         raise
     response.headers.update(NO_STORE)

@@ -12,6 +12,12 @@ it cannot dodge a per-address limit by walking through its own addresses.
 ``reserve`` and ``refund`` count only some outcomes: reserve a hit before the
 attempt and refund it unless the attempt failed. Reserving first means parallel
 attempts can never get past the limit together.
+
+Every response to a request that counted against a limit carries
+``RateLimit-Limit``, ``RateLimit-Remaining`` and ``RateLimit-Reset`` (seconds
+until the window ends) for the tightest of them: the one with the fewest hits
+left (API spec 1.4). ``RateLimitHeadersMiddleware`` adds them. Limits counted by
+``within_limits`` are left out: their state must not show.
 """
 
 import hashlib
@@ -19,10 +25,12 @@ import ipaddress
 import math
 import time
 from collections.abc import Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from qrza.core.errors import ApiError
 from qrza.core.logging import get_logger
@@ -71,6 +79,72 @@ def client_key(host: str | None) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class RateState:
+    """Where one limit stands after a hit: its size, hits left and seconds to reset."""
+
+    limit: int
+    remaining: int
+    reset: int
+
+
+class _Tightest:
+    """The tightest limit counted during one request; a mutable holder, so a hit
+    counted in a task the request spawned is seen too."""
+
+    __slots__ = ("state",)
+
+    def __init__(self) -> None:
+        self.state: RateState | None = None
+
+    def note(self, state: RateState) -> None:
+        current = self.state
+        if current is None or (state.remaining, -state.reset) < (current.remaining, -current.reset):
+            self.state = state
+
+
+_tightest: ContextVar[_Tightest | None] = ContextVar("rate_limit_tightest", default=None)
+
+
+def tightest() -> RateState | None:
+    """The tightest limit counted so far in this request, if any."""
+    holder = _tightest.get()
+    return holder.state if holder is not None else None
+
+
+class RateLimitHeadersMiddleware:
+    """Adds the RateLimit-* headers of the request's tightest limit to its response."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        holder = _Tightest()
+        token = _tightest.set(holder)
+
+        async def send_with_headers(message: Message) -> None:
+            state = holder.state
+            if message["type"] == "http.response.start" and state is not None:
+                headers = list(message.get("headers", []))
+                headers.extend(
+                    [
+                        (b"ratelimit-limit", str(state.limit).encode()),
+                        (b"ratelimit-remaining", str(state.remaining).encode()),
+                        (b"ratelimit-reset", str(state.reset).encode()),
+                    ]
+                )
+                message["headers"] = headers
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_headers)
+        finally:
+            _tightest.reset(token)
+
+
+@dataclass(frozen=True, slots=True)
 class Reservation:
     """One hit counted by ``reserve``, to give back with ``refund``."""
 
@@ -93,7 +167,7 @@ async def within_limits(redis: "Redis", rules: Sequence[RateRule]) -> bool:
     refusal must not show: a 429 keyed on someone else's identifier would let anyone
     use up their budget and lock them out."""
     try:
-        await _count(redis, rules)
+        await _count(redis, rules, shown=False)
     except ApiError as error:
         if error.status != TOO_MANY_REQUESTS:
             raise
@@ -117,7 +191,11 @@ async def refund(redis: "Redis", reservation: Reservation) -> None:
 
 
 async def _count(
-    redis: "Redis", rules: Sequence[RateRule], *, refund_if_limited: bool = False
+    redis: "Redis",
+    rules: Sequence[RateRule],
+    *,
+    refund_if_limited: bool = False,
+    shown: bool = True,
 ) -> list[str]:
     now = time.time()
     windows = [int(now // rule.window_seconds) for rule in rules]
@@ -131,10 +209,13 @@ async def _count(
     except (RedisError, OSError, TimeoutError):
         raise _unavailable(rules) from None
     retry_after = 0
+    holder = _tightest.get() if shown else None
     for rule, window, count in zip(rules, windows, results[0::2], strict=True):
+        reset = max(1, math.ceil((window + 1) * rule.window_seconds - now))
+        if holder is not None:
+            holder.note(RateState(rule.limit, max(0, rule.limit - int(count)), reset))
         if int(count) > rule.limit:
-            window_end = (window + 1) * rule.window_seconds
-            retry_after = max(retry_after, 1, math.ceil(window_end - now))
+            retry_after = max(retry_after, reset)
     if retry_after:
         if refund_if_limited:
             for key in keys:

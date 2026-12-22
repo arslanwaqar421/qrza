@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from qrza.core.config import Settings
 from qrza.core.db import TenantContext, sqlstate, tenant_session
 from qrza.main import create_app
+from qrza.modules.auth.api import dependencies
 from qrza.modules.membership.api import routes
 from qrza.modules.membership.api.routes import (
     ACCEPT_PER_USER,
@@ -551,7 +552,12 @@ async def test_the_member_list_is_paged(api: Api, team: Team) -> None:
 
 
 @pytest.mark.usefixtures("one_window")
-async def test_membership_writes_are_rate_limited(api: Api, team: Team) -> None:
+async def test_membership_writes_are_rate_limited(
+    api: Api, team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # More writes than the per-user budget for all writes: lift it, so each
+    # route's own limit is what refuses.
+    monkeypatch.setattr(dependencies, "WRITES_PER_USER", 1000)
     ws = f"/workspaces/{team.ws}"
     member = f"{ws}/members/{team.member.id}"
     invitation = (await api.invite(team.ws, team.owner)).json()
@@ -876,7 +882,8 @@ async def test_a_failed_create_gives_back_the_workspace_budget(
     monkeypatch.setattr(routes.invitations, "create_invitation", broken)
     monkeypatch.setattr(routes, "refund", record)
     assert (await api.invite(team.ws, team.owner)).status_code == 500
-    assert len(refunded) == 1
+    # The hourly and the daily budget both.
+    assert len(refunded) == 2
 
 
 async def test_revoke_only_pending_invitations(api: Api, team: Team) -> None:
@@ -1468,6 +1475,25 @@ async def test_creating_invitations_is_rate_limited(api: Api) -> None:
     # Another workspace has its own budget.
     other = await api.person()
     assert (await api.invite((await api.workspace(other))["id"], other)).status_code == 201
+
+
+@pytest.mark.usefixtures("one_window")
+async def test_a_workspace_sends_at_most_its_daily_invitations(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(routes, "INVITE_PER_WORKSPACE_DAY", 3)
+    owner = await api.person()
+    ws = (await api.workspace(owner))["id"]
+    viewer = await api.person()
+    await api.join(ws, owner, viewer, "viewer")  # sends the first invitation
+    # Refusals do not spend the daily budget either.
+    assert (await api.invite(ws, viewer)).status_code == 403
+    assert [(await api.invite(ws, owner)).status_code for _ in range(2)] == [201, 201]
+    refused = await api.invite(ws, owner)
+    assert (refused.status_code, refused.json()["code"]) == (429, "rate_limited")
+    assert "retry-after" in refused.headers
+    shown = (refused.headers["ratelimit-limit"], refused.headers["ratelimit-remaining"])
+    assert shown == ("3", "0")
 
 
 @pytest.mark.usefixtures("one_window")

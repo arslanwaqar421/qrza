@@ -18,6 +18,7 @@ from qrza.core.db import assert_role_respects_rls, create_engine, create_session
 from qrza.core.errors import UnhandledErrorMiddleware, register_error_handlers
 from qrza.core.logging import configure_logging, get_logger
 from qrza.core.mail import AppLinks, CeleryMailer, DisabledMailer, Mailer, celery_producer
+from qrza.core.rate_limit import RateLimitHeadersMiddleware
 from qrza.core.request_id import RequestIdMiddleware
 from qrza.core.signing_keys import SigningKeys, generate_signing_keys, load_configured_keys
 from qrza.core.storage import S3ObjectStorage
@@ -137,12 +138,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Request-ID", "ETag", UPDATE_HEADER],
+        expose_headers=[
+            "X-Request-ID",
+            "ETag",
+            UPDATE_HEADER,
+            "RateLimit-Limit",
+            "RateLimit-Remaining",
+            "RateLimit-Reset",
+            "Retry-After",
+        ],
     )
     # Inside RequestIdMiddleware, so a 500 carries the request id.
     app.add_middleware(UnhandledErrorMiddleware)
     # Outside UnhandledErrorMiddleware, so the client is on its log line too.
     app.add_middleware(ClientVersionMiddleware, minimum_versions=settings.client_minimum_versions)
+    # Outside UnhandledErrorMiddleware, so a 500 after a counted hit has them too.
+    app.add_middleware(RateLimitHeadersMiddleware)
     app.add_middleware(RequestIdMiddleware)
     register_error_handlers(app)
     app.state.signing_keys = keys
