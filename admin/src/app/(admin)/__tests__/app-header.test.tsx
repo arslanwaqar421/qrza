@@ -3,13 +3,14 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { UnreadProvider } from "@/lib/client/notifications";
 import { SessionGate } from "@/lib/client/session";
 
 import { AppHeader } from "../app-header";
 
 const router = { replace: vi.fn() };
 
-vi.mock("next/navigation", () => ({ useRouter: () => router }));
+vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => "/" }));
 
 const ACCOUNT = {
   id: "u1",
@@ -25,11 +26,15 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-/** fetch that answers the session read and then the sign-out with `logout`. */
-function mockFetch(logout: () => Response) {
-  const fetchMock = vi.fn(async (url: string) =>
-    url === "/api/session" ? Response.json(ACCOUNT) : logout(),
-  );
+const UNREAD = "/api/bff/me/notifications/unread-count";
+
+/** fetch that answers the session read, the unread count, and then the sign-out with `logout`. */
+function mockFetch(logout: () => Response, unread = { count: 0, more: false }) {
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url === "/api/session") return Response.json(ACCOUNT);
+    if (url === UNREAD) return Response.json(unread);
+    return logout();
+  });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
 }
@@ -37,7 +42,9 @@ function mockFetch(logout: () => Response) {
 function renderShell() {
   return render(
     <SessionGate>
-      <AppHeader />
+      <UnreadProvider>
+        <AppHeader />
+      </UnreadProvider>
     </SessionGate>,
   );
 }
@@ -47,7 +54,7 @@ describe("SessionGate", () => {
     const fetchMock = mockFetch(() => new Response(null, { status: 204 }));
     renderShell();
     await screen.findByText("Ayesha");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/session")).toHaveLength(1);
   });
 
   it("sends a signed-out user to sign in, back to the current page", async () => {
@@ -62,6 +69,19 @@ describe("SessionGate", () => {
 });
 
 describe("AppHeader", () => {
+  it("links to the inbox with the unread count", async () => {
+    mockFetch(() => new Response(null, { status: 204 }), { count: 3, more: false });
+    renderShell();
+    const link = await screen.findByRole("link", { name: "Notifications, 3 unread" });
+    expect(link.getAttribute("href")).toBe("/notifications");
+  });
+
+  it("shows 99+ past 99", async () => {
+    mockFetch(() => new Response(null, { status: 204 }), { count: 99, more: true });
+    renderShell();
+    expect((await screen.findByRole("link", { name: "Notifications, 99+ unread" })).textContent).toContain("99+");
+  });
+
   it("goes to sign in after signing out", async () => {
     mockFetch(() => new Response(null, { status: 204 }));
     renderShell();

@@ -108,6 +108,15 @@ button:disabled {
   border-bottom: 1px solid var(--muted);
 }
 
+.badge {
+  margin-left: 0.35rem;
+  padding: 0 0.4rem;
+  border-radius: 999px;
+  background: var(--foreground);
+  color: var(--background);
+  font-size: 0.8rem;
+}
+
 .app-header .brand {
   font-weight: 600;
   margin-right: auto;
