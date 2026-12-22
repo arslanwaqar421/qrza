@@ -207,6 +207,16 @@ export function describeError(error: unknown): string {
     oversight_disabled:
       "Oversight is off for this workspace, so you can only open groups you take part in. The workspace Owner can turn it on in Settings.",
     invalid_period: "The start date must be before the end date.",
+    reveal_rate_limited: "You've seen too many full account numbers in the last hour. Try again later.",
+    reauthentication_required: "Confirm your password to see the full number.",
+    invalid_provider: "Choose a bank or wallet from the list.",
+    invalid_iban: "Enter a valid Pakistani IBAN for the chosen bank (PK and 22 more characters).",
+    invalid_account_number: "Enter a valid account number for the chosen bank or wallet.",
+    duplicate_payment_account: "You've already added this account.",
+    payment_account_limit: "You can keep up to 10 active payment accounts. Deactivate one first.",
+    payment_account_deactivated: "This payment account is deactivated, so it can't be changed.",
+    payment_account_not_found: "That payment account doesn't exist or you can't see it.",
+    payment_account_unavailable: "This payment account can't be shown right now. Try again later.",
   };
   return messages[error.code] ?? error.detail ?? "Something went wrong. Try again.";
 }

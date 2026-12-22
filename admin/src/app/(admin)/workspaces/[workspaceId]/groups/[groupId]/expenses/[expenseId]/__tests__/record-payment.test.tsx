@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -153,6 +153,53 @@ describe("record a payment", () => {
     await user.click(screen.getByRole("button", { name: "Record payment" }));
     await waitFor(() => expect(keys).toHaveLength(3));
     expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it("shows the payee's accounts to the person paying, each with a reveal", async () => {
+    const calls = stubFetch({
+      ...people,
+      [`GET ${API}/users/u2/payment-accounts`]: () =>
+        Response.json({
+          items: [
+            {
+              id: "a1",
+              user_id: "u2",
+              provider: { id: "p1", code: "jazzcash", name: "JazzCash", kind: "wallet" },
+              account_type: "mobile_wallet",
+              account_title: "Sana Ali",
+              masked_number: "•••• 4567",
+              last4: "4567",
+              has_iban: false,
+              nickname: null,
+              is_default: true,
+              status: "active",
+              version: 1,
+              created_at: "2026-12-18T00:00:00Z",
+              updated_at: "2026-12-18T00:00:00Z",
+            },
+          ],
+        }),
+      [`POST ${API}/users/u2/payment-accounts/a1/reveal`]: () =>
+        Response.json({ id: "a1", account_number: "03001234567", iban: null }),
+    });
+    render(wrap(<RecordPayment expense={expense()} onRecorded={vi.fn()} />));
+    const accounts = await screen.findByRole("region", { name: "Payment accounts of Sana" });
+    expect(await within(accounts).findByText(/JazzCash •••• 4567/)).toBeTruthy();
+    await userEvent.setup().click(within(accounts).getByRole("button", { name: "Show full number of JazzCash •••• 4567" }));
+    expect(await within(accounts).findByText("03001234567")).toBeTruthy();
+    expect(calls.map((c) => c.key)).toContain(`POST ${API}/users/u2/payment-accounts/a1/reveal`);
+  });
+
+  it("says when the payee has no account, and shows none to the one being paid", async () => {
+    stubFetch({ ...people, [`GET ${API}/users/u2/payment-accounts`]: () => Response.json({ items: [] }) });
+    render(wrap(<RecordPayment expense={expense()} onRecorded={vi.fn()} />));
+    expect(await screen.findByText("Sana hasn't added a payment account yet.")).toBeTruthy();
+    cleanup();
+    const calls = stubFetch(people);
+    render(wrap(<RecordPayment expense={expense([debt({ debtor_id: "u2", creditor_id: "me" })])} onRecorded={vi.fn()} />));
+    expect(await screen.findByText("Sana paying you (PKR 1,200.00 owed)")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: /Payment accounts/ })).toBeNull();
+    expect(calls.some((c) => c.key.includes("payment-accounts"))).toBe(false);
   });
 
   it("lets the creditor choose between their debts and sends the note", async () => {

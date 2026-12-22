@@ -14,6 +14,8 @@ import type { Expense, ExpenseDebt, Page, Settlement, SettlementMethod } from "@
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
+import { PayeeAccounts } from "./payee-accounts";
+
 const PAYABLE = new Set(["open", "partially_settled"]);
 const METHODS = Object.keys(SETTLEMENT_METHOD_LABEL) as SettlementMethod[];
 
@@ -43,6 +45,7 @@ export function RecordPayment({ expense, onRecorded }: { expense: Expense; onRec
           debts={debts}
           currency={expense.amount.currency}
           name={name}
+          me={account.id}
           onStart={() => setDone(null)}
           onStale={onRecorded}
           onRecorded={(message) => {
@@ -59,6 +62,7 @@ function PaymentForm({
   debts,
   currency,
   name,
+  me,
   onStart,
   onStale,
   onRecorded,
@@ -66,6 +70,8 @@ function PaymentForm({
   debts: ExpenseDebt[];
   currency: string;
   name: (id: string) => string;
+  /** The signed-in user: when they are the one paying, the payee's accounts show. */
+  me: string;
   onStart: () => void;
   onStale: () => void;
   onRecorded: (message: string) => void;
@@ -161,6 +167,7 @@ function PaymentForm({
       ) : (
         <p>{describe(debt)}</p>
       )}
+      {debt.debtor_id === me && <PayeeAccounts key={debt.creditor_id} userId={debt.creditor_id} name={name(debt.creditor_id)} />}
       {waiting ? (
         <p className="muted">The rest of this debt is waiting for confirmation.</p>
       ) : (

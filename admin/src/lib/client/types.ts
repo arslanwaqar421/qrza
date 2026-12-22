@@ -303,3 +303,41 @@ export interface AuditEvent extends ActivityItem {
   before: Record<string, unknown> | null;
   after: Record<string, unknown> | null;
 }
+
+export type ProviderKind = "bank" | "wallet";
+
+/** A bank or wallet a payment account can be at (GET /payment-providers). */
+export interface PaymentProvider {
+  id: string;
+  code: string;
+  name: string;
+  kind: ProviderKind;
+  logo_key: string | null;
+  account_number_pattern: string;
+  iban_supported: boolean;
+}
+
+/** A payment account, masked to its last four digits. */
+export interface PaymentAccount {
+  id: string;
+  user_id: string;
+  provider: { id: string; code: string; name: string; kind: ProviderKind };
+  account_type: "bank_account" | "mobile_wallet";
+  account_title: string;
+  masked_number: string;
+  last4: string;
+  has_iban: boolean;
+  nickname: string | null;
+  is_default: boolean;
+  status: "active" | "deactivated";
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** A reveal answer: the full number. Kept only in the state of the screen showing it. */
+export interface RevealedAccount {
+  id: string;
+  account_number: string;
+  iban: string | null;
+}
