@@ -91,13 +91,13 @@ function useSave(path: string, onSaved: () => void) {
   return { error, saved, busy, save };
 }
 
-function SaveFooter({ error, saved, busy }: { error: unknown; saved: boolean; busy: boolean }) {
+function SaveFooter({ label, error, saved, busy }: { label: string; error: unknown; saved: boolean; busy: boolean }) {
   return (
     <>
       {error !== null && <ErrorText error={error} />}
       {saved && <p className="ok">Saved.</p>}
       <button type="submit" disabled={busy}>
-        {busy ? "Saving…" : "Save changes"}
+        {busy ? "Saving…" : label}
       </button>
     </>
   );
@@ -128,7 +128,7 @@ function EditDetails({ workspace, onSaved }: { workspace: Workspace; onSaved: ()
         Description
         <input name="description" maxLength={500} defaultValue={workspace.description ?? ""} />
       </label>
-      <SaveFooter {...state} />
+      <SaveFooter label="Save details" {...state} />
     </form>
   );
 }
@@ -153,13 +153,22 @@ function EditSettings({ workspace, onSaved }: { workspace: Workspace; onSaved: (
     <form onSubmit={submit} className="stack" aria-label="Workspace settings">
       <label>
         Base currency
-        <select name="base_currency" defaultValue={workspace.base_currency} disabled={workspace.currency_locked}>
+        <select
+          name="base_currency"
+          defaultValue={workspace.base_currency}
+          disabled={workspace.currency_locked}
+          aria-describedby={workspace.currency_locked ? "currency-locked" : undefined}
+        >
           {CURRENCIES.map((code) => (
             <option key={code}>{code}</option>
           ))}
         </select>
       </label>
-      {workspace.currency_locked && <p className="muted">{LOCKED_NOTE}</p>}
+      {workspace.currency_locked && (
+        <p id="currency-locked" className="muted">
+          {LOCKED_NOTE}
+        </p>
+      )}
       <label>
         Settlements
         <select name="settlement_policy" defaultValue={workspace.settlement_policy}>
@@ -171,7 +180,7 @@ function EditSettings({ workspace, onSaved }: { workspace: Workspace; onSaved: (
         </select>
       </label>
       <p className="muted">{POLICY_NOTE}</p>
-      <SaveFooter {...state} />
+      <SaveFooter label="Save settings" {...state} />
     </form>
   );
 }

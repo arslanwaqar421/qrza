@@ -80,7 +80,7 @@ describe("workspace settings", () => {
     const name = within(form).getByLabelText("Name");
     await user.clear(name);
     await user.type(name, "Flat 5");
-    await user.click(within(form).getByRole("button", { name: "Save changes" }));
+    await user.click(within(form).getByRole("button", { name: "Save details" }));
     await waitFor(() => expect(reload).toHaveBeenCalled());
     expect(calls[0].body).toEqual({ name: "Flat 5" });
     expect(screen.queryByText(/Archive this workspace/)).toBeNull();
@@ -96,7 +96,7 @@ describe("workspace settings", () => {
     const form = screen.getByRole("form", { name: "Workspace settings" });
     await user.selectOptions(within(form).getByLabelText("Base currency"), "USD");
     await user.selectOptions(within(form).getByLabelText("Settlements"), "recipient_confirmation");
-    await user.click(within(form).getByRole("button", { name: "Save changes" }));
+    await user.click(within(form).getByRole("button", { name: "Save settings" }));
     await waitFor(() => expect(reload).toHaveBeenCalled());
     expect(calls).toHaveLength(1);
     expect(calls[0].body).toEqual({ base_currency: "USD", settlement_policy: "recipient_confirmation" });
@@ -111,10 +111,12 @@ describe("workspace settings", () => {
     renderWith(workspace({ role: "owner", currency_locked: true }));
     const user = userEvent.setup();
     const form = screen.getByRole("form", { name: "Workspace settings" });
-    expect((within(form).getByLabelText("Base currency") as HTMLSelectElement).disabled).toBe(true);
-    expect(screen.getByText(/base currency is locked/)).toBeTruthy();
+    const currency = within(form).getByLabelText("Base currency") as HTMLSelectElement;
+    expect(currency.disabled).toBe(true);
+    expect(currency.getAttribute("aria-describedby")).toBe("currency-locked");
+    expect(document.getElementById("currency-locked")?.textContent).toMatch(/base currency is locked/);
     await user.selectOptions(within(form).getByLabelText("Settlements"), "recipient_confirmation");
-    await user.click(within(form).getByRole("button", { name: "Save changes" }));
+    await user.click(within(form).getByRole("button", { name: "Save settings" }));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0].body).toEqual({ settlement_policy: "recipient_confirmation" });
   });
@@ -124,10 +126,10 @@ describe("workspace settings", () => {
     renderWith(workspace({ role: "admin" }));
     const user = userEvent.setup();
     await user.click(
-      within(screen.getByRole("form", { name: "Workspace settings" })).getByRole("button", { name: "Save changes" }),
+      within(screen.getByRole("form", { name: "Workspace settings" })).getByRole("button", { name: "Save settings" }),
     );
     await user.click(
-      within(screen.getByRole("form", { name: "Workspace details" })).getByRole("button", { name: "Save changes" }),
+      within(screen.getByRole("form", { name: "Workspace details" })).getByRole("button", { name: "Save details" }),
     );
     expect(calls).toHaveLength(0);
   });
