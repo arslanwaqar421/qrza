@@ -87,7 +87,25 @@ describe("notifications inbox", () => {
     const link = await screen.findByRole("link", { name: "New expense" });
     link.addEventListener("click", (event) => event.preventDefault());
     await userEvent.setup().click(link);
+    await waitFor(() => expect(screen.queryByRole("button", { name: 'Mark "New expense" as read' })).toBeNull());
+    expect(calls.map((c) => c.key)).toContain("POST /api/bff/me/notifications/n1/read");
+    expect(calls.filter((c) => c.key === COUNT)).toHaveLength(2);
+  });
+
+  it("keeps an opened notification unread when marking it fails", async () => {
+    const calls = stubFetch({
+      [FIRST]: () => Response.json({ items: [note()], next_offset: null }),
+      [COUNT]: () => Response.json({ count: 1, more: false }),
+      "POST /api/bff/me/notifications/n1/read": () => Response.json({ code: "rate_limited" }, { status: 429 }),
+    });
+    renderPage();
+    const link = await screen.findByRole("link", { name: "New expense" });
+    link.addEventListener("click", (event) => event.preventDefault());
+    await userEvent.setup().click(link);
     await waitFor(() => expect(calls.map((c) => c.key)).toContain("POST /api/bff/me/notifications/n1/read"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByRole("button", { name: 'Mark "New expense" as read' })).toBeTruthy();
+    expect(calls.filter((c) => c.key === COUNT)).toHaveLength(1);
   });
 
   it("marks all read, then reads the list and the count again", async () => {

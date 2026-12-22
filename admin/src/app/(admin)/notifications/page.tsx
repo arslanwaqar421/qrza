@@ -62,11 +62,19 @@ export default function NotificationsPage() {
     });
   }
 
-  /** Opening an unread notification marks it read on the way. */
+  /**
+   * Opening an unread notification marks it read on the way; it shows as read
+   * only once the API has said so (a new tab keeps this page open).
+   */
   function opened(item: AppNotification) {
     if (!isUnread(item)) return;
-    setReadIds((current) => new Set(current).add(item.id));
-    void markRead(item.id).then(unread.reload, () => undefined);
+    void markRead(item.id).then(
+      () => {
+        setReadIds((current) => new Set(current).add(item.id));
+        unread.reload();
+      },
+      () => undefined,
+    );
   }
 
   const anyUnread =
