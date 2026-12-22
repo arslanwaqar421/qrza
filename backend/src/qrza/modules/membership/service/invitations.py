@@ -1,4 +1,4 @@
-"""Create, list, revoke and accept workspace invitations.
+"""Create, list, revoke, preview, accept and reject workspace invitations.
 
 A new invitation's token is returned once and only its SHA-256 is stored. No
 email is sent yet: the inviter shares the token. Accepting runs in one
@@ -7,6 +7,10 @@ concurrent accepts run one after another), switch the context to its workspace,
 present the token, check it can still be accepted, count the use and join (or
 rejoin). Every refusal of an accept is the same ``InvalidInvitationError``, or
 ``EmailUnverifiedError`` for a caller whose own email is not verified.
+Rejecting runs the same way: an email invitation is marked rejected and can no
+longer be accepted; a link is shared, so rejecting it only checks it is usable
+and changes nothing. A preview needs no sign-in and shows only the workspace
+and inviter names, the role, the kind and the expiry.
 
 Only an issuer who may still issue an invitation keeps it acceptable: when a
 manager leaves, is removed or is demoted, the database revokes the pending
@@ -33,7 +37,12 @@ from qrza.modules.membership.domain.errors import (
     PersonalWorkspaceError,
     WorkspaceArchivedError,
 )
-from qrza.modules.membership.domain.model import Invitation, IssuedInvitation, NewInvitation
+from qrza.modules.membership.domain.model import (
+    Invitation,
+    InvitationPreview,
+    IssuedInvitation,
+    NewInvitation,
+)
 from qrza.modules.membership.domain.tokens import new_token, token_hash
 from qrza.modules.membership.repo import invitations as repo
 from qrza.modules.membership.repo import members as members_repo
@@ -191,3 +200,68 @@ async def _accept(session: AsyncSession, invitation_id: uuid.UUID, *, rejoin: bo
             raise InvalidInvitationError from None
         raise
     return terms.role
+
+
+async def preview_invitation(sessions: Sessions, token: str) -> InvitationPreview:
+    """What a usable token invites to; ``InvalidInvitationError`` for any other."""
+    hashed = token_hash(token)
+    if hashed is None:
+        raise InvalidInvitationError
+    async with tenant_session(sessions, TenantContext()) as session:
+        row = await repo.preview(session, hashed)
+    if row is None:
+        raise InvalidInvitationError
+    return InvitationPreview(
+        workspace_name=row.workspace_name,
+        inviter_name=row.inviter_name,
+        role=row.role,
+        kind=row.kind,
+        expires_at=row.expires_at,
+    )
+
+
+async def reject_invitation(sessions: Sessions, user_id: uuid.UUID, token: str) -> None:
+    """Decline an invitation the caller could accept. Refusals are those of an
+    accept: ``InvalidInvitationError``, or ``EmailUnverifiedError`` for a caller
+    whose own email is not verified."""
+    profile = await get_own_profile(sessions, user_id)
+    verified = profile is not None and profile.email_verified_at is not None
+    try:
+        await _reject_token(sessions, user_id, token)
+    except InvalidInvitationError:
+        if verified:
+            raise
+        raise EmailUnverifiedError from None
+
+
+async def _reject_token(sessions: Sessions, user_id: uuid.UUID, token: str) -> None:
+    hashed = token_hash(token)
+    if hashed is None:
+        raise InvalidInvitationError
+    async with tenant_session(sessions, TenantContext(user_id=user_id)) as session:
+        found = await repo.find_by_token(session, hashed)
+        if found is None:
+            raise InvalidInvitationError
+        await apply_tenant_context(
+            session, TenantContext(user_id=user_id, workspace_id=found.workspace_id)
+        )
+        await repo.present_token(session, hashed)
+        terms = await repo.acceptable_terms(session, found.invitation_id)
+        if terms is None:
+            raise InvalidInvitationError
+        if terms.kind == "email":
+            try:
+                rejected = await repo.record_rejection(session, found.invitation_id)
+            except DBAPIError as error:
+                if sqlstate(error) == _INSUFFICIENT_PRIVILEGE:
+                    raise InvalidInvitationError from None
+                raise
+            if not rejected:  # pragma: no cover - read as acceptable above, token locked
+                raise InvalidInvitationError
+    log.info(
+        "invitation_rejected",
+        workspace_id=str(found.workspace_id),
+        invitation_id=str(found.invitation_id),
+        kind=terms.kind,
+        user_id=str(user_id),
+    )

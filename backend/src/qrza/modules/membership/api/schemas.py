@@ -106,6 +106,31 @@ class CreateInvitationRequest(_Body):
         return self
 
 
+class CreateInvitationLinkRequest(_Body):
+    """A shareable link: anyone holding its token joins with ``role`` until it
+    expires or reaches ``max_uses`` (no limit if null). An Admin link is single use."""
+
+    role: GrantableRole = "member"
+    expires_in_days: int = Field(default=DEFAULT_EXPIRY_DAYS, ge=1, le=MAX_EXPIRY_DAYS)
+    max_uses: int | None = Field(default=None, ge=1, le=MAX_USES_LIMIT, validate_default=True)
+
+    @model_validator(mode="after")
+    def _admin_link_is_single_use(self) -> Self:
+        if self.role == "admin" and self.max_uses != 1:
+            raise ValueError("an admin link invitation must have max_uses 1")
+        return self
+
+
+class InvitationPreviewResponse(BaseModel):
+    """Shown before joining; nothing about the workspace's members."""
+
+    workspace_name: str
+    inviter_name: str
+    role: GrantableRole
+    kind: Literal["email", "link"]
+    expires_at: datetime
+
+
 class InvitationResponse(BaseModel):
     id: uuid.UUID
     kind: Literal["email", "link"]
@@ -130,6 +155,9 @@ class InvitationListResponse(BaseModel):
 
 
 class AcceptInvitationRequest(_Body):
+    """The token of an invitation, in a body so it stays out of URLs and logs; used
+    to preview, accept and reject."""
+
     token: str = Field(min_length=1, max_length=4 * TOKEN_LENGTH)
 
 

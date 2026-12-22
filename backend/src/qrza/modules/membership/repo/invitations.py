@@ -42,6 +42,15 @@ class TokenLookup:
 
 
 @dataclass(frozen=True, slots=True)
+class PreviewRow:
+    workspace_name: str
+    inviter_name: str
+    role: str
+    kind: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class Terms:
     """What an acceptable invitation grants."""
 
@@ -189,3 +198,39 @@ async def record_acceptance(session: AsyncSession, invitation_id: uuid.UUID) -> 
         {"id": invitation_id},
     )
     return bool(getattr(result, "rowcount", 0))
+
+
+async def record_rejection(session: AsyncSession, invitation_id: uuid.UUID) -> bool:
+    """The caller declines the presented email invitation; the database stamps who
+    and when and counts no use."""
+    result = await session.execute(
+        text(
+            "UPDATE workspace_invitations SET status = 'rejected'"
+            " WHERE id = :id AND token_hash = app.presented_invitation_hash()"
+            " AND kind = 'email'"
+        ),
+        {"id": invitation_id},
+    )
+    return bool(getattr(result, "rowcount", 0))
+
+
+async def preview(session: AsyncSession, token_hash: bytes) -> PreviewRow | None:
+    """The workspace, inviter, role, kind and expiry of a usable invitation."""
+    row = (
+        await session.execute(
+            text(
+                "SELECT workspace_name, inviter_name, role, kind, expires_at"
+                " FROM app.workspace_invitation_preview(:hash)"
+            ),
+            {"hash": token_hash},
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    return PreviewRow(
+        workspace_name=row.workspace_name,
+        inviter_name=row.inviter_name,
+        role=row.role,
+        kind=row.kind,
+        expires_at=row.expires_at,
+    )
