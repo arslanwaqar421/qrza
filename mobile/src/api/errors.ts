@@ -122,6 +122,18 @@ const MESSAGES = new Map<string, string>(
     already_workspace_member:
       "You're already a member of this workspace. Ask a group manager to add you to the group.",
     invalid_current_password: "The current password is incorrect.",
+    reveal_rate_limited:
+      "You've seen too many full account numbers in the last hour. Try again later.",
+    reauthentication_required: "Confirm your password to see the full number.",
+    invalid_provider: "Choose a bank or wallet from the list.",
+    invalid_iban: "Enter a valid Pakistani IBAN for the chosen bank (PK and 22 more characters).",
+    invalid_account_number: "Enter a valid account number for the chosen bank or wallet.",
+    duplicate_payment_account: "You've already added this account.",
+    payment_account_limit: "You can keep up to 10 active payment accounts. Deactivate one first.",
+    payment_account_deactivated: "This payment account is deactivated, so it can't be changed.",
+    payment_account_not_found:
+      "We couldn't find that payment account. It may have been removed.",
+    payment_account_unavailable: "This payment account can't be shown right now. Try again later.",
     // Not an API code: the add-expense screen's name for idempotency_key_reused.
     expense_already_saved:
       "An expense from this screen was already saved. Check the group's expenses before adding another.",

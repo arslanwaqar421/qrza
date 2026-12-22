@@ -737,3 +737,85 @@ describe("Session", () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+describe("Session.reauthenticate", () => {
+  function signedIn(onLogin: (n: number) => unknown = (n) => ({ ...tokens(n), user })) {
+    let logins = 0;
+    const ctx = setup(({ path }) => {
+      if (path === "/auth/login") {
+        logins += 1;
+        return onLogin(logins);
+      }
+      if (path === "/auth/logout") return undefined;
+      throw new Error(`unexpected ${path}`);
+    });
+    return ctx;
+  }
+
+  it("signs in again, stays signed in, and ends the replaced sign-in with its own token", async () => {
+    const { session, store, calls } = signedIn();
+    await session.signIn("a@example.com", "pw");
+    const seen: { token: string | null; superseded: boolean }[] = [];
+    session.onSignOut(() => async (token, ended) => {
+      seen.push({ token, superseded: ended.superseded() });
+    });
+    const states: string[] = [];
+    session.subscribe(() => states.push(session.getState().status));
+    await session.reauthenticate("pw");
+    await session.lastRevoke;
+    expect(states).toEqual(["signedIn"]);
+    expect(store.value).toBe("refresh-2");
+    expect(calls[1]).toMatchObject({ path: "/auth/login", options: { body: { email: "a@example.com", password: "pw" } } });
+    expect(calls[2]).toMatchObject({ path: "/auth/logout", options: { accessToken: "access-1" } });
+    expect(seen).toEqual([{ token: "access-1", superseded: true }]);
+    await session.authorized("/me").catch(() => undefined);
+    expect(calls[3].options.accessToken).toBe("access-2");
+  });
+
+  it("keeps the current sign-in when the password is wrong", async () => {
+    const { session, store, calls } = signedIn((n) => {
+      if (n === 1) return { ...tokens(1), user };
+      throw new ApiError(401, "invalid_credentials", null);
+    });
+    await session.signIn("a@example.com", "pw");
+    const task = jest.fn();
+    session.onSignOut(task);
+    await expect(session.reauthenticate("wrong")).rejects.toMatchObject({ code: "invalid_credentials" });
+    expect(session.getState().status).toBe("signedIn");
+    expect(store.value).toBe("refresh-1");
+    expect(task).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.path === "/auth/logout")).toBe(false);
+  });
+
+  it("drops the new sign-in when the person signed out meanwhile", async () => {
+    const answer = gate();
+    let logins = 0;
+    const { session, calls } = setup(async ({ path }) => {
+      if (path === "/auth/login") {
+        logins += 1;
+        if (logins === 2) await answer.promise;
+        return { ...tokens(logins), user };
+      }
+      return undefined;
+    });
+    await session.signIn("a@example.com", "pw");
+    const pending = session.reauthenticate("pw");
+    await session.signOut();
+    answer.release();
+    await expect(pending).rejects.toBeInstanceOf(SignedOutError);
+    await session.lastRevoke;
+    expect(session.getState()).toEqual({ status: "signedOut" });
+    expect(calls.filter((c) => c.path === "/auth/logout").map((c) => c.options.accessToken)).toContain(
+      "access-2",
+    );
+  });
+
+  it("refuses without a signed-in person with an email", async () => {
+    const { session, calls } = signedIn((n) => ({ ...tokens(n), user: { ...user, email: null } }));
+    await expect(session.reauthenticate("pw")).rejects.toBeInstanceOf(SignedOutError);
+    await session.signIn("a@example.com", "pw");
+    await expect(session.reauthenticate("pw")).rejects.toBeInstanceOf(SignedOutError);
+    expect(calls.filter((c) => c.path === "/auth/login")).toHaveLength(1);
+  });
+});
+

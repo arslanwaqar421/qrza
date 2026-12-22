@@ -192,6 +192,47 @@ export class Session {
     await this.begin(response);
   }
 
+  /**
+   * Sign in again with the password, for reads that need a recent sign-in
+   * (revealing a payment account number). The person stays signed in: the new
+   * sign-in takes over at once, and the one it replaces ends as a sign-out
+   * would, its sign-out tasks run and the API told in the background
+   * (`lastRevoke`). Throws ApiError (invalid_credentials, ...) and keeps the
+   * current sign-in; SignedOutError when nobody with an email is signed in.
+   */
+  async reauthenticate(password: string): Promise<void> {
+    const before = this.state;
+    if (before.status !== "signedIn" || before.user.email === null) throw new SignedOutError();
+    const generation = this.generation;
+    const response = await this.http<SignInResponse>("/auth/login", {
+      method: "POST",
+      body: { email: before.user.email, password },
+    });
+    if (!isTokenResponse(response) || !isAccount(response.user)) {
+      throw new ApiError(200, "bad_response", null);
+    }
+    if (generation !== this.generation || response.user.id !== before.user.id) {
+      // Signed out (or someone else signed in) meanwhile: the new sign-in is not used.
+      this.lastRevoke = this.revoke("/auth/logout", response.access_token, null, [], {
+        superseded: () => true,
+      });
+      throw new SignedOutError();
+    }
+    const current = this.access;
+    const access =
+      current && current.expiresAt - EXPIRY_MARGIN_MS > this.now() ? current.token : null;
+    const refresh = this.refreshToken;
+    // Taken before the new sign-in starts, so nothing of it is in reach.
+    const finishes = this.startSignOutTasks();
+    await this.begin(response);
+    // The replaced sign-in is always superseded: the new one is already live.
+    const replaced: EndedSignIn = { superseded: () => true };
+    this.lastRevoke =
+      access || refresh
+        ? this.revoke("/auth/logout", access, refresh, finishes, replaced)
+        : this.finishSignOutTasks(finishes, null, replaced);
+  }
+
   async register(email: string, password: string, displayName: string): Promise<void> {
     const response = await this.http<SignInResponse>("/auth/register", {
       method: "POST",
