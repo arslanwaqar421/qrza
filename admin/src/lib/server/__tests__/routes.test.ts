@@ -393,7 +393,7 @@ describe("/api/bff proxy", () => {
     expect(forwarded).toEqual([
       ["GET", null],
       ["DELETE", null],
-      ["PATCH", null],
+      ["PATCH", '"3"'],
       ["POST", '"3"'],
     ]);
   });
