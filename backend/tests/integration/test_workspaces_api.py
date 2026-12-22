@@ -418,6 +418,42 @@ async def test_the_dashboard_shows_what_each_member_owes_and_is_owed(
     )
 
 
+async def test_the_dashboard_finds_pending_payments_by_index(seed: AsyncEngine) -> None:
+    async with seed.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'qrza'"
+                " AND indexname LIKE 'ix\\_settlements\\_%\\_pending'"
+            )
+        )
+        found = {row.indexname: row.indexdef for row in rows}
+        assert (
+            "(workspace_id, payer_user_id) WHERE (status = 'pending'::text)"
+            in (found["ix_settlements_payer_pending"])
+        )
+        assert (
+            "(workspace_id, recipient_user_id) WHERE (status = 'pending'::text)"
+            in (found["ix_settlements_recipient_pending"])
+        )
+        # On an empty table either partial index serves; what matters is no scan of
+        # every settlement of the workspace.
+        await conn.execute(text("SET LOCAL enable_seqscan = off"))
+        for column in ("payer_user_id", "recipient_user_id"):
+            plan = "\n".join(
+                (
+                    await conn.execute(
+                        text(
+                            "EXPLAIN SELECT count(*) FROM qrza.settlements s"  # noqa: S608
+                            f" WHERE s.workspace_id = :ws AND s.{column} = :me"
+                            " AND s.status = 'pending'"
+                        ),
+                        {"ws": uuid.uuid4(), "me": uuid.uuid4()},
+                    )
+                ).scalars()
+            )
+            assert "_pending on settlements" in plan, plan
+
+
 async def test_only_the_owner_archives_and_archived_workspaces_are_read_only(
     api: Api, team: Team
 ) -> None:
@@ -584,7 +620,15 @@ async def test_members_are_searched_by_name_and_filtered_by_role(
     assert await ids("q=nobody") == set()
     # Never by email.
     assert await ids(f"q={team.member.email.split('@')[0]}") == set()
-    for query in ("q=", f"q={'x' * 81}", "role=external"):
+    for query in (
+        "q=",
+        "q=%20%20",
+        "q=%00",
+        "q=ab%07c",
+        "q=%E2%80%AE",
+        f"q={'x' * 81}",
+        "role=external",
+    ):
         response = await api.call("GET", f"{path}?{query}", team.viewer)
         assert (response.status_code, response.json()["code"]) == (422, "validation_failed")
 
@@ -604,6 +648,8 @@ async def test_the_directory_lists_names_and_roles_for_every_member(
         (str(team.viewer.id), "viewer"),
     }
     assert set(body["items"][0]) == {"id", "display_name", "role"}
+    refused = await api.call("GET", f"{path}?q=%00", team.viewer)
+    assert (refused.status_code, refused.json()["code"]) == (422, "validation_failed")
     assert team.member.email not in response.text
     found = (await api.call("GET", f"{path}?q=bilal", team.member)).json()["items"]
     assert [p["id"] for p in found] == [str(team.admin.id)]

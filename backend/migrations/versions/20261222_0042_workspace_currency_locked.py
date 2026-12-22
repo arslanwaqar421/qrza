@@ -10,6 +10,9 @@ choice, but expenses are visible only to the participants of their group, so
 an Owner or Admin outside every group could not tell. ``app.workspace_currency_locked``
 answers that one yes or no to the workspace's active members, and nothing else
 (false for anyone who is not a member).
+
+The home dashboard counts the caller's pending payments either way, so two
+partial indexes find them by payer and by recipient within a workspace.
 """
 
 from collections.abc import Sequence
@@ -32,6 +35,11 @@ $$
 
 FN = "app.workspace_currency_locked(uuid)"
 
+PENDING_INDEXES = {
+    "ix_settlements_payer_pending": "(workspace_id, payer_user_id)",
+    "ix_settlements_recipient_pending": "(workspace_id, recipient_user_id)",
+}
+
 
 def upgrade() -> None:
     # Same pattern as 0025: qrza_policy needs CREATE on the schema only to take
@@ -44,7 +52,11 @@ def upgrade() -> None:
     op.execute(f"GRANT EXECUTE ON FUNCTION {FN} TO qrza_app")
     op.execute("SET LOCAL ROLE qrza_owner")
     op.execute("REVOKE CREATE ON SCHEMA app FROM qrza_policy")
+    for name, columns in PENDING_INDEXES.items():
+        op.execute(f"CREATE INDEX {name} ON qrza.settlements {columns} WHERE status = 'pending'")
 
 
 def downgrade() -> None:
+    for name in PENDING_INDEXES:
+        op.execute(f"DROP INDEX qrza.{name}")
     op.execute(f"DROP FUNCTION {FN}")

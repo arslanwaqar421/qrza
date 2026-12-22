@@ -31,11 +31,13 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Request, Response, status
+from pydantic import AfterValidator
 from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
 from qrza.core.paging import Limit, Offset
 from qrza.core.rate_limit import RateRule, client_key, enforce, refund, reserve
+from qrza.core.text import clean_text
 from qrza.modules.auth.public import CurrentUser
 from qrza.modules.membership.api.schemas import (
     AcceptInvitationRequest,
@@ -85,8 +87,19 @@ HOUR = 3600
 
 SEARCH_MAX = 80  # a display name is at most 80 characters
 
+
+def _search_text(value: str | None) -> str | None:
+    """Stripped, with no control characters (which Postgres would refuse), not blank."""
+    cleaned = clean_text(value)
+    if cleaned == "":
+        raise ValueError("must not be blank")
+    return cleaned if isinstance(cleaned, str) else None
+
+
 Search = Annotated[
-    str | None, Query(alias="q", min_length=1, max_length=SEARCH_MAX, description="Part of a name")
+    str | None,
+    Query(alias="q", min_length=1, max_length=SEARCH_MAX, description="Part of a name"),
+    AfterValidator(_search_text),
 ]
 RoleFilter = Annotated[Literal["owner", "admin", "member", "viewer"] | None, Query(alias="role")]
 

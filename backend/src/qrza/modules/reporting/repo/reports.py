@@ -137,13 +137,12 @@ _MY_SETTLED = text(
 )
 
 # The caller's pending payments: those to them (theirs to confirm) and those
-# they made (waiting on the recipient).
+# they made (waiting on the recipient), each through its partial index (0042).
 _MY_PENDING = text(
-    "SELECT count(*) FILTER (WHERE s.recipient_user_id = app.current_user_id()) AS to_confirm,"
-    " count(*) FILTER (WHERE s.payer_user_id = app.current_user_id()) AS awaiting"
-    " FROM settlements s WHERE s.workspace_id = app.current_workspace()"
-    " AND s.status = 'pending'"
-    " AND app.current_user_id() IN (s.payer_user_id, s.recipient_user_id)"
+    "SELECT (SELECT count(*) FROM settlements s WHERE s.workspace_id = app.current_workspace()"
+    "  AND s.recipient_user_id = app.current_user_id() AND s.status = 'pending') AS to_confirm,"
+    " (SELECT count(*) FROM settlements s WHERE s.workspace_id = app.current_workspace()"
+    "  AND s.payer_user_id = app.current_user_id() AND s.status = 'pending') AS awaiting"
 )
 
 # Open debts of the groups the caller can open: a debt they are a party to in
