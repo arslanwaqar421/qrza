@@ -211,7 +211,11 @@ async def login(
         redis, RateRule("login:email-ip", f"{ip}\n{body.email}", LOGIN_PER_EMAIL_AND_IP)
     )
     try:
-        email_slot = await reserve(redis, RateRule("login:email", body.email, LOGIN_PER_EMAIL))
+        # Not shown: the headers would tell anyone how many failed sign-ins any
+        # email had this minute.
+        email_slot = await reserve(
+            redis, RateRule("login:email", body.email, LOGIN_PER_EMAIL), shown=False
+        )
     except ApiError:
         await refund(redis, pair_slot)
         raise

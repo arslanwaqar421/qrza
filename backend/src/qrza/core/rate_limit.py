@@ -17,7 +17,8 @@ Every response to a request that counted against a limit carries
 ``RateLimit-Limit``, ``RateLimit-Remaining`` and ``RateLimit-Reset`` (seconds
 until the window ends) for the tightest of them: the one with the fewest hits
 left (API spec 1.4). ``RateLimitHeadersMiddleware`` adds them. Limits counted by
-``within_limits`` are left out: their state must not show.
+``within_limits``, or reserved with ``shown=False``, are left out: their state
+must not show.
 """
 
 import hashlib
@@ -175,10 +176,12 @@ async def within_limits(redis: "Redis", rules: Sequence[RateRule]) -> bool:
     return True
 
 
-async def reserve(redis: "Redis", rule: RateRule) -> Reservation:
+async def reserve(redis: "Redis", rule: RateRule, *, shown: bool = True) -> Reservation:
     """Count one hit against rule, as ``enforce`` does; when it is over the limit the
-    hit is given back before 429 is raised, so refused attempts count for nothing."""
-    keys = await _count(redis, [rule], refund_if_limited=True)
+    hit is given back before 429 is raised, so refused attempts count for nothing.
+    With ``shown=False`` its state stays out of the RateLimit-* headers, for a rule
+    keyed on an identifier the caller may not own."""
+    keys = await _count(redis, [rule], refund_if_limited=True, shown=shown)
     return Reservation(keys[0])
 
 

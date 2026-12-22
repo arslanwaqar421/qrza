@@ -14,8 +14,9 @@ from qrza.core.config import Settings
 from qrza.core.rate_limit import RateRule
 from qrza.main import create_app
 from qrza.modules.auth.api import dependencies
+from qrza.modules.auth.api import routes as auth_routes
 from qrza.modules.auth.api.dependencies import READS_PER_USER
-from qrza.modules.auth.api.routes import LOGIN_PER_IP
+from qrza.modules.auth.api.routes import LOGIN_PER_EMAIL_AND_IP, LOGIN_PER_IP
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("one_window")]
 
@@ -109,6 +110,32 @@ async def test_a_public_route_shows_its_own_limit(http: httpx2.AsyncClient) -> N
     limit, remaining, _ = limits(response)
     assert limit <= LOGIN_PER_IP
     assert remaining < limit
+
+
+async def test_a_login_never_shows_the_per_email_count(
+    db_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The per-email limit made the tightest by far, and the email already tried
+    # from elsewhere: the headers still show only this client's own limits.
+    monkeypatch.setattr(auth_routes, "LOGIN_PER_EMAIL", 3)
+    email = f"user-{uuid.uuid4().hex[:12]}@example.test"
+    app = create_app(db_settings)
+    async with app.router.lifespan_context(app):
+
+        async def attempt() -> httpx2.Response:
+            address = f"10.{randbelow(256)}.{randbelow(256)}.{randbelow(254) + 1}"
+            transport = httpx2.ASGITransport(app=app, client=(address, 40000))
+            async with httpx2.AsyncClient(transport=transport, base_url="http://test") as http:
+                return await http.post(
+                    "/api/v1/auth/login", json={"email": email, "password": "wrong password"}
+                )
+
+        for _ in range(2):
+            assert (await attempt()).status_code == 401
+        response = await attempt()
+    assert response.status_code == 401
+    # Fresh address: its own limits have all but one hit left.
+    assert limits(response)[:2] == (LOGIN_PER_EMAIL_AND_IP, LOGIN_PER_EMAIL_AND_IP - 1)
 
 
 async def test_a_request_without_a_limit_has_no_headers(http: httpx2.AsyncClient) -> None:
