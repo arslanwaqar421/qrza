@@ -136,6 +136,15 @@ _MY_SETTLED = text(
     " AND s.completed_at >= :since AND s.completed_at < :until"
 )
 
+# The caller's pending payments: those to them (theirs to confirm) and those
+# they made (waiting on the recipient), each through its partial index (0042).
+_MY_PENDING = text(
+    "SELECT (SELECT count(*) FROM settlements s WHERE s.workspace_id = app.current_workspace()"
+    "  AND s.recipient_user_id = app.current_user_id() AND s.status = 'pending') AS to_confirm,"
+    " (SELECT count(*) FROM settlements s WHERE s.workspace_id = app.current_workspace()"
+    "  AND s.payer_user_id = app.current_user_id() AND s.status = 'pending') AS awaiting"
+)
+
 # Open debts of the groups the caller can open: a debt they are a party to in
 # a group out of their sight stays out.
 _OPEN_BALANCES = text(
@@ -209,6 +218,13 @@ async def my_settled(
     """Completed payments the caller made and received, ``since`` <= completed < ``until``."""
     row = (await session.execute(_MY_SETTLED, {"since": since, "until": until})).one()
     return row.paid, row.received
+
+
+async def my_pending(session: AsyncSession) -> tuple[int, int]:
+    """How many pending payments wait for the caller to confirm, and how many they
+    made that wait on the recipient."""
+    row = (await session.execute(_MY_PENDING)).one()
+    return int(row.to_confirm), int(row.awaiting)
 
 
 async def open_balances(session: AsyncSession) -> Decimal:

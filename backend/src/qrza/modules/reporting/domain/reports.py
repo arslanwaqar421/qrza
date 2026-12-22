@@ -16,6 +16,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from qrza.core.money import MoneyError, currency_exponent, scaled_integer
+from qrza.modules.audit.public import AuditEvent
 from qrza.modules.reporting.domain.errors import InvalidPeriodError
 
 # At most a leap year, so a report spans at most 13 calendar months.
@@ -138,3 +139,15 @@ class WorkspaceReport:
     currency: str
     spending: Breakdown[Spent]
     open_balances: int  # outstanding on open debts of the groups in the report
+
+
+@dataclass(frozen=True, slots=True)
+class Dashboard:
+    """What the home screen shows for the caller in one workspace."""
+
+    currency: str
+    owed_to_me: int  # open now, netted per person as balances/me does
+    i_owe: int
+    to_confirm: int  # pending payments to the caller, waiting for them to confirm
+    awaiting_confirmation: int  # pending payments the caller made, waiting on the recipient
+    activity: list[AuditEvent]  # newest events of the groups the caller can open

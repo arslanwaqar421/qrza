@@ -42,6 +42,14 @@ async def group_activity(
     return split_page([_event(r) for r in rows], limit, offset)
 
 
+async def recent_group_activity(scope: WorkspaceScope, limit: int) -> list[AuditEvent]:
+    """The newest events of the groups the caller can open, across the workspace.
+    Oversight is never on here, so an Owner or Admin sees only their own groups."""
+    filters = asdict(AuditFilter(open_groups_only=True))
+    rows = await repo.list_events(scope.session, filters, limit, 0)
+    return [_event(r) for r in rows]
+
+
 # How a summary names what was read under oversight.
 _READ_WHAT = {
     "expense": "an expense",

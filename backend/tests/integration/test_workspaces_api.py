@@ -247,7 +247,10 @@ async def test_outsiders_get_the_same_404_as_for_no_workspace(api: Api, team: Te
         ("GET", "", None),
         ("PATCH", "", {"name": "Mine"}),
         ("POST", "/archive", None),
+        ("PATCH", "/settings", {"settlement_policy": "automatic"}),
+        ("GET", "/dashboard", None),
         ("GET", "/members", None),
+        ("GET", "/directory", None),
         ("PATCH", f"/members/{team.member.id}", {"role": "viewer"}),
         ("DELETE", f"/members/{team.member.id}", None),
         ("POST", "/leave", None),
@@ -297,6 +300,158 @@ async def test_currency_changes_until_the_first_expense(
     # Sending the same currency changes nothing, so it is fine.
     same = await api.call("PATCH", path, team.owner, {"base_currency": "PKR", "name": "Flat"})
     assert same.status_code == 200
+
+
+async def test_settings_change_policy_currency_and_oversight(
+    api: Api, team: Team, app_sessions: Sessions
+) -> None:
+    path = f"/workspaces/{team.ws}/settings"
+    before = (await api.call("GET", f"/workspaces/{team.ws}", team.viewer)).json()
+    assert before["currency_locked"] is False
+
+    policy = await api.call(
+        "PATCH", path, team.admin, {"settlement_policy": "recipient_confirmation"}
+    )
+    assert policy.status_code == 200, policy.text
+    assert policy.json()["settlement_policy"] == "recipient_confirmation"
+    currency = await api.call("PATCH", path, team.admin, {"base_currency": "usd"})
+    assert currency.json()["base_currency"] == "USD"
+    await api.call("PATCH", path, team.owner, {"base_currency": "PKR"})
+
+    # Only the Owner turns oversight on or off.
+    refused = await api.call("PATCH", path, team.admin, {"oversight_enabled": True})
+    assert (refused.status_code, refused.json()["code"]) == (403, "forbidden")
+    on = await api.call("PATCH", path, team.owner, {"oversight_enabled": True})
+    assert on.json()["oversight_enabled"] is True
+    for who in (team.member, team.viewer):
+        response = await api.call("PATCH", path, who, {"settlement_policy": "automatic"})
+        assert (response.status_code, response.json()["code"]) == (403, "forbidden")
+
+    # The first expense locks the currency, and every member can see that.
+    await owe(app_sessions, team)
+    for who in (team.owner, team.admin, team.member, team.viewer):
+        read = (await api.call("GET", f"/workspaces/{team.ws}", who)).json()
+        assert read["currency_locked"] is True
+    listed = (await api.call("GET", "/workspaces", team.admin)).json()["items"]
+    assert {w["id"]: w["currency_locked"] for w in listed}[team.ws] is True
+    locked = await api.call("PATCH", path, team.owner, {"base_currency": "USD"})
+    assert (locked.status_code, locked.json()["code"]) == (409, "currency_locked")
+    # The policy still changes; it applies to payments recorded afterwards.
+    after = await api.call("PATCH", path, team.owner, {"settlement_policy": "automatic"})
+    assert after.json()["settlement_policy"] == "automatic"
+
+    for body in (
+        {},
+        {"name": "Flat"},
+        {"settlement_policy": None},
+        {"base_currency": "XYZ"},
+        {"oversight_enabled": None},
+        {"settlement_policy": "whenever"},
+    ):
+        response = await api.call("PATCH", path, team.owner, body)
+        assert response.status_code == 422, body
+
+
+async def test_settings_of_an_archived_workspace_cannot_change(api: Api, team: Team) -> None:
+    assert (await api.call("POST", f"/workspaces/{team.ws}/archive", team.owner)).status_code == 200
+    response = await api.call(
+        "PATCH", f"/workspaces/{team.ws}/settings", team.owner, {"settlement_policy": "automatic"}
+    )
+    assert (response.status_code, response.json()["code"]) == (409, "workspace_archived")
+
+
+async def test_the_dashboard_shows_what_each_member_owes_and_is_owed(
+    api: Api, team: Team, app_sessions: Sessions
+) -> None:
+    path = f"/workspaces/{team.ws}/dashboard"
+    empty = await api.call("GET", path, team.viewer)
+    assert empty.status_code == 200, empty.text
+    assert empty.headers["cache-control"] == "private, no-store"
+    assert empty.json() == {
+        "currency": "PKR",
+        "outstanding": {"owed_to_me": "0.00", "i_owe": "0.00", "net": "0.00"},
+        "pending_to_confirm": 0,
+        "pending_awaiting": 0,
+        "recent_activity": [],
+    }
+
+    await api.call(
+        "PATCH",
+        f"/workspaces/{team.ws}/settings",
+        team.owner,
+        {"settlement_policy": "recipient_confirmation", "oversight_enabled": True},
+    )
+    await owe(app_sessions, team)
+    [debt] = (await api.call("GET", f"/workspaces/{team.ws}/debts", team.member)).json()["items"]
+    paid = await api.http.post(
+        f"{API}/workspaces/{team.ws}/settlements",
+        json={
+            "debt_id": debt["id"],
+            "amount": {"amount": "4.00", "currency": "PKR"},
+            "method": "jazzcash",
+        },
+        headers={**team.member.headers, "Idempotency-Key": uuid.uuid4().hex},
+    )
+    assert paid.status_code == 201, paid.text
+    assert paid.json()["status"] == "pending"
+
+    owner = (await api.call("GET", path, team.owner)).json()
+    assert owner["outstanding"] == {"owed_to_me": "10.00", "i_owe": "0.00", "net": "10.00"}
+    assert (owner["pending_to_confirm"], owner["pending_awaiting"]) == (1, 0)
+    actions = [a["action"] for a in owner["recent_activity"]]
+    assert "expense.created" in actions
+    assert "settlement.recorded" in actions
+    assert len(actions) <= 10
+
+    member = (await api.call("GET", path, team.member)).json()
+    assert member["outstanding"] == {"owed_to_me": "0.00", "i_owe": "10.00", "net": "-10.00"}
+    assert (member["pending_to_confirm"], member["pending_awaiting"]) == (0, 1)
+    assert member["recent_activity"] == owner["recent_activity"]
+
+    # Not in the group: nothing of it, even with oversight on.
+    admin = (await api.call("GET", path, team.admin)).json()
+    assert admin["outstanding"]["net"] == "0.00"
+    assert (admin["pending_to_confirm"], admin["pending_awaiting"], admin["recent_activity"]) == (
+        0,
+        0,
+        [],
+    )
+
+
+async def test_the_dashboard_finds_pending_payments_by_index(seed: AsyncEngine) -> None:
+    async with seed.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'qrza'"
+                " AND indexname LIKE 'ix\\_settlements\\_%\\_pending'"
+            )
+        )
+        found = {row.indexname: row.indexdef for row in rows}
+        assert (
+            "(workspace_id, payer_user_id) WHERE (status = 'pending'::text)"
+            in (found["ix_settlements_payer_pending"])
+        )
+        assert (
+            "(workspace_id, recipient_user_id) WHERE (status = 'pending'::text)"
+            in (found["ix_settlements_recipient_pending"])
+        )
+        # On an empty table either partial index serves; what matters is no scan of
+        # every settlement of the workspace.
+        await conn.execute(text("SET LOCAL enable_seqscan = off"))
+        for column in ("payer_user_id", "recipient_user_id"):
+            plan = "\n".join(
+                (
+                    await conn.execute(
+                        text(
+                            "EXPLAIN SELECT count(*) FROM qrza.settlements s"  # noqa: S608
+                            f" WHERE s.workspace_id = :ws AND s.{column} = :me"
+                            " AND s.status = 'pending'"
+                        ),
+                        {"ws": uuid.uuid4(), "me": uuid.uuid4()},
+                    )
+                ).scalars()
+            )
+            assert "_pending on settlements" in plan, plan
 
 
 async def test_only_the_owner_archives_and_archived_workspaces_are_read_only(
@@ -430,6 +585,80 @@ async def test_members_list_names_and_roles_but_no_emails(api: Api, team: Team) 
     }
     assert set(items[0]) == {"id", "display_name", "role", "status", "joined_at"}
     assert team.member.email not in response.text
+
+
+async def name(seed: AsyncEngine, who: Person, display_name: str) -> None:
+    await execute(
+        seed, "UPDATE qrza.users SET display_name = :n WHERE id = :id", n=display_name, id=who.id
+    )
+
+
+async def test_members_are_searched_by_name_and_filtered_by_role(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    for who, display_name in (
+        (team.owner, "Ayesha Khan"),
+        (team.admin, "Bilal Ahmed"),
+        (team.member, "Sana 100%_done"),
+        (team.viewer, "Khalid"),
+    ):
+        await name(seed, who, display_name)
+    path = f"/workspaces/{team.ws}/members"
+
+    async def ids(query: str) -> set[str]:
+        response = await api.call("GET", f"{path}?{query}", team.viewer)
+        assert response.status_code == 200, response.text
+        return {m["id"] for m in response.json()["items"]}
+
+    assert await ids("q=khan") == {str(team.owner.id)}
+    assert await ids("q=KHA") == {str(team.owner.id), str(team.viewer.id)}
+    # LIKE wildcards are plain characters.
+    assert await ids("q=%25_") == {str(team.member.id)}
+    assert await ids("q=_") == {str(team.member.id)}
+    assert await ids("role=admin") == {str(team.admin.id)}
+    assert await ids("q=kha&role=viewer") == {str(team.viewer.id)}
+    assert await ids("q=nobody") == set()
+    # Never by email.
+    assert await ids(f"q={team.member.email.split('@')[0]}") == set()
+    for query in (
+        "q=",
+        "q=%20%20",
+        "q=%00",
+        "q=ab%07c",
+        "q=%E2%80%AE",
+        f"q={'x' * 81}",
+        "role=external",
+    ):
+        response = await api.call("GET", f"{path}?{query}", team.viewer)
+        assert (response.status_code, response.json()["code"]) == (422, "validation_failed")
+
+
+async def test_the_directory_lists_names_and_roles_for_every_member(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    await name(seed, team.admin, "Bilal Ahmed")
+    path = f"/workspaces/{team.ws}/directory"
+    response = await api.call("GET", path, team.viewer)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert {(p["id"], p["role"]) for p in body["items"]} == {
+        (str(team.owner.id), "owner"),
+        (str(team.admin.id), "admin"),
+        (str(team.member.id), "member"),
+        (str(team.viewer.id), "viewer"),
+    }
+    assert set(body["items"][0]) == {"id", "display_name", "role"}
+    refused = await api.call("GET", f"{path}?q=%00", team.viewer)
+    assert (refused.status_code, refused.json()["code"]) == (422, "validation_failed")
+    assert team.member.email not in response.text
+    found = (await api.call("GET", f"{path}?q=bilal", team.member)).json()["items"]
+    assert [p["id"] for p in found] == [str(team.admin.id)]
+    page = (await api.call("GET", f"{path}?limit=3", team.member)).json()
+    assert (len(page["items"]), page["next_offset"]) == (3, 3)
+    # Someone who left is no longer offered.
+    assert (await api.call("POST", f"/workspaces/{team.ws}/leave", team.viewer)).status_code == 204
+    left = (await api.call("GET", path, team.member)).json()["items"]
+    assert str(team.viewer.id) not in {p["id"] for p in left}
 
 
 async def test_role_changes_follow_the_matrix(api: Api, team: Team) -> None:

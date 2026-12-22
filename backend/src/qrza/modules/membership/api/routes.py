@@ -3,7 +3,9 @@
 Under /api/v1/workspaces/{workspace_id} (active members only; anyone else gets
 the same 404 as for a workspace that does not exist):
 
-- members: any member lists them (name and role, never an email); Owner and
+- members: any member lists them (name and role, never an email; ``q`` matches
+  part of a name, ``role`` keeps one role) and reads ``directory``, the same
+  people as a lightweight picker (id, name and role; ``q`` too); Owner and
   Admin change roles and remove people as the role matrix allows; anyone but
   the Owner leaves. The list takes ``limit`` (1 to 200) and ``offset`` and
   answers ``next_offset``. Role changes, removals and leaving are rate limited
@@ -26,20 +28,24 @@ whose own email is not verified.
 
 import uuid
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, Query, Request, Response, status
+from pydantic import AfterValidator
 from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
 from qrza.core.paging import Limit, Offset
 from qrza.core.rate_limit import RateRule, client_key, enforce, refund, reserve
+from qrza.core.text import clean_text
 from qrza.modules.auth.public import CurrentUser
 from qrza.modules.membership.api.schemas import (
     AcceptInvitationRequest,
     ChangeRoleRequest,
     CreatedInvitationResponse,
     CreateInvitationRequest,
+    DirectoryEntryResponse,
+    DirectoryResponse,
     InvitationListResponse,
     InvitationResponse,
     MemberListResponse,
@@ -78,6 +84,24 @@ TRANSFER_WRITES_PER_USER = 10
 # Per hour.
 INVITE_PER_WORKSPACE = 30
 HOUR = 3600
+
+SEARCH_MAX = 80  # a display name is at most 80 characters
+
+
+def _search_text(value: str | None) -> str | None:
+    """Stripped, with no control characters (which Postgres would refuse), not blank."""
+    cleaned = clean_text(value)
+    if cleaned == "":
+        raise ValueError("must not be blank")
+    return cleaned if isinstance(cleaned, str) else None
+
+
+Search = Annotated[
+    str | None,
+    Query(alias="q", min_length=1, max_length=SEARCH_MAX, description="Part of a name"),
+    AfterValidator(_search_text),
+]
+RoleFilter = Annotated[Literal["owner", "admin", "member", "viewer"] | None, Query(alias="role")]
 
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 PRIVATE_NO_STORE = "private, no-store"
@@ -136,10 +160,28 @@ def _transfer(transfer: OwnershipTransfer) -> TransferResponse:
 
 @router.get("/workspaces/{workspace_id}/members", response_model=MemberListResponse)
 async def list_members(
-    scope: WorkspaceSession, limit: Limit = 50, offset: Offset = 0
+    scope: WorkspaceSession,
+    limit: Limit = 50,
+    offset: Offset = 0,
+    search: Search = None,
+    role: RoleFilter = None,
 ) -> MemberListResponse:
-    found, next_offset = await members.list_members(scope, limit, offset)
+    found, next_offset = await members.list_members(scope, limit, offset, search=search, role=role)
     return MemberListResponse(items=[_member(m) for m in found], next_offset=next_offset)
+
+
+@router.get("/workspaces/{workspace_id}/directory", response_model=DirectoryResponse)
+async def directory(
+    scope: WorkspaceSession, limit: Limit = 50, offset: Offset = 0, search: Search = None
+) -> DirectoryResponse:
+    found, next_offset = await members.list_members(scope, limit, offset, search=search)
+    return DirectoryResponse(
+        items=[
+            DirectoryEntryResponse(id=m.user_id, display_name=m.display_name, role=m.role)
+            for m in found
+        ],
+        next_offset=next_offset,
+    )
 
 
 @router.patch("/workspaces/{workspace_id}/members/{user_id}", response_model=MemberResponse)

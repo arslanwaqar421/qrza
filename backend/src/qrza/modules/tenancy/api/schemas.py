@@ -70,6 +70,27 @@ class UpdateWorkspaceRequest(_Body):
         return self
 
 
+class UpdateSettingsRequest(_Body):
+    """PATCH {ws}/settings: only the fields sent change. The settlement policy
+    applies to payments recorded afterwards; the base currency changes only until
+    the first expense; only the Owner turns oversight on or off."""
+
+    base_currency: str | None = None
+    settlement_policy: SettlementPolicy | None = None
+    oversight_enabled: bool | None = None
+
+    _currency = field_validator("base_currency", mode="before")(supported_currency)
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("send at least one field to change")
+        for name in self.model_fields_set:
+            if getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
+        return self
+
+
 class WorkspaceResponse(BaseModel):
     id: uuid.UUID
     type: Literal["personal", "organization"]
@@ -84,6 +105,8 @@ class WorkspaceResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     role: Literal["owner", "admin", "member", "viewer"]
+    # True once the workspace has an expense: base_currency can no longer change.
+    currency_locked: bool
 
 
 class WorkspaceListResponse(BaseModel):

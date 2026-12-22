@@ -36,11 +36,17 @@ async def _writable(scope: WorkspaceScope) -> None:
 
 
 async def list_members(
-    scope: WorkspaceScope, limit: int, offset: int = 0
+    scope: WorkspaceScope,
+    limit: int,
+    offset: int = 0,
+    *,
+    search: str | None = None,
+    role: str | None = None,
 ) -> tuple[list[Member], int | None]:
     """Active members with their name and role, never their email: one page of
-    them, and the offset of the next page if there is one."""
-    rows = await repo.list_active(scope.session, limit + 1, offset)
+    them, and the offset of the next page if there is one. ``search`` matches part
+    of the name; ``role`` keeps one role."""
+    rows = await repo.list_active(scope.session, limit + 1, offset, search=search, role=role)
     page, following = split_page(rows, limit, offset)
     return [_member(row) for row in page], following
 

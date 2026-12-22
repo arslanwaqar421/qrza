@@ -46,6 +46,19 @@ class MemberListResponse(BaseModel):
     next_offset: int | None = None
 
 
+class DirectoryEntryResponse(BaseModel):
+    """One person in the people picker: just enough to add them to a group or split."""
+
+    id: uuid.UUID
+    display_name: str
+    role: Literal["owner", "admin", "member", "viewer"]
+
+
+class DirectoryResponse(BaseModel):
+    items: list[DirectoryEntryResponse]
+    next_offset: int | None = None
+
+
 class ChangeRoleRequest(_Body):
     role: GrantableRole
 

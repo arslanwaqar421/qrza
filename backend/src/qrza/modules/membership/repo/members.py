@@ -45,10 +45,32 @@ def _member(row: Any) -> MemberRow:
     )
 
 
-async def list_active(session: AsyncSession, limit: int, offset: int) -> list[MemberRow]:
+def _like_pattern(search: str) -> str:
+    """``search`` anywhere in the text, its LIKE wildcards taken literally."""
+    escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+async def list_active(
+    session: AsyncSession,
+    limit: int,
+    offset: int,
+    *,
+    search: str | None = None,
+    role: str | None = None,
+) -> list[MemberRow]:
+    """Active members in join order; ``search`` matches part of the display name
+    (any case) and ``role`` keeps one role, each only when given."""
+    sql = _SELECT
+    params: dict[str, Any] = {"limit": limit, "offset": offset}
+    if search is not None:
+        sql += " AND u.display_name ILIKE :pattern ESCAPE '\\'"
+        params["pattern"] = _like_pattern(search)
+    if role is not None:
+        sql += " AND m.role = :role"
+        params["role"] = role
     rows = await session.execute(
-        text(f"{_SELECT} ORDER BY m.joined_at, m.user_id LIMIT :limit OFFSET :offset"),
-        {"limit": limit, "offset": offset},
+        text(sql + " ORDER BY m.joined_at, m.user_id LIMIT :limit OFFSET :offset"), params
     )
     return [_member(row) for row in rows]
 
