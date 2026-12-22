@@ -24,6 +24,7 @@ const workspace: Workspace = {
   created_at: "2026-12-18T00:00:00Z",
   updated_at: "2026-12-18T00:00:00Z",
   role: "owner",
+  currency_locked: false,
 };
 
 describe("workspaces API", () => {
@@ -58,7 +59,7 @@ describe("changesFrom", () => {
   const same = { name: "Flat 4B", description: "", currency: "PKR", policy: "automatic" as const };
 
   it("finds nothing to change when nothing changed", () => {
-    expect(changesFrom(workspace, same)).toEqual({});
+    expect(changesFrom(workspace, same)).toEqual({ details: {}, settings: {} });
   });
 
   it("trims, and clears the description with null", () => {
@@ -67,12 +68,12 @@ describe("changesFrom", () => {
         { ...workspace, description: "old" },
         { ...same, name: " Flat 5C ", description: "  " },
       ),
-    ).toEqual({ name: "Flat 5C", description: null });
+    ).toEqual({ details: { name: "Flat 5C", description: null }, settings: {} });
   });
 
   it("picks up currency and payment changes", () => {
     expect(changesFrom(workspace, { ...same, currency: "USD", policy: "recipient_confirmation" })).toEqual(
-      { base_currency: "USD", settlement_policy: "recipient_confirmation" },
+      { details: {}, settings: { base_currency: "USD", settlement_policy: "recipient_confirmation" } },
     );
   });
 });

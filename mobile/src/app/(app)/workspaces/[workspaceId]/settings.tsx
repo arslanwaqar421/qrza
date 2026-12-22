@@ -10,6 +10,7 @@ import {
   CURRENCIES,
   getWorkspace,
   type SettlementPolicy,
+  updateSettings,
   updateWorkspace,
   WORKSPACE_DESCRIPTION_MAX,
   WORKSPACE_NAME_MAX,
@@ -76,18 +77,24 @@ export default function WorkspaceSettings() {
       AccessibilityInfo.announceForAccessibility((found.name ?? found.description) as string);
       return;
     }
-    const changes = changesFrom(workspace, { name, description, currency, policy });
-    if (Object.keys(changes).length === 0) {
+    const { details, settings } = changesFrom(workspace, { name, description, currency, policy });
+    const sendDetails = Object.keys(details).length > 0;
+    const sendSettings = Object.keys(settings).length > 0;
+    if (!sendDetails && !sendSettings) {
       router.back();
       return;
     }
     inFlight.current = true;
     setBusy("save");
     try {
-      await updateWorkspace(workspace.id, changes);
+      if (sendDetails) await updateWorkspace(workspace.id, details);
+      if (sendSettings) await updateSettings(workspace.id, settings);
       router.back();
     } catch (error) {
       fail(error);
+      // The details may have saved before the settings failed: compare with the
+      // workspace as it is now, so Save sends only what is still different.
+      query.reload();
       inFlight.current = false;
       setBusy(null);
     }
@@ -162,8 +169,13 @@ export default function WorkspaceSettings() {
               options={CURRENCY_OPTIONS}
               value={currency}
               onChange={setCurrency}
-              disabled={busy !== null}
+              disabled={busy !== null || workspace.currency_locked}
             />
+            {workspace.currency_locked ? (
+              <Text style={styles.muted}>
+                The currency is locked: the workspace already has an expense.
+              </Text>
+            ) : null}
             <Choice
               label="When someone records a payment"
               options={POLICY_OPTIONS}
@@ -171,6 +183,10 @@ export default function WorkspaceSettings() {
               onChange={setPolicy}
               disabled={busy !== null}
             />
+            <Text style={styles.muted}>
+              A change applies to payments recorded afterwards; ones waiting for confirmation keep
+              the rule they were recorded under.
+            </Text>
             <Button
               title="Save changes"
               onPress={save}

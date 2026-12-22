@@ -4,6 +4,7 @@ import { Alert, type AlertButton } from "react-native";
 
 import { ApiError } from "../src/api/errors";
 import type { RequestOptions } from "../src/api/http";
+import type { Dashboard } from "../src/api/dashboard";
 import type { Workspace } from "../src/api/workspaces";
 
 type Handler = (path: string, options: RequestOptions) => unknown;
@@ -47,6 +48,15 @@ const flat: Workspace = {
   created_at: "2026-12-18T00:00:00Z",
   updated_at: "2026-12-18T00:00:00Z",
   role: "owner",
+  currency_locked: false,
+};
+
+const quiet: Dashboard = {
+  currency: "PKR",
+  outstanding: { owed_to_me: "0.00", i_owe: "0.00", net: "0.00" },
+  pending_to_confirm: 0,
+  pending_awaiting: 0,
+  recent_activity: [],
 };
 
 function serve(workspaces: Workspace[], extra?: Handler) {
@@ -77,6 +87,7 @@ function serve(workspaces: Workspace[], extra?: Handler) {
       if (!found) throw new ApiError(404, "not_found", null);
       return found;
     }
+    if (/^\/workspaces\/[^/]+\/dashboard$/.test(path) && !options.method) return quiet;
     if (/^\/workspaces\/[^/]+\/groups$/.test(path) && !options.method) {
       return { items: [], next_offset: null };
     }
@@ -261,6 +272,55 @@ describe("workspace settings", () => {
     );
   });
 
+  it("saves the currency and payment rule through the settings endpoint", async () => {
+    serve([flat], (path, options) =>
+      path === "/workspaces/w1/settings" && options.method === "PATCH" ? flat : undefined,
+    );
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/settings" });
+    await fireEvent.press(await screen.findByRole("radio", { name: "USD" }));
+    await fireEvent.press(screen.getByRole("radio", { name: "Recipient confirms" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/settings", {
+        method: "PATCH",
+        body: { base_currency: "USD", settlement_policy: "recipient_confirmation" },
+      }),
+    );
+    expect(
+      mockSession.authorized.mock.calls.some(
+        ([path, options]) => path === "/workspaces/w1" && options?.method === "PATCH",
+      ),
+    ).toBe(false);
+  });
+
+  it("sends the name and the payment rule each to its own endpoint", async () => {
+    serve([flat], (path, options) =>
+      options.method === "PATCH" && (path === "/workspaces/w1" || path === "/workspaces/w1/settings")
+        ? flat
+        : undefined,
+    );
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/settings" });
+    const name = await screen.findByLabelText("Name");
+    await waitFor(() => expect(name.props.value).toBe("Flat 4B"));
+    await fireEvent.changeText(name, "Flat 5C");
+    await fireEvent.press(screen.getByRole("radio", { name: "Recipient confirms" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Save changes" }));
+    const patches = () => mockSession.authorized.mock.calls.filter(([, o]) => o?.method === "PATCH");
+    await waitFor(() => expect(patches()).toHaveLength(2));
+    expect(patches()).toEqual([
+      ["/workspaces/w1", { method: "PATCH", body: { name: "Flat 5C" } }],
+      ["/workspaces/w1/settings", { method: "PATCH", body: { settlement_policy: "recipient_confirmation" } }],
+    ]);
+  });
+
+  it("does not let a locked currency change", async () => {
+    serve([{ ...flat, currency_locked: true }]);
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/settings" });
+    const usd = await screen.findByRole("radio", { name: "USD" });
+    expect(usd.props.accessibilityState).toMatchObject({ disabled: true });
+    expect(screen.getByText("The currency is locked: the workspace already has an expense.")).toBeTruthy();
+  });
+
   it("explains a locked currency in plain words", async () => {
     serve([flat], (path, options) => {
       if (options.method === "PATCH") throw new ApiError(409, "currency_locked", "detail");
@@ -337,5 +397,68 @@ describe("workspace settings", () => {
       await screen.findByText("This workspace is archived, so it can't be changed."),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+  });
+});
+
+describe("workspace home dashboard", () => {
+  it("shows what you're owed and owe, payments waiting, and recent activity", async () => {
+    serve([flat], (path, options) =>
+      path === "/workspaces/w1/dashboard" && !options.method
+        ? {
+            ...quiet,
+            outstanding: { owed_to_me: "1500", i_owe: "250.5", net: "1249.5" },
+            pending_to_confirm: 2,
+            pending_awaiting: 1,
+            recent_activity: [
+              {
+                id: "a1",
+                actor: { id: "u2", display_name: "Sana" },
+                action: "expense.created",
+                entity_type: "expense",
+                entity_id: null,
+                summary: "Added Groceries",
+                created_at: "2026-12-20T10:00:00Z",
+              },
+              {
+                id: "a2",
+                actor: { id: "u1", display_name: "Ayesha" },
+                action: "settlement.created",
+                entity_type: "settlement",
+                entity_id: null,
+                summary: "Recorded a payment",
+                created_at: "2026-12-19T10:00:00Z",
+              },
+            ],
+          }
+        : undefined,
+    );
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1" });
+    expect(await screen.findByText("You get back PKR 1,249.50")).toBeTruthy();
+    expect(screen.getByText("PKR 1,500.00")).toBeTruthy();
+    expect(screen.getByText("PKR 250.50")).toBeTruthy();
+    expect(screen.getByText("2 payments wait for you to confirm. Open Settle up to answer.")).toBeTruthy();
+    expect(screen.getByText("1 of your payments waits for the recipient to confirm.")).toBeTruthy();
+    expect(screen.getByText("Added Groceries")).toBeTruthy();
+    expect(screen.getByText(/^Sana · /)).toBeTruthy();
+    expect(screen.getByText(/^You · /)).toBeTruthy();
+  });
+
+  it("says all square and that nothing has happened yet", async () => {
+    serve([flat]);
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1" });
+    expect(await screen.findByText("All square")).toBeTruthy();
+    expect(screen.getByText("Nothing has happened in your groups yet.")).toBeTruthy();
+    expect(screen.queryByText(/for you to confirm/)).toBeNull();
+  });
+
+  it("keeps the workspace usable when the dashboard fails", async () => {
+    serve([flat], (path) => {
+      if (path === "/workspaces/w1/dashboard") throw new ApiError(503, "service_unavailable", null);
+      return undefined;
+    });
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1" });
+    expect(await screen.findByText("QRZA is busy right now. Try again shortly.")).toBeTruthy();
+    expect(screen.getByText("Rent and bills")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Members" })).toBeTruthy();
   });
 });
