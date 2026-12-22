@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
 import { api, ApiError, signIn } from "@/lib/client/api";
@@ -102,6 +102,8 @@ function ConfirmPassword({ onConfirmed, onCancel }: { onConfirmed: () => Promise
   const account = useAccount();
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  // Set at once, unlike state, so a second submit in the same moment is refused too.
+  const inFlight = useRef(false);
 
   if (account.email === null) {
     return (
@@ -115,17 +117,26 @@ function ConfirmPassword({ onConfirmed, onCancel }: { onConfirmed: () => Promise
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const password = String(new FormData(event.currentTarget).get("password") ?? "");
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setError(null);
     try {
       await signIn(email, password);
     } catch (caught) {
       setError(caught);
+      inFlight.current = false;
       setBusy(false);
       return;
     }
-    setBusy(false);
-    await onConfirmed();
+    // Busy until the reveal settles: a second Confirm would sign in again,
+    // ending the fresh sign-in, and spend another reveal.
+    try {
+      await onConfirmed();
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
   }
 
   return (

@@ -13,8 +13,8 @@ const MAX_BODY_BYTES = 1_048_576;
 /** The API's ETags are a revision number in quotes; anything else is not passed on. */
 const IF_MATCH = /^"[1-9][0-9]{0,8}"$/;
 
-/** Only writes that replace or act on a revision carry a precondition to the API. */
-const IF_MATCH_METHODS = new Set(["PUT", "POST"]);
+/** Only writes that replace, change or act on a revision carry a precondition to the API. */
+const IF_MATCH_METHODS = new Set(["PUT", "PATCH", "POST"]);
 
 /** The API's Idempotency-Key form (a UUID fits); sent only when recording a payment (POST). */
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9_-]{16,128}$/;

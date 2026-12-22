@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -71,6 +71,38 @@ describe("RevealNumber", () => {
       email: "ayesha@example.pk",
       password: "correct horse",
     });
+    expect(calls.filter((c) => c.key === REVEAL)).toHaveLength(2);
+  });
+
+  it("signs in and reveals once however often Confirm is pressed", async () => {
+    let signedIn = false;
+    let answerReveal: () => void = () => {};
+    const calls = stubFetch({
+      [REVEAL]: () => {
+        if (!signedIn) return Response.json({ code: "reauthentication_required" }, { status: 403 });
+        return new Promise<Response>((resolve) => {
+          answerReveal = () => resolve(Response.json(FULL));
+        }) as unknown as Response;
+      },
+      "POST /api/session/login": () => {
+        signedIn = true;
+        return Response.json({ user: { id: "me" } });
+      },
+    });
+    render(<RevealNumber path={PATH} label="x" ownAccount />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /Show full number/ }));
+    await user.type(await screen.findByLabelText("Password"), "correct horse");
+    const form = screen.getByRole("form", { name: "Confirm your password" });
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    await waitFor(() => expect(calls.filter((c) => c.key === REVEAL)).toHaveLength(2));
+    // Still waiting for the reveal: Confirm stays off and another submit does nothing.
+    expect((screen.getByRole("button", { name: "Confirm" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.submit(form);
+    act(() => answerReveal());
+    expect(await screen.findByText("0000001123456702")).toBeTruthy();
+    expect(calls.filter((c) => c.key === "POST /api/session/login")).toHaveLength(1);
     expect(calls.filter((c) => c.key === REVEAL)).toHaveLength(2);
   });
 
