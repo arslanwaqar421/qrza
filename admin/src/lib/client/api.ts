@@ -152,7 +152,12 @@ export async function changePassword(currentPassword: string, newPassword: strin
 }
 
 /** The calls a visitor makes with no session, from a mailed link or the sign-in page. */
-export type PublicAction = "verify-email" | "forgot-password" | "reset-password" | "group-invitation-preview";
+export type PublicAction =
+  | "verify-email"
+  | "forgot-password"
+  | "reset-password"
+  | "group-invitation-preview"
+  | "invitation-preview";
 
 /**
  * Call one of those through the admin server. The token or email goes in the
@@ -200,6 +205,7 @@ export function describeError(error: unknown): string {
     token_invalid: "This link is invalid or has expired.",
     invitation_invalid: "This invitation is no longer valid. Ask for a new one.",
     email_not_verified: "Verify your email address first, then answer the invitation.",
+    email_unverified: "Verify your email address first, then answer the invitation.",
     invitation_email_mismatch: "This invitation was sent to a different email address than the one you're signed in with.",
     already_workspace_member: "You're already a member of this workspace, so you can be added to the group directly.",
     email_unavailable: "This email cannot be used to create an account.",

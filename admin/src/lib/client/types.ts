@@ -53,6 +53,15 @@ export interface CreatedInvitation extends Invitation {
   token: string;
 }
 
+/** What a workspace invitation's holder sees before joining (POST /invitations/preview). */
+export interface InvitationPreview {
+  workspace_name: string;
+  inviter_name: string;
+  role: GrantableRole;
+  kind: "email" | "link";
+  expires_at: string;
+}
+
 export interface TransferPerson {
   id: string;
   /** Null once the person is no longer an active member. */

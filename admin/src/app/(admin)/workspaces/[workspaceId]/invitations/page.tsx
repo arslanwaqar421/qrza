@@ -124,23 +124,23 @@ function CreateInvitation({ onCreated }: { onCreated: (invitation: CreatedInvita
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
     const maxUses = String(form.get("max_uses") ?? "");
-    const body = {
-      kind,
-      role: String(form.get("role")) as GrantableRole,
-      expires_in_days: Number(form.get("expires_in_days")),
-      ...(kind === "email"
-        ? { email: String(form.get("email") ?? "") }
-        : maxUses
-          ? { max_uses: Number(maxUses) }
-          : {}),
-    };
+    const role = String(form.get("role")) as GrantableRole;
+    const expiresInDays = Number(form.get("expires_in_days"));
+    // A shareable link has its own endpoint; an email invitation is for one person.
+    const [path, body] =
+      kind === "link"
+        ? [
+            `/workspaces/${workspace.id}/invitation-links`,
+            { role, expires_in_days: expiresInDays, ...(maxUses ? { max_uses: Number(maxUses) } : {}) },
+          ]
+        : [
+            `/workspaces/${workspace.id}/invitations`,
+            { kind, role, expires_in_days: expiresInDays, email: String(form.get("email") ?? "") },
+          ];
     setBusy(true);
     setError(null);
     try {
-      const created = await api<CreatedInvitation>(`/workspaces/${workspace.id}/invitations`, {
-        method: "POST",
-        body,
-      });
+      const created = await api<CreatedInvitation>(path, { method: "POST", body });
       formElement.reset();
       onCreated(created);
     } catch (caught) {
@@ -201,16 +201,25 @@ function CreateInvitation({ onCreated }: { onCreated: (invitation: CreatedInvita
   );
 }
 
+/**
+ * The page that answers an invitation, with its token in the fragment, which
+ * the browser never sends to a server (as in mailed links).
+ */
+function invitationLink(token: string): string {
+  return `${window.location.origin}/invite#${new URLSearchParams({ token })}`;
+}
+
 /** The invitation's token, shown once: the API never returns it again. */
 function NewToken({ invitation, onDone }: { invitation: CreatedInvitation; onDone: () => void }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"link" | "code" | null>(null);
+  const link = invitationLink(invitation.token);
 
-  async function copy() {
+  async function copy(what: "link" | "code") {
     try {
-      await navigator.clipboard.writeText(invitation.token);
-      setCopied(true);
+      await navigator.clipboard.writeText(what === "link" ? link : invitation.token);
+      setCopied(what);
     } catch {
-      setCopied(false);
+      setCopied(null);
     }
   }
 
@@ -218,12 +227,16 @@ function NewToken({ invitation, onDone }: { invitation: CreatedInvitation; onDon
     <div className="stack card" role="status">
       <p>
         Invitation created
-        {invitation.email ? ` for ${invitation.email}` : ""}. Share this code; it won&apos;t be shown again.
+        {invitation.email ? ` for ${invitation.email}` : ""}. Share the link, or the code for the QRZA app;
+        they won&apos;t be shown again.
       </p>
-      <code className="token">{invitation.token}</code>
+      <code className="token">{link}</code>
       <div className="row">
-        <button type="button" onClick={copy}>
-          {copied ? "Copied" : "Copy code"}
+        <button type="button" onClick={() => copy("link")}>
+          {copied === "link" ? "Copied" : "Copy link"}
+        </button>
+        <button type="button" className="secondary" onClick={() => copy("code")}>
+          {copied === "code" ? "Copied" : "Copy code"}
         </button>
         <button type="button" className="secondary" onClick={onDone}>
           Done

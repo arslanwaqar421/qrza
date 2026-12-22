@@ -1,0 +1,244 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+
+import {
+  api,
+  ApiError,
+  currentUser,
+  describeError,
+  publicCall,
+  resendVerification,
+  type Account,
+} from "@/lib/client/api";
+import { localDate } from "@/lib/client/dates";
+import { takeFragmentToken } from "@/lib/client/fragment";
+import { ROLE_LABEL } from "@/lib/client/labels";
+import type { InvitationPreview, Workspace } from "@/lib/client/types";
+
+/**
+ * The invitation token waits here while the visitor signs in or creates an
+ * account, then comes back to this page. It stays in this tab only, never in a
+ * URL a server sees, and is removed once the invitation is answered or found
+ * unusable.
+ */
+export const INVITATION_KEY = "qrza.workspaceInvitation";
+
+const TOKEN = /^[A-Za-z0-9_-]{1,512}$/;
+
+function stored(): string | null {
+  try {
+    const token = window.sessionStorage.getItem(INVITATION_KEY);
+    return token !== null && TOKEN.test(token) ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+function store(token: string): void {
+  try {
+    window.sessionStorage.setItem(INVITATION_KEY, token);
+  } catch {
+    // Storage is off: the invitation works only without leaving this page.
+  }
+}
+
+function forget(): void {
+  try {
+    window.sessionStorage.removeItem(INVITATION_KEY);
+  } catch {
+    // Nothing was stored.
+  }
+}
+
+type State =
+  | { kind: "loading" }
+  | { kind: "no-token" }
+  | { kind: "unusable"; message: string }
+  | { kind: "open"; token: string; preview: InvitationPreview; account: Account | null }
+  | { kind: "accepted"; workspace: Workspace }
+  | { kind: "declined" };
+
+const NEXT = encodeURIComponent("/invite");
+
+/** What the page shows for a token: the invitation, or why it can't be used. */
+async function open(token: string): Promise<State> {
+  let preview: InvitationPreview;
+  try {
+    preview = await publicCall<InvitationPreview>("invitation-preview", { token });
+  } catch (caught) {
+    if (caught instanceof ApiError && caught.code === "invitation_invalid") forget();
+    return { kind: "unusable", message: describeError(caught) };
+  }
+  let account: Account | null = null;
+  try {
+    account = await currentUser();
+  } catch {
+    // Treated as signed out: signing in again brings the visitor back here.
+  }
+  return { kind: "open", token, preview, account };
+}
+
+/** A workspace invitation, from a shared link or an email invitation's code: preview, then join or decline. */
+export function WorkspaceInvite() {
+  const [state, setState] = useState<State>({ kind: "loading" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [resent, setResent] = useState(false);
+  // Only an email invitation needs a verified email; the API says so when it does.
+  const [unverified, setUnverified] = useState(false);
+  const token = useRef<string | null | undefined>(undefined);
+  const finished = useRef(false);
+
+  // Runs again each time the page is shown: after signing in elsewhere, Next.js
+  // brings this page back with its old state, so the session is read again.
+  useEffect(() => {
+    if (token.current === undefined) {
+      const fromLink = takeFragmentToken();
+      if (fromLink) store(fromLink);
+      token.current = fromLink ?? stored();
+    }
+    if (finished.current) return;
+    const current = token.current ?? stored();
+    let cancelled = false;
+    void (current ? open(current) : Promise.resolve<State>({ kind: "no-token" })).then((next) => {
+      if (cancelled) return;
+      if (next.kind === "unusable") finished.current = true;
+      setState(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function answer(accept: boolean) {
+    if (state.kind !== "open") return;
+    setBusy(true);
+    setError(null);
+    try {
+      const joined = await api<Workspace | undefined>(`/invitations/${accept ? "accept" : "reject"}`, {
+        method: "POST",
+        body: { token: state.token },
+      });
+      forget();
+      finished.current = true;
+      setState(accept && joined ? { kind: "accepted", workspace: joined } : { kind: "declined" });
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.code === "invitation_invalid") {
+        forget();
+        finished.current = true;
+        setState({ kind: "unusable", message: describeError(caught) });
+      } else if (caught instanceof ApiError && caught.status === 401) {
+        setState({ ...state, account: null });
+      } else {
+        if (caught instanceof ApiError && caught.code === "email_unverified") setUnverified(true);
+        setError(caught);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resend() {
+    setBusy(true);
+    setError(null);
+    try {
+      await resendVerification();
+      setResent(true);
+    } catch (caught) {
+      setError(caught);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  switch (state.kind) {
+    case "loading":
+      return <p className="muted">Loading…</p>;
+    case "no-token":
+      return (
+        <p role="alert" className="fail">
+          This invitation link is incomplete. Open the link you were sent again.
+        </p>
+      );
+    case "unusable":
+      return (
+        <p role="alert" className="fail">
+          {state.message}
+        </p>
+      );
+    case "accepted":
+      return (
+        <>
+          <p role="status" className="ok">
+            You&apos;ve joined {state.workspace.name}.
+          </p>
+          <p>
+            <Link href={`/workspaces/${state.workspace.id}`}>Open the workspace</Link>
+          </p>
+        </>
+      );
+    case "declined":
+      return (
+        <p role="status" className="ok">
+          You declined the invitation.
+        </p>
+      );
+  }
+
+  const { preview, account } = state;
+  return (
+    <>
+      <p>
+        {preview.inviter_name} invited you to join the <strong>{preview.workspace_name}</strong> workspace on QRZA,
+        with the {ROLE_LABEL[preview.role]} role.
+      </p>
+      <p className="muted">This invitation expires on {localDate(preview.expires_at)}.</p>
+      {account === null ? (
+        <>
+          <p>
+            {preview.kind === "email"
+              ? "Sign in or create an account with the email address the invitation is for."
+              : "Sign in or create an account to join."}
+          </p>
+          <p className="row">
+            <Link href={`/sign-in?next=${NEXT}`}>Sign in</Link>
+            <Link href={`/sign-up?next=${NEXT}`}>Create an account</Link>
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="muted">
+            Signed in as {account.display_name}
+            {account.email ? ` (${account.email})` : ""}.
+          </p>
+          <div className="row">
+            <button type="button" onClick={() => answer(true)} disabled={busy}>
+              Join the workspace
+            </button>
+            <button type="button" className="secondary" onClick={() => answer(false)} disabled={busy}>
+              Decline
+            </button>
+          </div>
+        </>
+      )}
+      {error !== null && (
+        <p role="alert" className="fail">
+          {describeError(error)}
+        </p>
+      )}
+      {account !== null &&
+        unverified &&
+        (resent ? (
+          <p role="status" className="ok">
+            A new verification link is on its way. Open it, then come back to this page.
+          </p>
+        ) : (
+          <button type="button" className="secondary" onClick={resend} disabled={busy}>
+            Resend verification email
+          </button>
+        ))}
+    </>
+  );
+}
