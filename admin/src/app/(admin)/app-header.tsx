@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { describeError, signOut } from "@/lib/client/api";
+import { unreadText, useUnread } from "@/lib/client/notifications";
 import { useAccount } from "@/lib/client/session";
 
 export function AppHeader() {
@@ -31,6 +32,7 @@ export function AppHeader() {
       <Link href="/" className="brand">
         QRZA Admin
       </Link>
+      <NotificationsLink />
       <Link href="/account" className="muted">
         {account.display_name}
       </Link>
@@ -43,5 +45,21 @@ export function AppHeader() {
         </p>
       )}
     </header>
+  );
+}
+
+/** The inbox link, with the unread count when there is one. */
+function NotificationsLink() {
+  const { load } = useUnread();
+  const unread = unreadText(load.state === "ready" ? load.data : undefined);
+  return (
+    <Link href="/notifications" aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"}>
+      Notifications
+      {unread && (
+        <span className="badge" aria-hidden="true">
+          {unread}
+        </span>
+      )}
+    </Link>
   );
 }
