@@ -108,6 +108,17 @@ async def update(
     return bool(getattr(result, "rowcount", 0))
 
 
+async def restore(session: AsyncSession, group_id: uuid.UUID) -> bool:
+    result = await session.execute(
+        text(
+            "UPDATE groups SET status = 'active'"
+            " WHERE id = :g AND workspace_id = app.current_workspace() AND status = 'archived'"
+        ),
+        {"g": group_id},
+    )
+    return bool(getattr(result, "rowcount", 0))
+
+
 async def archive(session: AsyncSession, group_id: uuid.UUID) -> bool:
     result = await session.execute(
         text(

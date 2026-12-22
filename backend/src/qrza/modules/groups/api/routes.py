@@ -7,8 +7,8 @@ else gets the same 404 as for a workspace that does not exist):
   participant and a manager. Groups are private: a member who does not take
   part gets the same 404 as for a group that does not exist. Managers (the
   creator while an Owner, Admin or Member, and Owners and Admins who take part)
-  rename and archive them (not while debts are open), and add and remove
-  participants. Archived groups are read-only.
+  rename and archive them (not while debts are open), restore archived ones,
+  and add and remove participants. Archived groups are read-only until restored.
 - ``?oversight=true`` lets an Owner or Admin read every group of the workspace,
   its participants, balances and activity, while the Owner has oversight turned
   on for the workspace (403 oversight_disabled otherwise). It is refused (403)
@@ -178,6 +178,17 @@ async def archive_group(
     await _limit(request, scope, "group_archive", GROUP_ARCHIVE_PER_USER)
     try:
         return _group(await groups.archive_group(scope, group_id))
+    except GroupsError as error:
+        raise _api_error(error) from None
+
+
+@router.post("/groups/{group_id}/restore", response_model=GroupResponse)
+async def restore_group(
+    group_id: uuid.UUID, scope: WorkspaceSession, request: Request
+) -> GroupResponse:
+    await _limit(request, scope, "group_archive", GROUP_ARCHIVE_PER_USER)
+    try:
+        return _group(await groups.restore_group(scope, group_id))
     except GroupsError as error:
         raise _api_error(error) from None
 

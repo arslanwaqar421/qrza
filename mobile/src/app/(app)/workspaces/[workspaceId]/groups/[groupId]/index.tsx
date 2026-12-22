@@ -11,7 +11,12 @@ import {
   type PersonRef,
   whyCantAddExpense,
 } from "../../../../../../api/expenses";
-import { canManageGroup, loadGroupWithWorkspace } from "../../../../../../api/groups";
+import {
+  canManageGroup,
+  canRestoreGroup,
+  loadGroupWithWorkspace,
+  restoreGroup,
+} from "../../../../../../api/groups";
 import {
   type Balance,
   GROUP_ROLE_LABELS,
@@ -81,6 +86,7 @@ export default function GroupHome() {
   const inFlight = useRef(false);
 
   const manageable = !!workspace && !!group && canManageGroup(workspace, group);
+  const restorable = !!workspace && !!group && canRestoreGroup(workspace, group);
   const writable = workspace?.status === "active" && group?.status === "active";
   // A manager who is a workspace Member (the group's creator) can't remove an
   // Owner or Admin. Owners and Admins in a group always show as its managers,
@@ -182,6 +188,16 @@ export default function GroupHome() {
               ) : null}
             </View>
             <Notice message={notice} />
+            {restorable ? (
+              <Button
+                title="Restore group"
+                onPress={() =>
+                  run("restore", () => restoreGroup(workspaceId, groupId).then(() => {}), query.reload)
+                }
+                busy={busy === "restore"}
+                disabled={busy !== null}
+              />
+            ) : null}
             <Button
               title="Settle up"
               variant="secondary"

@@ -31,6 +31,13 @@ export function useCanManageGroup(): boolean {
   return !oversight && group.is_manager && group.status === "active" && workspace.status === "active";
 }
 
+/** True when the current user may restore the archived group (never through oversight). */
+export function useCanRestoreGroup(): boolean {
+  const { workspace } = useWorkspace();
+  const { group, oversight } = useGroup();
+  return !oversight && group.is_manager && group.status === "archived" && workspace.status === "active";
+}
+
 /** True when the current user may record expenses in the group (never through oversight). */
 export function useCanRecordExpense(): boolean {
   const { workspace } = useWorkspace();

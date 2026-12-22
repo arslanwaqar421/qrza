@@ -5,6 +5,7 @@ import { ApiError, TooManyItemsError } from "../src/api/errors";
 import {
   canCreateGroup,
   canManageGroup,
+  canRestoreGroup,
   type Group,
   groupChangesFrom,
   listGroups,
@@ -146,6 +147,15 @@ describe("groups API and rules", () => {
     expect(canManageGroup(workspaceAs("owner"), { ...trip, is_manager: false })).toBe(false);
     expect(canManageGroup(workspaceAs("viewer"), trip)).toBe(false);
     expect(canManageGroup(workspaceAs("member"), { ...trip, status: "archived" })).toBe(false);
+  });
+
+  it("offers restoring an archived group to its managers only", () => {
+    const shelved: Group = { ...trip, status: "archived" };
+    expect(canRestoreGroup(workspaceAs("member"), shelved)).toBe(true);
+    expect(canRestoreGroup(workspaceAs("member"), trip)).toBe(false);
+    expect(canRestoreGroup(workspaceAs("owner"), { ...shelved, is_manager: false })).toBe(false);
+    expect(canRestoreGroup(workspaceAs("viewer"), shelved)).toBe(false);
+    expect(canRestoreGroup(workspaceAs("owner", { status: "archived" }), shelved)).toBe(false);
   });
 
   it("sends only changed fields", () => {
@@ -354,5 +364,45 @@ describe("group settings", () => {
       await screen.findByText("This workspace is archived, so it can't be changed."),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+  });
+});
+
+describe("restoring a group", () => {
+  it("restores an archived group from its screen", async () => {
+    let status: Group["status"] = "archived";
+    serve(workspaceAs("member"), [], (path, options) => {
+      if (path === "/workspaces/w1/groups/g1/restore" && options.method === "POST") {
+        status = "active";
+        return { ...trip, status };
+      }
+      if (path === "/workspaces/w1/groups/g1" && !options.method) return { ...trip, status };
+      return undefined;
+    });
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    expect(await screen.findByText("Archived: read only")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Restore group" }));
+    expect(posted("POST")?.[0]).toBe("/workspaces/w1/groups/g1/restore");
+    expect(await screen.findByRole("button", { name: "Group settings" })).toBeTruthy();
+    expect(screen.queryByText("Archived: read only")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restore group" })).toBeNull();
+  });
+
+  it("isn't offered to someone who doesn't manage the group", async () => {
+    serve(workspaceAs("owner"), [{ ...trip, status: "archived", is_manager: false }]);
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    expect(await screen.findByText("Archived: read only")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Restore group" })).toBeNull();
+  });
+
+  it("shows why a restore was refused", async () => {
+    serve(workspaceAs("member"), [{ ...trip, status: "archived" }], (path, options) => {
+      if (options.method === "POST") throw new ApiError(409, "workspace_archived", "detail");
+      return undefined;
+    });
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await fireEvent.press(await screen.findByRole("button", { name: "Restore group" }));
+    expect(
+      await screen.findByText("This workspace is archived, so it can't be changed."),
+    ).toBeTruthy();
   });
 });
