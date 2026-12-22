@@ -3,12 +3,14 @@
 Other modules may import only from this file, never from reporting.api, .service,
 .domain or .repo. ``router`` serves the reports under
 /api/v1/workspaces/{workspace_id}/reports and ``exports_router`` their CSV and
-PDF exports under .../exports. The app puts an ``ExportQueue`` on
+PDF exports under .../exports; ``dashboard_router`` serves the home dashboard,
+GET /api/v1/workspaces/{workspace_id}/dashboard. The app puts an ``ExportQueue`` on
 ``app.state.export_builds``; the worker runs ``build_export`` for each
 ``qrza.build_export`` task (on the ``reports`` queue) and ``fail_export`` once
 it gives up on one.
 """
 
+from qrza.modules.reporting.api.dashboard import router as dashboard_router
 from qrza.modules.reporting.api.exports import router as exports_router
 from qrza.modules.reporting.api.routes import router
 from qrza.modules.reporting.domain.exports import (
@@ -36,6 +38,7 @@ __all__ = [
     "ExportJob",
     "ExportQueue",
     "build_export",
+    "dashboard_router",
     "exports_router",
     "fail_export",
     "router",

@@ -44,5 +44,6 @@ class AuditFilter:
     entity_type: str | None = None
     entity_id: uuid.UUID | None = None
     group_id: uuid.UUID | None = None
+    open_groups_only: bool = False  # only events of groups the caller can open
     since: datetime | None = None
     until: datetime | None = None

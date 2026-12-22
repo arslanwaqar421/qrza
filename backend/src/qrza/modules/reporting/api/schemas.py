@@ -7,6 +7,8 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
+from qrza.modules.audit.public import ActivityResponse
+
 
 class CategoryRef(BaseModel):
     id: uuid.UUID
@@ -134,3 +136,13 @@ class ExportResponse(BaseModel):
     error_code: str | None
     download_url: str | None = Field(default=None, description="Valid 5 minutes")
     download_expires_at: datetime | None = None
+
+
+class DashboardResponse(BaseModel):
+    """GET {ws}/dashboard: the home screen's totals for the caller."""
+
+    currency: str
+    outstanding: OutstandingResponse = Field(description="Open now, netted per person")
+    pending_to_confirm: int = Field(description="Payments to you waiting for your confirmation")
+    pending_awaiting: int = Field(description="Your payments waiting for the recipient")
+    recent_activity: list[ActivityResponse] = Field(description="Newest first, your groups")

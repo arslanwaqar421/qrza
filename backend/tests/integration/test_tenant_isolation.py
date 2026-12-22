@@ -81,6 +81,10 @@ DEFINER_EXECUTE = {
         " Owners, Admins and Members only; no row or uploader."
     ),
     "app.current_user_profile": "The caller's own profile, which column privileges hide.",
+    "app.workspace_currency_locked": (
+        "Settings: whether a workspace the caller is an active member of has any expense;"
+        " true or false, nothing else."
+    ),
     "app.membership_ended": (
         "Participant policies, from a trigger only: someone's membership of the current"
         " workspace has ended and the caller is them or an Owner or Admin there."
@@ -194,6 +198,7 @@ NOT_FOR_REPORTS = {
     "app.group_roster",
     "app.is_external_participant",
     "app.current_user_profile",
+    "app.workspace_currency_locked",
     "app.auth_user_for_login",
     "app.auth_session_for_refresh",
     "app.auth_token_owner",

@@ -70,9 +70,14 @@ async def list_events(
     session: AsyncSession, filters: Mapping[str, Any], limit: int, offset: int
 ) -> list[EventRow]:
     """Newest first, ``limit`` rows from ``offset``, of the current workspace;
-    ``filters`` keys are those of ``_FILTERS``, a None value is no filter."""
+    ``filters`` keys are those of ``_FILTERS``, a None value is no filter, and
+    ``open_groups_only`` keeps the events of groups the caller can open."""
     params: dict[str, Any] = {"limit": limit, "offset": offset}
     where = ["e.workspace_id = app.current_workspace()"]
+    if filters.get("open_groups_only"):
+        # Groups row-level security lets the caller open, which leaves out the
+        # oversight reads of other groups that Owners and Admins also see.
+        where.append("e.group_id IN (SELECT g.id FROM groups g)")
     for name, clause in _FILTERS.items():
         value = filters.get(name)
         if value is not None:

@@ -24,11 +24,13 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.db import sqlstate
+from qrza.modules.audit.public import recent_group_activity
 from qrza.modules.groups.public import oversight_reading, visible_group
 from qrza.modules.reporting.domain.errors import ReportForbiddenError, ReportTimeoutError
 from qrza.modules.reporting.domain.reports import (
     Breakdown,
     Category,
+    Dashboard,
     GroupReport,
     PaidShare,
     Period,
@@ -136,6 +138,29 @@ async def group(
             )
             for p in found
         ],
+    )
+
+
+DASHBOARD_ACTIVITY = 10  # newest events on the home screen
+
+
+async def dashboard(scope: WorkspaceScope) -> Dashboard:
+    """What the caller owes and is owed now (as /balances/me nets it), their
+    pending payments either way, and the newest activity in their groups. Never
+    through oversight."""
+    currency = (await get_workspace(scope)).base_currency
+    session = scope.session
+    async with _bounded(session):
+        owed_to_me, i_owe = await repo.my_outstanding(session)
+        to_confirm, awaiting = await repo.my_pending(session)
+        activity = await recent_group_activity(scope, DASHBOARD_ACTIVITY)
+    return Dashboard(
+        currency=currency,
+        owed_to_me=to_units(owed_to_me, currency),
+        i_owe=to_units(i_owe, currency),
+        to_confirm=to_confirm,
+        awaiting_confirmation=awaiting,
+        activity=activity,
     )
 
 

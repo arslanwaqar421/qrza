@@ -1,7 +1,9 @@
 """/api/v1/workspaces: list, create, read, edit and archive workspaces.
 
 Who may do what (the database enforces the same): any member reads; Owner and
-Admin edit; only the Owner archives. Creating a workspace needs a verified email
+Admin edit (``PATCH {ws}/settings`` for the settlement policy, the base currency
+until the first expense locks it, and the oversight switch, which only the Owner
+turns); only the Owner archives. Creating a workspace needs a verified email
 (403 ``email_not_verified``). Archived workspaces are read-only. Writes
 are rate limited per user. The list takes ``limit`` (1 to 200) and ``offset``
 and answers ``next_offset``.
@@ -19,6 +21,7 @@ from qrza.modules.auth.public import CurrentUser, get_own_profile
 from qrza.modules.tenancy.api.dependencies import Scope, Sessions, api_error
 from qrza.modules.tenancy.api.schemas import (
     CreateWorkspaceRequest,
+    UpdateSettingsRequest,
     UpdateWorkspaceRequest,
     WorkspaceListResponse,
     WorkspaceResponse,
@@ -94,6 +97,22 @@ async def update_workspace(
         name=body.name,
         description=body.description or None,
         description_given="description" in sent,
+        base_currency=body.base_currency,
+        settlement_policy=body.settlement_policy,
+        oversight_enabled=body.oversight_enabled,
+    )
+    try:
+        return workspace_response(await workspaces.update_workspace(scope, changes))
+    except TenancyError as error:
+        raise api_error(error) from None
+
+
+@router.patch("/{workspace_id}/settings", response_model=WorkspaceResponse)
+async def update_settings(
+    body: UpdateSettingsRequest, scope: Scope, request: Request
+) -> WorkspaceResponse:
+    await _limit(request, scope.user_id, "workspace_update", WORKSPACE_UPDATE_PER_USER)
+    changes = WorkspaceChanges(
         base_currency=body.base_currency,
         settlement_policy=body.settlement_policy,
         oversight_enabled=body.oversight_enabled,

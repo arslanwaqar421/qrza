@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 _COLUMNS = (
     "w.id, w.type, w.name, w.description, w.base_currency, w.settlement_policy,"
     " w.oversight_enabled, w.status, w.archived_at, w.version, w.created_at, w.updated_at,"
-    " app.member_role(w.id) AS role"
+    " app.member_role(w.id) AS role, app.workspace_currency_locked(w.id) AS currency_locked"
 )
 
 # The only columns PATCH may set, mapped to fixed SQL.
@@ -47,6 +47,7 @@ class WorkspaceRow:
     created_at: datetime
     updated_at: datetime
     role: str
+    currency_locked: bool
 
 
 def _workspace(row: Any) -> WorkspaceRow:
@@ -64,6 +65,7 @@ def _workspace(row: Any) -> WorkspaceRow:
         created_at=row.created_at,
         updated_at=row.updated_at,
         role=row.role,
+        currency_locked=row.currency_locked,
     )
 
 
