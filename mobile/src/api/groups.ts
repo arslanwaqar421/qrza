@@ -72,6 +72,12 @@ export function archiveGroup(workspaceId: string, groupId: string): Promise<Grou
   });
 }
 
+export function restoreGroup(workspaceId: string, groupId: string): Promise<Group> {
+  return session.authorized<Group>(`${groupPath(workspaceId, groupId)}/restore`, {
+    method: "POST",
+  });
+}
+
 // What to offer; the server still decides.
 
 /** Owners, Admins and Members can start groups; Viewers only read. */
@@ -84,6 +90,16 @@ export function canManageGroup(workspace: Workspace, group: Group): boolean {
   return (
     group.is_manager &&
     group.status === "active" &&
+    workspace.status === "active" &&
+    workspace.role !== "viewer"
+  );
+}
+
+/** A manager who is still a contributor can bring an archived group back. */
+export function canRestoreGroup(workspace: Workspace, group: Group): boolean {
+  return (
+    group.is_manager &&
+    group.status === "archived" &&
     workspace.status === "active" &&
     workspace.role !== "viewer"
   );

@@ -85,6 +85,49 @@ describe("group view", () => {
     expect(calls.find((c) => c.key.startsWith("PATCH"))?.body).toEqual({ name: "Skardu trip" });
   });
 
+  it("lets a manager restore an archived group", async () => {
+    let restored = false;
+    const calls = stubFetch({
+      [`GET ${URL_BASE}`]: () => Response.json(group({ status: restored ? "active" : "archived" })),
+      [`POST ${URL_BASE}/restore`]: () => {
+        restored = true;
+        return Response.json(group());
+      },
+    });
+    renderAs(workspace({ role: "member" }));
+    const restore = await screen.findByRole("button", { name: "Restore group" });
+    expect(screen.queryByRole("form", { name: "Group details" })).toBeNull();
+    await userEvent.setup().click(restore);
+    await waitFor(() => expect(calls.some((c) => c.key === `POST ${URL_BASE}/restore`)).toBe(true));
+    expect(await screen.findByRole("form", { name: "Group details" })).toBeTruthy();
+  });
+
+  it("offers no restore to someone who does not manage the group", async () => {
+    stubFetch({ [`GET ${URL_BASE}`]: () => Response.json(group({ status: "archived", is_manager: false })) });
+    renderAs(workspace({ role: "member" }));
+    await screen.findByRole("heading", { name: /Hunza trip/ });
+    expect(screen.queryByRole("button", { name: "Restore group" })).toBeNull();
+  });
+
+  it("offers a Viewer who created the group neither editing nor restore", async () => {
+    stubFetch({ [`GET ${URL_BASE}`]: () => Response.json(group()) });
+    renderAs(workspace({ role: "viewer" }));
+    await screen.findByRole("heading", { name: /Hunza trip/ });
+    expect(screen.queryByRole("form", { name: "Group details" })).toBeNull();
+    cleanup();
+    stubFetch({ [`GET ${URL_BASE}`]: () => Response.json(group({ status: "archived" })) });
+    renderAs(workspace({ role: "viewer" }));
+    await screen.findByRole("heading", { name: /Hunza trip/ });
+    expect(screen.queryByRole("button", { name: "Restore group" })).toBeNull();
+  });
+
+  it("offers no restore in an archived workspace", async () => {
+    stubFetch({ [`GET ${URL_BASE}`]: () => Response.json(group({ status: "archived" })) });
+    renderAs(workspace({ role: "owner", status: "archived" }));
+    await screen.findByRole("heading", { name: /Hunza trip/ });
+    expect(screen.queryByRole("button", { name: "Restore group" })).toBeNull();
+  });
+
   it("takes the description on one line, as the API refuses line breaks there", async () => {
     stubFetch({ [`GET ${URL_BASE}`]: () => Response.json(group()) });
     renderAs(workspace({ role: "member" }));

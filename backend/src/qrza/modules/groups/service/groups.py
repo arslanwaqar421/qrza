@@ -1,4 +1,4 @@
-"""List, create, read, rename and archive groups.
+"""List, create, read, rename, archive and restore groups.
 
 Rules are checked here first so callers get a clear answer; the database
 enforces the same ones (policies and guard triggers) and its known refusals come
@@ -112,6 +112,27 @@ async def archive_group(scope: WorkspaceScope, group_id: uuid.UUID) -> Group:
         raise GroupNotFoundError
     log.info(
         "group_archived",
+        workspace_id=str(scope.workspace_id),
+        group_id=str(group_id),
+        by=str(scope.user_id),
+    )
+    return await visible(scope, group_id)
+
+
+async def restore_group(scope: WorkspaceScope, group_id: uuid.UUID) -> Group:
+    """A manager restores an archived group, which can change again; restoring an
+    active group changes nothing."""
+    current = await visible(scope, group_id)
+    require_manager(scope, current)
+    if not current.archived:
+        return current
+    await workspace_writable(scope)
+    with translated():
+        restored = await repo.restore(scope.session, group_id)
+    if not restored:  # pragma: no cover - the group was read above in this transaction
+        raise GroupNotFoundError
+    log.info(
+        "group_restored",
         workspace_id=str(scope.workspace_id),
         group_id=str(group_id),
         by=str(scope.user_id),

@@ -232,6 +232,7 @@ async def test_groups_are_private_to_their_participants(api: Api, team: Team) ->
         ("GET", "", None),
         ("PATCH", "", {"name": "Mine"}),
         ("POST", "/archive", None),
+        ("POST", "/restore", None),
         ("GET", "/participants", None),
         ("POST", "/participants", {"user_id": str(team.other.id)}),
         ("DELETE", f"/participants/{team.member.id}", None),
@@ -319,6 +320,34 @@ async def test_managers_rename_and_archive_and_others_cannot(api: Api, team: Tea
     assert again["version"] == 4
 
 
+async def test_managers_restore_an_archived_group_and_others_cannot(api: Api, team: Team) -> None:
+    group = await create_group(api, team, team.member)
+    await add(api, team, group, team.member, team.admin, team.other, team.viewer)
+    base = f"{team.path}/groups/{group}"
+    # Restoring an active group changes nothing.
+    active = await api.ok("POST", f"{base}/restore", team.member)
+    assert (active["status"], active["version"]) == ("active", 1)
+    await api.ok("POST", f"{base}/archive", team.member)
+    for who in (team.other, team.viewer):
+        refused = await api.call("POST", f"{base}/restore", who)
+        assert codes(refused) == [(403, "forbidden")]
+    restored = await api.ok("POST", f"{base}/restore", team.admin)
+    assert (restored["status"], restored["archived_at"], restored["version"]) == (
+        "active",
+        None,
+        3,
+    )
+    again = await api.ok("POST", f"{base}/restore", team.member)
+    assert again["version"] == 3
+    # Writable again, and the timeline records it.
+    renamed = await api.ok("PATCH", base, team.member, {"name": "Back again"})
+    assert renamed["name"] == "Back again"
+    activity = await api.ok("GET", f"{base}/activity", team.other)
+    assert "group.restored" in [a["action"] for a in activity["items"]]
+    listed = await api.ok("GET", f"{team.path}/groups", team.other)
+    assert {g["id"]: g["status"] for g in listed["items"]}[group] == "active"
+
+
 async def test_archived_groups_are_read_only(api: Api, team: Team) -> None:
     group = await create_group(api, team, team.member)
     await add(api, team, group, team.member, team.other)
@@ -343,11 +372,14 @@ async def test_an_archived_workspace_refuses_every_group_write(api: Api, team: T
     group = await create_group(api, team, team.owner)
     await add(api, team, group, team.owner, team.member)
     base = f"{team.path}/groups/{group}"
+    shelved = f"{team.path}/groups/{await create_group(api, team, team.owner, 'Shelved')}"
+    await api.ok("POST", f"{shelved}/archive", team.owner)
     await api.ok("POST", f"{team.path}/archive", team.owner)
     refused = [
         await api.call("POST", f"{team.path}/groups", team.owner, {"name": "New"}),
         await api.call("PATCH", base, team.owner, {"name": "New"}),
         await api.call("POST", f"{base}/archive", team.owner),
+        await api.call("POST", f"{shelved}/restore", team.owner),
         await api.call("POST", f"{base}/participants", team.owner, {"user_id": str(team.admin.id)}),
         await api.call("DELETE", f"{base}/participants/{team.member.id}", team.owner),
         await api.call("POST", f"{base}/leave", team.member),
@@ -731,6 +763,7 @@ async def test_ids_from_other_workspaces_and_groups_are_not_found(api: Api, team
             ("GET", "/participants", None),
             ("GET", "/balances", None),
             ("POST", "/archive", None),
+            ("POST", "/restore", None),
         ):
             path = f"/workspaces/{ws}/groups/{other_group}{suffix}"
             assert (await api.call(method, path, team.owner, body)).status_code == 404

@@ -7,7 +7,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { ErrorText } from "@/components/error-text";
 import { isOversightOff, OversightOff } from "@/components/oversight-off";
 import { api } from "@/lib/client/api";
-import { GroupContext, useCanManageGroup, useGroup } from "@/lib/client/group";
+import { GroupContext, useCanManageGroup, useCanRestoreGroup, useGroup } from "@/lib/client/group";
 import { isUuid } from "@/lib/client/ids";
 import { canOversee } from "@/lib/client/permissions";
 import type { Group } from "@/lib/client/types";
@@ -117,13 +117,9 @@ function GroupDetails() {
   const { workspace } = useWorkspace();
   const { group, reload } = useGroup();
   const manage = useCanManageGroup();
+  const restorable = useCanRestoreGroup();
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
-
-  if (!manage) {
-    return group.description ? <p>{group.description}</p> : null;
-  }
-
   const url = `/workspaces/${workspace.id}/groups/${group.id}`;
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -138,6 +134,10 @@ function GroupDetails() {
     );
     if (Object.keys(changes).length === 0) return;
     await run(() => api<Group>(url, { method: "PATCH", body: changes }));
+  }
+
+  async function restore() {
+    await run(() => api<Group>(`${url}/restore`, { method: "POST" }));
   }
 
   async function archive() {
@@ -156,6 +156,25 @@ function GroupDetails() {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (restorable) {
+    return (
+      <div className="stack">
+        {group.description && <p>{group.description}</p>}
+        <p className="muted">This group is archived and read-only. Restore it to make changes again.</p>
+        {error !== null && <ErrorText error={error} />}
+        <div className="row">
+          <button type="button" disabled={busy} onClick={restore}>
+            Restore group
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!manage) {
+    return group.description ? <p>{group.description}</p> : null;
   }
 
   return (
