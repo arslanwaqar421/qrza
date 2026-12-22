@@ -81,6 +81,10 @@ DEFINER_EXECUTE = {
         " Owners, Admins and Members only; no row or uploader."
     ),
     "app.current_user_profile": "The caller's own profile, which column privileges hide.",
+    "app.workspace_invitation_preview": (
+        "Before signing in: the workspace and inviter names, role, kind and expiry of a"
+        " usable workspace invitation whose token the caller holds; no member data."
+    ),
     "app.workspace_currency_locked": (
         "Settings: whether a workspace the caller is an active member of has any expense;"
         " true or false, nothing else."
@@ -199,6 +203,7 @@ NOT_FOR_REPORTS = {
     "app.is_external_participant",
     "app.current_user_profile",
     "app.workspace_currency_locked",
+    "app.workspace_invitation_preview",
     "app.auth_user_for_login",
     "app.auth_session_for_refresh",
     "app.auth_token_owner",

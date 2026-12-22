@@ -29,6 +29,7 @@ from qrza.modules.membership.api.routes import (
     MEMBER_REMOVE_PER_USER,
     ROLE_CHANGE_PER_USER,
 )
+from qrza.modules.membership.public import token_hash
 from qrza.modules.tenancy.api.routes import (
     WORKSPACE_ARCHIVE_PER_USER,
     WORKSPACE_CREATE_PER_USER,
@@ -256,6 +257,7 @@ async def test_outsiders_get_the_same_404_as_for_no_workspace(api: Api, team: Te
         ("POST", "/leave", None),
         ("GET", "/invitations", None),
         ("POST", "/invitations", {"kind": "link"}),
+        ("POST", "/invitation-links", {}),
     ]
     for method, suffix, body in paths:
         theirs = await api.call(method, f"/workspaces/{team.ws}{suffix}", team.outsider, body)
@@ -906,6 +908,177 @@ async def test_an_email_invitation_is_only_for_its_email(
     listed = await api.call("GET", f"/workspaces/{team.ws}/invitations", team.owner)
     [shown] = [i for i in listed.json()["items"] if i["id"] == created.json()["id"]]
     assert (shown["status"], shown["use_count"]) == ("accepted", 1)
+
+
+async def test_invitation_links_are_shareable_with_a_role_expiry_and_use_limit(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    path = f"/workspaces/{team.ws}/invitation-links"
+    created = await api.call(
+        "POST", path, team.admin, {"role": "viewer", "expires_in_days": 3, "max_uses": 2}
+    )
+    assert created.status_code == 201, created.text
+    assert created.headers["cache-control"] == "no-store"
+    link = created.json()
+    assert (link["kind"], link["role"], link["max_uses"], link["email"]) == (
+        "link",
+        "viewer",
+        2,
+        None,
+    )
+    first, second, third = [await api.person() for _ in range(3)]
+    await verify(seed, first, second, third)
+    for who in (first, second):
+        joined = await api.accept(link["token"], who)
+        assert (joined.status_code, joined.json()["role"]) == (200, "viewer")
+    used_up = await api.accept(link["token"], third)
+    assert (used_up.status_code, used_up.json()["code"]) == (404, "invitation_invalid")
+
+    unlimited = (await api.call("POST", path, team.owner, {})).json()
+    assert (unlimited["role"], unlimited["max_uses"], unlimited["status"]) == (
+        "member",
+        None,
+        "pending",
+    )
+    # Only the Owner makes an Admin link, and it is for one person.
+    assert (
+        await api.call("POST", path, team.admin, {"role": "admin", "max_uses": 1})
+    ).status_code == 403
+    for body in (
+        {"role": "admin"},
+        {"role": "owner"},
+        {"expires_in_days": 31},
+        {"max_uses": 0},
+        {"kind": "email", "email": "x@example.test"},
+    ):
+        assert (await api.call("POST", path, team.owner, body)).status_code == 422, body
+    for who in (team.member, team.viewer):
+        refused = await api.call("POST", path, who, {})
+        assert (refused.status_code, refused.json()["code"]) == (403, "forbidden")
+
+
+async def preview(api: Api, token: str) -> httpx2.Response:
+    return await api.http.post(f"{API}/invitations/preview", json={"token": token})
+
+
+async def test_a_token_previews_its_workspace_inviter_and_role_without_signing_in(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    await name(seed, team.admin, "Bilal Ahmed")
+    link = (
+        await api.call(
+            "POST", f"/workspaces/{team.ws}/invitation-links", team.admin, {"role": "viewer"}
+        )
+    ).json()
+    shown = await preview(api, link["token"])
+    assert shown.status_code == 200, shown.text
+    assert shown.headers["cache-control"] == "no-store"
+    body = shown.json()
+    assert {k: body[k] for k in ("workspace_name", "inviter_name", "role", "kind")} == {
+        "workspace_name": "Flat 4B",
+        "inviter_name": "Bilal Ahmed",
+        "role": "viewer",
+        "kind": "link",
+    }
+    assert set(body) == {"workspace_name", "inviter_name", "role", "kind", "expires_at"}
+    # Nothing for a token that can no longer be used, all alike.
+    await api.call("POST", f"/workspaces/{team.ws}/invitations/{link['id']}/revoke", team.owner)
+    expired = (await api.invite(team.ws, team.owner)).json()
+    await execute(
+        seed,
+        "UPDATE qrza.workspace_invitations SET expires_at = now() - interval '1 minute'"
+        " WHERE id = :id",
+        id=uuid.UUID(expired["id"]),
+    )
+    # An Admin who is demoted no longer invites: their link stops previewing too.
+    demoted = (await api.invite(team.ws, team.admin)).json()
+    await api.call(
+        "PATCH", f"/workspaces/{team.ws}/members/{team.admin.id}", team.owner, {"role": "member"}
+    )
+    answers = [
+        await preview(api, token)
+        for token in (
+            link["token"],
+            expired["token"],
+            demoted["token"],
+            base64.urlsafe_b64encode(b"\x00" * 32).rstrip(b"=").decode(),
+            "not a token",
+        )
+    ]
+    assert {(r.status_code, r.json()["code"]) for r in answers} == {(404, "invitation_invalid")}
+    assert len({str(problem(r)) for r in answers}) == 1
+    # Never in a query string.
+    assert (
+        await api.http.get(f"{API}/invitations/preview?token={link['token']}")
+    ).status_code == 405
+
+
+async def test_rejecting_an_email_invitation_ends_it_and_a_link_stays_usable(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    guest = await api.person(f"guest-{uuid.uuid4().hex[:8]}@example.test")
+    await verify(seed, guest, team.outsider)
+    email = (await api.invite(team.ws, team.owner, kind="email", email=guest.email)).json()
+    reject = f"{API}/invitations/reject"
+
+    # Someone else cannot decline it for them.
+    other = await api.http.post(
+        reject, json={"token": email["token"]}, headers=team.outsider.headers
+    )
+    assert (other.status_code, other.json()["code"]) == (404, "invitation_invalid")
+    declined = await api.http.post(reject, json={"token": email["token"]}, headers=guest.headers)
+    assert declined.status_code == 204, declined.text
+    listed = (await api.call("GET", f"/workspaces/{team.ws}/invitations", team.owner)).json()
+    [shown] = [i for i in listed["items"] if i["id"] == email["id"]]
+    assert (shown["status"], shown["use_count"]) == ("rejected", 0)
+    refused = await api.accept(email["token"], guest)
+    assert (refused.status_code, refused.json()["code"]) == (404, "invitation_invalid")
+    again = await api.http.post(reject, json={"token": email["token"]}, headers=guest.headers)
+    assert again.status_code == 404
+    assert (await preview(api, email["token"])).status_code == 404
+    events = (await api.call("GET", f"/workspaces/{team.ws}/audit-events", team.owner)).json()
+    assert "invitation.rejected" in [e["action"] for e in events["items"]]
+
+    # A shared link is declined by one person only: it still works for others.
+    link = (await api.invite(team.ws, team.owner, max_uses=1)).json()
+    assert (
+        await api.http.post(reject, json={"token": link["token"]}, headers=guest.headers)
+    ).status_code == 204
+    assert (await api.accept(link["token"], team.outsider)).status_code == 200
+
+    unverified = await api.person(verified=False)
+    answer = await api.http.post(reject, json={"token": "not a token"}, headers=unverified.headers)
+    assert (answer.status_code, answer.json()["code"]) == (403, "email_unverified")
+    assert (await api.http.post(reject, json={"token": email["token"]})).status_code == 401
+
+
+async def test_declining_in_the_database_counts_no_use_and_stamps_the_invitee(
+    app_sessions: Sessions, api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    guest = await api.person(f"guest-{uuid.uuid4().hex[:8]}@example.test")
+    await verify(seed, guest)
+    email = (await api.invite(team.ws, team.owner, kind="email", email=guest.email)).json()
+    hashed = token_hash(email["token"])
+    assert hashed is not None
+    context = TenantContext(user_id=guest.id, workspace_id=team.id)
+    async with tenant_session(app_sessions, context) as s:
+        await s.execute(
+            text("SELECT set_config('app.invitation_token_hash', :h, true)"), {"h": hashed.hex()}
+        )
+        await s.execute(
+            text(
+                "UPDATE workspace_invitations SET status = 'rejected', use_count = 1,"
+                " responded_by = NULL WHERE id = :id"
+            ),
+            {"id": uuid.UUID(email["id"])},
+        )
+    row = await scalar(
+        seed,
+        "SELECT status || ':' || use_count || ':' || responded_by::text"
+        " FROM qrza.workspace_invitations WHERE id = :id",
+        id=uuid.UUID(email["id"]),
+    )
+    assert row == f"rejected:0:{guest.id}"
 
 
 async def test_accepting_twice_joins_once(api: Api, team: Team, seed: AsyncEngine) -> None:

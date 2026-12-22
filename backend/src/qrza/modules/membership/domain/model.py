@@ -52,6 +52,17 @@ class IssuedInvitation:
 
 
 @dataclass(frozen=True, slots=True)
+class InvitationPreview:
+    """What the holder of a usable token may see before joining: no member data."""
+
+    workspace_name: str
+    inviter_name: str
+    role: str
+    kind: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class OwnershipTransfer:
     """An offer of a workspace's ownership from its Owner to one active member."""
 

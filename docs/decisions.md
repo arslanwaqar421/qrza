@@ -26,3 +26,16 @@ Status: not yet written into the Database Design and API Specification docs.
 - Object storage is RustFS (S3-compatible), not MinIO. The image version is
   pinned and upgraded deliberately.
 - `main` is protected: every change lands through a pull request.
+
+## 2026-12-22: Invitation endpoints
+
+- Revoking an invitation stays `POST {ws}/invitations/{id}/revoke` (it answers
+  the revoked invitation); the clients already use it. The API spec's
+  `DELETE {ws}/invitations/{id}` is not built.
+- An invitation token always travels in a POST body, never in a URL, so it stays
+  out of access logs and proxies: the preview is `POST /invitations/preview`
+  `{token}`, not `GET /invitations/preview?token=`, as for group invitations.
+- `POST {ws}/invitation-links` makes a shareable link; it is the same as
+  `POST {ws}/invitations` with `kind: link`, which still works.
+- `POST /invitations/reject` ends an email invitation for good. A link is
+  shared, so rejecting it changes nothing for anyone else.

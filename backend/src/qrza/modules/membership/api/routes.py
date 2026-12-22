@@ -20,10 +20,18 @@ the same 404 as for a workspace that does not exist):
   by itself when its target leaves or is removed. Every write is rate limited
   per user; responses are never cached.
 
-/api/v1/invitations/accept joins the workspace of a token the caller holds. It
-is rate limited per user and per client IP, and every refusal is the same
+``invitation-links`` creates a shareable link (role, expiry, optional use
+limit); it is ``invitations`` with ``kind: link``, under the same limits.
+Revoking stays ``POST .../invitations/{id}/revoke``.
+
+For the holder of a token, which always travels in a POST body, never in a URL:
+/api/v1/invitations/preview (no sign-in, rate limited per client IP) names the
+workspace, the inviter, the role and the expiry; /api/v1/invitations/accept
+joins; /api/v1/invitations/reject declines (an email invitation can no longer be
+accepted after; a shared link is left as it is). Accepting and rejecting share
+one rate limit per user and per client IP, and every refusal is the same
 response: 404 ``invitation_invalid``, or 403 ``email_unverified`` for a caller
-whose own email is not verified.
+whose own email is not verified (preview: always 404).
 """
 
 import uuid
@@ -43,10 +51,12 @@ from qrza.modules.membership.api.schemas import (
     AcceptInvitationRequest,
     ChangeRoleRequest,
     CreatedInvitationResponse,
+    CreateInvitationLinkRequest,
     CreateInvitationRequest,
     DirectoryEntryResponse,
     DirectoryResponse,
     InvitationListResponse,
+    InvitationPreviewResponse,
     InvitationResponse,
     MemberListResponse,
     MemberResponse,
@@ -66,6 +76,7 @@ from qrza.modules.membership.service import invitations, members, transfers
 from qrza.modules.tenancy.public import (
     Sessions,
     WorkspaceResponse,
+    WorkspaceScope,
     WorkspaceSession,
     workspace_response,
 )
@@ -75,6 +86,7 @@ router = APIRouter(tags=["membership"])
 # Per minute.
 ACCEPT_PER_USER = 10
 ACCEPT_PER_IP = 30
+PREVIEW_PER_IP = 30
 INVITE_PER_USER = 10
 INVITE_REVOKE_PER_USER = 60
 ROLE_CHANGE_PER_USER = 60
@@ -220,13 +232,8 @@ async def leave(scope: WorkspaceSession, request: Request) -> Response:
 # ---------------------------------------------------------------- invitations
 
 
-@router.post(
-    "/workspaces/{workspace_id}/invitations",
-    status_code=status.HTTP_201_CREATED,
-    response_model=CreatedInvitationResponse,
-)
-async def create_invitation(
-    body: CreateInvitationRequest, scope: WorkspaceSession, request: Request, response: Response
+async def _issue(
+    scope: WorkspaceScope, new: NewInvitation, request: Request, response: Response
 ) -> CreatedInvitationResponse:
     # Every attempt counts against the caller; only invitations actually created
     # count against the workspace, so nobody can use up its budget with refusals.
@@ -237,16 +244,7 @@ async def create_invitation(
     )
     reservation = await reserve(redis, per_workspace)
     try:
-        issued = await invitations.create_invitation(
-            scope,
-            NewInvitation(
-                kind=body.kind,
-                email=body.email,
-                role=body.role,
-                max_uses=body.max_uses,
-                expires_in_days=body.expires_in_days,
-            ),
-        )
+        issued = await invitations.create_invitation(scope, new)
     except MembershipError as error:
         await refund(redis, reservation)
         raise _api_error(error) from None
@@ -257,6 +255,45 @@ async def create_invitation(
     response.headers.update(NO_STORE)
     shown = _invitation(issued.invitation, datetime.now(UTC))
     return CreatedInvitationResponse(**shown.model_dump(), token=issued.token)
+
+
+@router.post(
+    "/workspaces/{workspace_id}/invitations",
+    status_code=status.HTTP_201_CREATED,
+    response_model=CreatedInvitationResponse,
+)
+async def create_invitation(
+    body: CreateInvitationRequest, scope: WorkspaceSession, request: Request, response: Response
+) -> CreatedInvitationResponse:
+    new = NewInvitation(
+        kind=body.kind,
+        email=body.email,
+        role=body.role,
+        max_uses=body.max_uses,
+        expires_in_days=body.expires_in_days,
+    )
+    return await _issue(scope, new, request, response)
+
+
+@router.post(
+    "/workspaces/{workspace_id}/invitation-links",
+    status_code=status.HTTP_201_CREATED,
+    response_model=CreatedInvitationResponse,
+)
+async def create_invitation_link(
+    body: CreateInvitationLinkRequest,
+    scope: WorkspaceSession,
+    request: Request,
+    response: Response,
+) -> CreatedInvitationResponse:
+    new = NewInvitation(
+        kind="link",
+        email=None,
+        role=body.role,
+        max_uses=body.max_uses,
+        expires_in_days=body.expires_in_days,
+    )
+    return await _issue(scope, new, request, response)
 
 
 @router.get("/workspaces/{workspace_id}/invitations", response_model=InvitationListResponse)
@@ -333,19 +370,59 @@ async def respond_to_ownership_transfer(
     return _transfer(ended)
 
 
+def _client(request: Request) -> str:
+    return client_key(request.client.host if request.client else None)
+
+
+async def _answer_limits(request: Request, user_id: uuid.UUID) -> None:
+    """Accepting and rejecting share one budget per user and per client IP."""
+    redis: Redis = request.app.state.redis
+    await enforce(
+        redis,
+        [
+            RateRule("invitation_accept:user", str(user_id), ACCEPT_PER_USER),
+            RateRule("invitation_accept:ip", _client(request), ACCEPT_PER_IP),
+        ],
+    )
+
+
+@router.post("/invitations/preview", response_model=InvitationPreviewResponse)
+async def preview_invitation(
+    body: AcceptInvitationRequest, request: Request, response: Response, sessions: Sessions
+) -> InvitationPreviewResponse:
+    redis: Redis = request.app.state.redis
+    await enforce(redis, [RateRule("invitation_preview:ip", _client(request), PREVIEW_PER_IP)])
+    response.headers.update(NO_STORE)
+    try:
+        found = await invitations.preview_invitation(sessions, body.token)
+    except MembershipError as error:
+        raise _api_error(error) from None
+    return InvitationPreviewResponse(
+        workspace_name=found.workspace_name,
+        inviter_name=found.inviter_name,
+        role=found.role,
+        kind=found.kind,
+        expires_at=found.expires_at,
+    )
+
+
+@router.post("/invitations/reject", status_code=status.HTTP_204_NO_CONTENT)
+async def reject_invitation(
+    body: AcceptInvitationRequest, request: Request, user: CurrentUser, sessions: Sessions
+) -> Response:
+    await _answer_limits(request, user.user_id)
+    try:
+        await invitations.reject_invitation(sessions, user.user_id, body.token)
+    except MembershipError as error:
+        raise _api_error(error) from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers=NO_STORE)
+
+
 @router.post("/invitations/accept", response_model=WorkspaceResponse)
 async def accept_invitation(
     body: AcceptInvitationRequest, request: Request, user: CurrentUser, sessions: Sessions
 ) -> WorkspaceResponse:
-    redis: Redis = request.app.state.redis
-    ip = client_key(request.client.host if request.client else None)
-    await enforce(
-        redis,
-        [
-            RateRule("invitation_accept:user", str(user.user_id), ACCEPT_PER_USER),
-            RateRule("invitation_accept:ip", ip, ACCEPT_PER_IP),
-        ],
-    )
+    await _answer_limits(request, user.user_id)
     try:
         workspace = await invitations.accept_invitation(sessions, user.user_id, body.token)
     except MembershipError as error:
