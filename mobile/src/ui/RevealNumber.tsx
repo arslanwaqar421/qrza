@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, AppState, StyleSheet, Text, View } from "react-native";
 
 import { ApiError, messageFor, SignedOutError } from "../api/errors";
 import type { RevealedAccount } from "../api/paymentAccounts";
@@ -21,7 +21,8 @@ function announce(message: string) {
 /**
  * "Show full number" for one payment account. The answer lives only in this
  * component's state: never stored or logged, and hidden again after a
- * minute, on "Hide", or when the screen goes away. Copying clears the
+ * minute, on "Hide", when the app goes to the background, or when the screen
+ * goes away. Copying clears the
  * clipboard a minute later. The API limits reveals (reveal_rate_limited) and
  * its refusal is shown.
  *
@@ -47,7 +48,14 @@ export function RevealNumber({
   useEffect(() => {
     if (revealed === null) return;
     const timer = setTimeout(() => setRevealed(null), REVEAL_SHOWN_MS);
-    return () => clearTimeout(timer);
+    // Timers may pause in the background, so leaving the app hides it at once.
+    const listener = AppState.addEventListener("change", (next) => {
+      if (next === "background") setRevealed(null);
+    });
+    return () => {
+      clearTimeout(timer);
+      listener.remove();
+    };
   }, [revealed]);
 
   async function show() {

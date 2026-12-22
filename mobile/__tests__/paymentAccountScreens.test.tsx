@@ -1,5 +1,5 @@
 import { act, fireEvent, renderRouter, screen, waitFor } from "expo-router/testing-library";
-import { Alert, type AlertButton } from "react-native";
+import { Alert, type AlertButton, AppState, type AppStateStatus } from "react-native";
 
 import { ApiError } from "../src/api/errors";
 import type { RequestOptions } from "../src/api/http";
@@ -41,9 +41,9 @@ jest.mock("../src/auth/confirmPassword", () => ({
   confirmPassword: (password: string) => mockConfirm(password),
 }));
 
-const mockClipboard = { setStringAsync: jest.fn(async (_value: string) => true) };
+const mockClipboard = { setStringAsync: jest.fn(async (_value: string, _options?: unknown) => true) };
 jest.mock("expo-clipboard", () => ({
-  setStringAsync: (value: string) => mockClipboard.setStringAsync(value),
+  setStringAsync: (value: string, options?: unknown) => mockClipboard.setStringAsync(value, options),
 }));
 
 const MEEZAN: PaymentProvider = {
@@ -215,12 +215,20 @@ describe("revealing a number", () => {
     await fireEvent.press(await screen.findByRole("button", { name: button }));
     expect(await screen.findByText("0000001123456702")).toBeTruthy();
     expect(screen.getByText("PK36SCBL0000001123456702")).toBeTruthy();
+    const copiedAt = Date.now();
     await fireEvent.press(screen.getByRole("button", { name: "Copy IBAN" }));
-    expect(mockClipboard.setStringAsync).toHaveBeenLastCalledWith("PK36SCBL0000001123456702");
+    expect(mockClipboard.setStringAsync).toHaveBeenLastCalledWith("PK36SCBL0000001123456702", {
+      android: { isSensitive: true },
+      ios: { localOnly: true, expiresAt: expect.any(Date) },
+    });
+    const options = mockClipboard.setStringAsync.mock.calls.at(-1)?.[1] as {
+      ios: { expiresAt: Date };
+    };
+    expect(options.ios.expiresAt.getTime() - copiedAt).toBe(CLEAR_CLIPBOARD_MS);
     await act(async () => {
       jest.advanceTimersByTime(CLEAR_CLIPBOARD_MS);
     });
-    expect(mockClipboard.setStringAsync).toHaveBeenLastCalledWith("");
+    expect(mockClipboard.setStringAsync).toHaveBeenLastCalledWith("", undefined);
     await act(async () => {
       jest.advanceTimersByTime(REVEAL_SHOWN_MS);
     });
@@ -233,6 +241,26 @@ describe("revealing a number", () => {
     await renderRouter("src/app", { initialUrl: url });
     await fireEvent.press(await screen.findByRole("button", { name: button }));
     await fireEvent.press(await screen.findByRole("button", { name: "Hide" }));
+    expect(screen.queryByText("0000001123456702")).toBeNull();
+  });
+
+  it("hides it when the app goes to the background", async () => {
+    const listeners: ((state: AppStateStatus) => void)[] = [];
+    jest.spyOn(AppState, "addEventListener").mockImplementation((_type, listener) => {
+      listeners.push(listener as (state: AppStateStatus) => void);
+      return { remove: () => undefined } as ReturnType<typeof AppState.addEventListener>;
+    });
+    serve((path) => (path === `${MINE}/a1/reveal` ? FULL : undefined), [account()]);
+    await renderRouter("src/app", { initialUrl: url });
+    await fireEvent.press(await screen.findByRole("button", { name: button }));
+    expect(await screen.findByText("0000001123456702")).toBeTruthy();
+    await act(async () => {
+      listeners.forEach((listener) => listener("inactive"));
+    });
+    expect(screen.getByText("0000001123456702")).toBeTruthy();
+    await act(async () => {
+      listeners.forEach((listener) => listener("background"));
+    });
     expect(screen.queryByText("0000001123456702")).toBeNull();
   });
 

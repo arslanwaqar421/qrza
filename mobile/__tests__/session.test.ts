@@ -738,6 +738,12 @@ describe("Session", () => {
   });
 });
 
+async function waitForCall(calls: Call[], path: string, count: number): Promise<void> {
+  for (let i = 0; i < 50 && calls.filter((c) => c.path === path).length < count; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
 describe("Session.reauthenticate", () => {
   function signedIn(onLogin: (n: number) => unknown = (n) => ({ ...tokens(n), user })) {
     let logins = 0;
@@ -808,6 +814,96 @@ describe("Session.reauthenticate", () => {
     expect(calls.filter((c) => c.path === "/auth/logout").map((c) => c.options.accessToken)).toContain(
       "access-2",
     );
+  });
+
+  it("an old-session request refused after reauthenticate doesn't sign out and doesn't hang", async () => {
+    const answer = gate();
+    let logins = 0;
+    const { session, calls } = setup(async ({ path, options }) => {
+      if (path === "/auth/login") {
+        logins += 1;
+        return { ...tokens(logins), user };
+      }
+      if (path === "/auth/logout") return undefined;
+      if (path === "/me") {
+        if (options.accessToken === "access-1") {
+          // Still out while the sign-in is replaced, then refused: that session ended.
+          await answer.promise;
+          throw unauthenticated();
+        }
+        return profile;
+      }
+      throw new Error(`unexpected ${path}`);
+    });
+    await session.signIn("a@example.com", "pw");
+    const read = session.authorized("/me");
+    await session.reauthenticate("pw");
+    answer.release();
+    await expect(read).resolves.toEqual(profile);
+    expect(session.getState().status).toBe("signedIn");
+    expect(calls.filter((c) => c.path === "/me").map((c) => c.options.accessToken)).toEqual([
+      "access-1",
+      "access-2",
+    ]);
+  });
+
+  it("an old-session request waiting on a refresh during reauthenticate uses the new sign-in", async () => {
+    const refreshed = gate();
+    let logins = 0;
+    const { session, advance, calls } = setup(async ({ path, options }) => {
+      if (path === "/auth/login") {
+        logins += 1;
+        return { ...tokens(logins), user };
+      }
+      if (path === "/auth/refresh") {
+        await refreshed.promise;
+        throw new ApiError(401, "invalid_refresh_token", null);
+      }
+      if (path === "/auth/logout") return undefined;
+      if (path === "/me") return { ...profile, token: options.accessToken };
+      throw new Error(`unexpected ${path}`);
+    });
+    await session.signIn("a@example.com", "pw");
+    advance(900_000);
+    const read = session.authorized("/me");
+    await Promise.resolve();
+    await session.reauthenticate("pw");
+    refreshed.release();
+    await expect(read).resolves.toMatchObject({ token: "access-2" });
+    expect(session.getState().status).toBe("signedIn");
+    expect(calls.some((c) => c.path === "/auth/refresh")).toBe(true);
+  });
+
+  it("still ends the replaced sign-in when a sign-out lands while the new one begins", async () => {
+    const written = gate();
+    let logins = 0;
+    let writes = 0;
+    const { session, store, calls } = setup(({ path }) => {
+      if (path === "/auth/login") {
+        logins += 1;
+        return { ...tokens(logins), user };
+      }
+      if (path === "/auth/logout") return undefined;
+      throw new Error(`unexpected ${path}`);
+    });
+    const write = store.writeRefreshToken;
+    store.writeRefreshToken = async (token: string) => {
+      writes += 1;
+      if (writes === 2) await written.promise;
+      await write(token);
+    };
+    await session.signIn("a@example.com", "pw");
+    const pending = session.reauthenticate("pw");
+    await waitForCall(calls, "/auth/login", 2);
+    // The sign-out's store clear queues behind the write it interrupts.
+    const out = session.signOut();
+    written.release();
+    await out;
+    await expect(pending).rejects.toBeInstanceOf(SignedOutError);
+    await session.lastRevoke;
+    expect(session.getState()).toEqual({ status: "signedOut" });
+    const revoked = calls.filter((c) => c.path === "/auth/logout").map((c) => c.options.accessToken);
+    expect(revoked).toEqual(expect.arrayContaining(["access-1", "access-2"]));
   });
 
   it("refuses without a signed-in person with an email", async () => {
