@@ -24,18 +24,33 @@ export function useGroup(): GroupState {
   return state;
 }
 
-/** True when the current user may change the group (never through oversight). */
+/**
+ * True when the current user may change the group (never through oversight). A
+ * creator demoted to Viewer still shows as a manager, but the server refuses them.
+ */
 export function useCanManageGroup(): boolean {
   const { workspace } = useWorkspace();
   const { group, oversight } = useGroup();
-  return !oversight && group.is_manager && group.status === "active" && workspace.status === "active";
+  return (
+    !oversight &&
+    group.is_manager &&
+    group.status === "active" &&
+    workspace.status === "active" &&
+    workspace.role !== "viewer"
+  );
 }
 
 /** True when the current user may restore the archived group (never through oversight). */
 export function useCanRestoreGroup(): boolean {
   const { workspace } = useWorkspace();
   const { group, oversight } = useGroup();
-  return !oversight && group.is_manager && group.status === "archived" && workspace.status === "active";
+  return (
+    !oversight &&
+    group.is_manager &&
+    group.status === "archived" &&
+    workspace.status === "active" &&
+    workspace.role !== "viewer"
+  );
 }
 
 /** True when the current user may record expenses in the group (never through oversight). */

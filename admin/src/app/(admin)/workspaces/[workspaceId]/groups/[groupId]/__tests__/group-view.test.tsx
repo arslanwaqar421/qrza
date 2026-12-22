@@ -109,6 +109,18 @@ describe("group view", () => {
     expect(screen.queryByRole("button", { name: "Restore group" })).toBeNull();
   });
 
+  it("offers a Viewer who created the group neither editing nor restore", async () => {
+    stubFetch({ [`GET ${URL_BASE}`]: () => Response.json(group()) });
+    renderAs(workspace({ role: "viewer" }));
+    await screen.findByRole("heading", { name: /Hunza trip/ });
+    expect(screen.queryByRole("form", { name: "Group details" })).toBeNull();
+    cleanup();
+    stubFetch({ [`GET ${URL_BASE}`]: () => Response.json(group({ status: "archived" })) });
+    renderAs(workspace({ role: "viewer" }));
+    await screen.findByRole("heading", { name: /Hunza trip/ });
+    expect(screen.queryByRole("button", { name: "Restore group" })).toBeNull();
+  });
+
   it("offers no restore in an archived workspace", async () => {
     stubFetch({ [`GET ${URL_BASE}`]: () => Response.json(group({ status: "archived" })) });
     renderAs(workspace({ role: "owner", status: "archived" }));
