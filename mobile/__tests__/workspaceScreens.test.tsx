@@ -313,6 +313,51 @@ describe("workspace settings", () => {
     ]);
   });
 
+  it("stops sending the currency once it gets locked mid-edit", async () => {
+    let locked = false;
+    serve([flat], (path, options) => {
+      if (path === "/workspaces/w1" && !options.method) {
+        return locked ? { ...flat, name: "Flat 5C", currency_locked: true } : flat;
+      }
+      if (path === "/workspaces/w1" && options.method === "PATCH") return { ...flat, name: "Flat 5C" };
+      if (path === "/workspaces/w1/settings" && options.method === "PATCH") {
+        const body = options.body as Record<string, unknown>;
+        if ("base_currency" in body) {
+          locked = true;
+          throw new ApiError(409, "currency_locked", "detail");
+        }
+        return { ...flat, name: "Flat 5C", currency_locked: true, settlement_policy: "recipient_confirmation" };
+      }
+      return undefined;
+    });
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/settings" });
+    const name = await screen.findByLabelText("Name");
+    await waitFor(() => expect(name.props.value).toBe("Flat 4B"));
+    await fireEvent.changeText(name, "Flat 5C");
+    await fireEvent.press(screen.getByRole("radio", { name: "USD" }));
+    await fireEvent.press(screen.getByRole("radio", { name: "Recipient confirms" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Save changes" }));
+    expect(
+      await screen.findByText("The currency can't change once the workspace has expenses."),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByRole("radio", { name: "PKR" }).props.accessibilityState).toMatchObject({
+        checked: true,
+        disabled: true,
+      }),
+    );
+    mockSession.authorized.mockClear();
+    await fireEvent.press(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/settings", {
+        method: "PATCH",
+        body: { settlement_policy: "recipient_confirmation" },
+      }),
+    );
+    const patches = mockSession.authorized.mock.calls.filter(([, o]) => o?.method === "PATCH");
+    expect(patches).toHaveLength(1);
+  });
+
   it("does not let a locked currency change", async () => {
     serve([{ ...flat, currency_locked: true }]);
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/settings" });

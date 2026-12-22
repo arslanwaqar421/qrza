@@ -35,7 +35,10 @@ export function changesFrom(
   const description = form.description.trim();
   if (name !== workspace.name) details.name = name;
   if (description !== (workspace.description ?? "")) details.description = description || null;
-  if (form.currency !== workspace.base_currency) settings.base_currency = form.currency;
+  // A locked currency can't change; the form may still hold an older pick.
+  if (!workspace.currency_locked && form.currency !== workspace.base_currency) {
+    settings.base_currency = form.currency;
+  }
   if (form.policy !== workspace.settlement_policy) settings.settlement_policy = form.policy;
   return { details, settings };
 }

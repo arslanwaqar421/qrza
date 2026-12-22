@@ -94,6 +94,12 @@ export default function AddPeople() {
               autoCorrect={false}
               maxLength={DIRECTORY_SEARCH_MAX}
             />
+            {/* The list shown is for an earlier search until the new answer comes. */}
+            {query.loading && data.searched !== searched ? (
+              <Text style={styles.muted} accessibilityLiveRegion="polite">
+                Searching…
+              </Text>
+            ) : null}
             {data.candidates.length === 0 ? (
               <Text style={styles.muted}>
                 {data.searched

@@ -167,7 +167,8 @@ export default function WorkspaceSettings() {
             <Choice
               label="Currency"
               options={CURRENCY_OPTIONS}
-              value={currency}
+              // Once locked (also mid-edit), show the currency the workspace keeps.
+              value={workspace.currency_locked ? workspace.base_currency : currency}
               onChange={setCurrency}
               disabled={busy !== null || workspace.currency_locked}
             />

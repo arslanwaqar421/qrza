@@ -260,13 +260,15 @@ describe("group people and balances", () => {
 
 describe("adding people", () => {
   it("searches the workspace directory by name", async () => {
+    let answer: (page: unknown) => void = () => {};
+    const nobody = new Promise((resolve) => {
+      answer = resolve;
+    });
     serve(trip, (path, options) => {
       if (path === "/workspaces/w1/directory" && options.query?.q === "zara") {
         return { items: [{ id: "u9", display_name: "Zara", role: "viewer" }], next_offset: null };
       }
-      if (path === "/workspaces/w1/directory" && options.query?.q === "nobody") {
-        return { items: [], next_offset: null };
-      }
+      if (path === "/workspaces/w1/directory" && options.query?.q === "nobody") return nobody;
       return undefined;
     });
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/add-people" });
@@ -280,7 +282,11 @@ describe("adding people", () => {
     });
     await fireEvent.changeText(search, "nobody");
     await fireEvent(search, "submitEditing");
+    expect(await screen.findByText("Searching…")).toBeTruthy();
+    expect(screen.getByText("Zara")).toBeTruthy();
+    await act(async () => answer({ items: [], next_offset: null }));
     expect(await screen.findByText("No one else matches that name.")).toBeTruthy();
+    expect(screen.queryByText("Searching…")).toBeNull();
   });
 
   it("offers only workspace members not yet in the group, and adds one", async () => {

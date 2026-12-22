@@ -71,6 +71,13 @@ describe("changesFrom", () => {
     ).toEqual({ details: { name: "Flat 5C", description: null }, settings: {} });
   });
 
+  it("never sends a locked currency", () => {
+    expect(changesFrom({ ...workspace, currency_locked: true }, { ...same, currency: "USD" })).toEqual({
+      details: {},
+      settings: {},
+    });
+  });
+
   it("picks up currency and payment changes", () => {
     expect(changesFrom(workspace, { ...same, currency: "USD", policy: "recipient_confirmation" })).toEqual(
       { details: {}, settings: { base_currency: "USD", settlement_policy: "recipient_confirmation" } },
