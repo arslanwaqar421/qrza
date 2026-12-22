@@ -36,3 +36,23 @@ class InvalidSingleUseTokenError(AuthError):
 
 class WrongCurrentPasswordError(AuthError):
     """The current password given to change it is wrong, or the account has none."""
+
+
+class InvalidIdTokenError(AuthError):
+    """A provider sign-in that cannot be trusted: a bad signature, audience, issuer
+    or expiry, a nonce or state that is unknown, used or does not match, or a code
+    the provider refused. One fixed response, whatever the cause."""
+
+
+class SignInProviderUnavailableError(AuthError):
+    """The provider (its keys or token endpoint) or the store of nonces and states
+    could not be reached; the caller should retry shortly."""
+
+
+class ProviderEmailNotVerifiedError(AuthError):
+    """A new account from a provider whose email is missing or not verified there."""
+
+
+class AccountExistsLinkRequiredError(AuthError):
+    """The provider's verified email already has an account: never merged silently.
+    The user signs in to it and links the provider from settings."""

@@ -47,9 +47,10 @@ async def insert_user(
     session: AsyncSession,
     user_id: uuid.UUID,
     email: str,
-    password_hash: str,
+    password_hash: str | None,
     display_name: str,
 ) -> None:
+    """The context user's row; no password hash for an account made with a provider."""
     await session.execute(
         text(
             "INSERT INTO users (id, email, password_hash, display_name)"

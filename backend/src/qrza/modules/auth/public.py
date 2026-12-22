@@ -6,7 +6,8 @@ Other modules may import only from this file, never from auth.api, .service,
 The caller's own profile is read only here (``get_own_profile``), one type and
 one query for sign-in, token checks and GET /me. ``signed_in_recently`` tells
 whether the caller's session began with a sign-in a few minutes ago, for reads
-that need re-authentication.
+that need re-authentication. ``google_sign_in`` builds Google sign-in from the
+settings (None when it is off) for ``app.state.google``.
 """
 
 from qrza.modules.auth.api.dependencies import CurrentUser, require_user
@@ -14,6 +15,7 @@ from qrza.modules.auth.api.routes import router
 from qrza.modules.auth.domain.model import AuthenticatedUser
 from qrza.modules.auth.repo.accounts import OwnProfile
 from qrza.modules.auth.service.accounts import get_own_profile, signed_in_recently
+from qrza.modules.auth.service.google import from_settings as google_sign_in
 from qrza.modules.auth.service.passwords import PasswordWork
 
 __all__ = [
@@ -22,6 +24,7 @@ __all__ = [
     "OwnProfile",
     "PasswordWork",
     "get_own_profile",
+    "google_sign_in",
     "require_user",
     "router",
     "signed_in_recently",

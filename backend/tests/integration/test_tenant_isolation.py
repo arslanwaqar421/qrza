@@ -170,6 +170,10 @@ DEFINER_EXECUTE = {
         "Email verification and password reset: the active user a live single-use token"
         " the caller holds belongs to, before any user is known; nothing else about it."
     ),
+    "app.auth_identity_owner": (
+        "Google sign-in: the user a linked identity of a provider and subject belongs to,"
+        " before any user is known; nothing else about it."
+    ),
     "app.due_recurring_expenses": (
         "The scheduler, before any user is known: the id, workspace and creator of each"
         " active recurring expense due by today; read-only, no other column. Each one is"
@@ -207,6 +211,7 @@ NOT_FOR_REPORTS = {
     "app.auth_user_for_login",
     "app.auth_session_for_refresh",
     "app.auth_token_owner",
+    "app.auth_identity_owner",
     "app.due_recurring_expenses",
     "app.recurring_workspace_full",
 }

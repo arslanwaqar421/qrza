@@ -109,6 +109,12 @@ defaults to `local`. Staging and production also need, among others:
   to `https://exp.host/--/api/v2/push/send` and must be https when deployed;
   `QRZA_EXPO_ACCESS_TOKEN` is optional, needed only if the Expo project
   requires access tokens for push.
+- Google sign-in (off when unset): `QRZA_GOOGLE_CLIENT_IDS`, the OAuth client
+  IDs (comma separated) whose ID tokens the apps may send. For the admin web's
+  code flow, `QRZA_GOOGLE_WEB_CLIENT_ID`, `QRZA_GOOGLE_WEB_CLIENT_SECRET` and
+  `QRZA_GOOGLE_WEB_REDIRECT_URI` (https when deployed), all three or none. The
+  API fetches Google's public keys from `https://www.googleapis.com` and
+  exchanges codes at `https://oauth2.googleapis.com`.
 
 Optional: `QRZA_PASSWORD_HASH_CONCURRENCY` (default 4 per process) and
 `QRZA_PASSWORD_HASH_WAIT_SECONDS` (default 5) bound password hashing; past the

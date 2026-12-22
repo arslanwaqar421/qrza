@@ -23,6 +23,13 @@ REFRESH_TOKEN_MAX_LENGTH = 128
 SINGLE_USE_TOKEN_MIN_LENGTH = 20
 SINGLE_USE_TOKEN_MAX_LENGTH = 128
 SINGLE_USE_TOKEN_PATTERN = r"^[A-Za-z0-9_-]+$"  # noqa: S105 - a format, not a secret
+# Nonces and states this server issues are 43 base64url characters, like the
+# single-use tokens.
+OAUTH_VALUE_MIN_LENGTH = SINGLE_USE_TOKEN_MIN_LENGTH
+OAUTH_VALUE_MAX_LENGTH = SINGLE_USE_TOKEN_MAX_LENGTH
+# Google's ID tokens are one to two kilobytes.
+ID_TOKEN_MAX_LENGTH = 4096
+AUTHORIZATION_CODE_MAX_LENGTH = 2048
 # NFKC can expand one character up to 18 times (U+FDFA), so input longer than
 # this is refused before it is normalised: the length rules run only afterwards.
 PASSWORD_RAW_MAX_LENGTH = 4 * PASSWORD_MAX_LENGTH
@@ -153,6 +160,20 @@ class ChangePasswordRequest(_Body):
     _normalise_password = field_validator("current_password", "new_password", mode="before")(
         _normalise_password
     )
+
+
+class OAuthSignInRequest(_Body):
+    id_token: str = Field(min_length=1, max_length=ID_TOKEN_MAX_LENGTH)
+    nonce: str = Field(
+        min_length=OAUTH_VALUE_MIN_LENGTH,
+        max_length=OAUTH_VALUE_MAX_LENGTH,
+        pattern=SINGLE_USE_TOKEN_PATTERN,
+    )
+
+
+class OAuthNonceResponse(BaseModel):
+    nonce: str
+    expires_at: datetime
 
 
 class TokenResponse(BaseModel):

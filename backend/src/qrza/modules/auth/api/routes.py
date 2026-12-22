@@ -1,5 +1,5 @@
-"""/api/v1/auth: sign-up, sign-in, token refresh, sign-out, email verification,
-password reset and change, and the public signing keys.
+"""/api/v1/auth: sign-up, sign-in (password or Google), token refresh, sign-out,
+email verification, password reset and change, and the public signing keys.
 
 Sign-up, sign-in and refresh are rate limited per client IP (every attempt
 counts), and sign-in also per email from one client IP (tight) and per email from
@@ -18,13 +18,21 @@ Changing the password needs the current one (every attempt counts against a
 per-user limit) and ends every other sign-in; the caller's own access token
 stops working too, so the client refreshes it with its refresh token, which
 stays valid. The JWK Set is public and may be cached for a few minutes.
+
+Google sign-in (``/oauth/{provider}``, only ``google`` for now): every failure to
+trust the provider's answer (token, nonce, state or code) gets the same 401. A
+verified Google email that already has an account gets 409
+``account_exists_link_required``, never a silent merge. The admin web's callback
+is called by its server, which keeps the tokens in its own cookies, so it answers
+the token pair like the app's sign-in (docs/decisions.md).
 """
 
+from collections.abc import Awaitable
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, status
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response, status
+from fastapi.responses import JSONResponse, RedirectResponse
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -45,10 +53,16 @@ from qrza.modules.auth.api.dependencies import (
     unauthenticated,
 )
 from qrza.modules.auth.api.schemas import (
+    AUTHORIZATION_CODE_MAX_LENGTH,
+    OAUTH_VALUE_MAX_LENGTH,
+    OAUTH_VALUE_MIN_LENGTH,
+    SINGLE_USE_TOKEN_PATTERN,
     AccountResponse,
     ChangePasswordRequest,
     ForgotPasswordRequest,
     LoginRequest,
+    OAuthNonceResponse,
+    OAuthSignInRequest,
     RefreshRequest,
     RegisterRequest,
     ResetPasswordRequest,
@@ -57,16 +71,21 @@ from qrza.modules.auth.api.schemas import (
     VerifyEmailRequest,
 )
 from qrza.modules.auth.domain.errors import (
+    AccountExistsLinkRequiredError,
     EmailTakenError,
     InvalidCredentialsError,
+    InvalidIdTokenError,
     InvalidRefreshTokenError,
     InvalidSingleUseTokenError,
     NotAuthenticatedError,
     PasswordHashingBusyError,
+    ProviderEmailNotVerifiedError,
+    SignInProviderUnavailableError,
     WrongCurrentPasswordError,
 )
 from qrza.modules.auth.domain.model import SignedIn, TokenPair
-from qrza.modules.auth.service import accounts, verification
+from qrza.modules.auth.service import accounts, oauth, verification
+from qrza.modules.auth.service.google import GoogleSignIn
 from qrza.modules.auth.service.passwords import PasswordWork
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -90,6 +109,9 @@ VERIFY_PER_IP = 10
 # cannot be guessed through it faster than through sign-in.
 PASSWORD_CHANGE_PER_USER = 5
 PASSWORD_CHANGE_PER_USER_HOURLY = 20
+# Google sign-in, per IP: asking for a nonce, signing in with an ID token, and
+# the web's start and finish, each.
+OAUTH_PER_IP = 30
 # Clients and proxies may keep the JWK Set this long (seconds); a rotation keeps
 # the previous key verifying far longer than this.
 JWKS_MAX_AGE = 300
@@ -255,6 +277,135 @@ async def refresh(
         raise _invalid_refresh_token() from None
     response.headers.update(NO_STORE)
     return _token_response(pair)
+
+
+def _google(request: Request, provider: str, *, web: bool = False) -> GoogleSignIn:
+    """The provider's sign-in, or 404 when it is unknown or not configured."""
+    google: GoogleSignIn | None = request.app.state.google
+    if provider != "google" or google is None or (web and google.web is None):
+        raise ApiError(404, "oauth_provider_not_found", "This sign-in provider is not available.")
+    return google
+
+
+async def _provider_sign_in(
+    response: Response, signing_in: Awaitable[tuple[SignedIn, bool]]
+) -> SignInResponse:
+    """Answer a provider sign-in: 201 for a new account, else 200."""
+    try:
+        signed_in, created = await signing_in
+    except (InvalidIdTokenError, InvalidCredentialsError):
+        raise ApiError(
+            401, "oauth_failed", "Sign-in with the provider failed. Try again."
+        ) from None
+    except ProviderEmailNotVerifiedError:
+        raise ApiError(
+            403, "email_not_verified", "The provider has not verified this email."
+        ) from None
+    except AccountExistsLinkRequiredError:
+        raise ApiError(
+            409,
+            "account_exists_link_required",
+            "An account with this email exists. Sign in to it, then link this provider"
+            " from settings.",
+        ) from None
+    except SignInProviderUnavailableError:
+        raise _busy() from None
+    response.headers.update(NO_STORE)
+    if created:
+        response.status_code = status.HTTP_201_CREATED
+    return _sign_in_response(signed_in)
+
+
+@router.post("/oauth/nonce", response_model=OAuthNonceResponse)
+async def oauth_nonce(*, request: Request, response: Response, ip: ClientIp) -> OAuthNonceResponse:
+    redis = _redis(request)
+    await enforce(redis, [RateRule("oauth_nonce:ip", ip, OAUTH_PER_IP)])
+    try:
+        nonce, expires_at = await oauth.issue_nonce(redis)
+    except SignInProviderUnavailableError:
+        raise _busy() from None
+    response.headers.update(NO_STORE)
+    return OAuthNonceResponse(nonce=nonce, expires_at=expires_at)
+
+
+@router.post(
+    "/oauth/{provider}",
+    response_model=SignInResponse,
+    responses={201: {"model": SignInResponse, "description": "A new account"}},
+)
+async def oauth_sign_in(
+    *,
+    provider: str,
+    body: OAuthSignInRequest,
+    request: Request,
+    response: Response,
+    sessions: Sessions,
+    keys: Keys,
+    client: Client,
+    ip: ClientIp,
+) -> SignInResponse:
+    google = _google(request, provider)
+    redis = _redis(request)
+    await enforce(redis, [RateRule("oauth_sign_in:ip", ip, OAUTH_PER_IP)])
+    return await _provider_sign_in(
+        response,
+        oauth.sign_in_with_id_token(
+            sessions,
+            keys,
+            redis,
+            google,
+            id_token=body.id_token,
+            nonce=body.nonce,
+            client=client,
+        ),
+    )
+
+
+@router.get("/oauth/{provider}/authorize", status_code=status.HTTP_302_FOUND)
+async def oauth_authorize(*, provider: str, request: Request, ip: ClientIp) -> Response:
+    google = _google(request, provider, web=True)
+    redis = _redis(request)
+    await enforce(redis, [RateRule("oauth_authorize:ip", ip, OAUTH_PER_IP)])
+    try:
+        url = await oauth.start_web_sign_in(redis, google)
+    except SignInProviderUnavailableError:
+        raise _busy() from None
+    return RedirectResponse(url, status_code=status.HTTP_302_FOUND, headers=NO_STORE)
+
+
+@router.get(
+    "/oauth/{provider}/callback",
+    response_model=SignInResponse,
+    responses={201: {"model": SignInResponse, "description": "A new account"}},
+)
+async def oauth_callback(
+    *,
+    provider: str,
+    code: Annotated[str, Query(min_length=1, max_length=AUTHORIZATION_CODE_MAX_LENGTH)],
+    state: Annotated[
+        str,
+        Query(
+            min_length=OAUTH_VALUE_MIN_LENGTH,
+            max_length=OAUTH_VALUE_MAX_LENGTH,
+            pattern=SINGLE_USE_TOKEN_PATTERN,
+        ),
+    ],
+    request: Request,
+    response: Response,
+    sessions: Sessions,
+    keys: Keys,
+    client: Client,
+    ip: ClientIp,
+) -> SignInResponse:
+    google = _google(request, provider, web=True)
+    redis = _redis(request)
+    await enforce(redis, [RateRule("oauth_callback:ip", ip, OAUTH_PER_IP)])
+    return await _provider_sign_in(
+        response,
+        oauth.finish_web_sign_in(
+            sessions, keys, redis, google, code=code, state=state, client=client
+        ),
+    )
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)

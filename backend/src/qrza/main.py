@@ -26,7 +26,7 @@ from qrza.health.api import router as health_router
 from qrza.modules.attachments.public import CeleryCheckQueue
 from qrza.modules.attachments.public import router as attachments_router
 from qrza.modules.audit.public import router as audit_router
-from qrza.modules.auth.public import PasswordWork
+from qrza.modules.auth.public import PasswordWork, google_sign_in
 from qrza.modules.auth.public import router as auth_router
 from qrza.modules.comments.public import router as comments_router
 from qrza.modules.debts.http import router as debts_router
@@ -67,7 +67,7 @@ def signing_keys(settings: Settings) -> SigningKeys:
     return generate_signing_keys()
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 - wires every module
     settings = settings or get_settings()
     configure_logging(settings)
     log = get_logger("qrza")
@@ -106,6 +106,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.password_hash_concurrency, settings.password_hash_wait_seconds
         )
         app.state.mailer = mailer
+        app.state.google = google_sign_in(settings)
         app.state.file_storage = S3ObjectStorage.from_settings(settings)
         app.state.upload_checks = CeleryCheckQueue(producer)
         app.state.export_builds = CeleryExportQueue(producer)
