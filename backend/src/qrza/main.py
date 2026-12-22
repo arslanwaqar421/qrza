@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
 from qrza.core.body_limit import BodySizeLimitMiddleware
+from qrza.core.client_version import UPDATE_HEADER, ClientVersionMiddleware
 from qrza.core.config import Environment, Settings, get_settings
 from qrza.core.db import assert_role_respects_rls, create_engine, create_session_factory
 from qrza.core.errors import UnhandledErrorMiddleware, register_error_handlers
@@ -136,10 +137,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Request-ID", "ETag"],
+        expose_headers=["X-Request-ID", "ETag", UPDATE_HEADER],
     )
     # Inside RequestIdMiddleware, so a 500 carries the request id.
     app.add_middleware(UnhandledErrorMiddleware)
+    # Outside UnhandledErrorMiddleware, so the client is on its log line too.
+    app.add_middleware(ClientVersionMiddleware, minimum_versions=settings.client_minimum_versions)
     app.add_middleware(RequestIdMiddleware)
     register_error_handlers(app)
     app.state.signing_keys = keys

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
+import packageJson from "../../../../package.json";
+
 import * as proxy from "@/app/api/bff/[...path]/route";
 import { POST as login } from "@/app/api/session/login/route";
 import { POST as logout } from "@/app/api/session/logout/route";
@@ -239,6 +241,13 @@ describe("/api/bff proxy", () => {
     expect(`${call.method} ${call.path}`).toBe("GET /api/v1/workspaces?limit=10");
     expect(authHeader(call.init)).toBe("Bearer access-1");
     expect(new Headers(call.init.headers).get("cookie")).toBeNull();
+    expect(new Headers(call.init.headers).get("x-client")).toBe(`admin-web/${packageJson.version}`);
+  });
+
+  it("says which client it is on sign-in too", async () => {
+    const api = mockApi(() => json(200, { ...PAIR, user: USER }));
+    await signIn();
+    expect(new Headers(api.requests[0].init.headers).get("x-client")).toMatch(/^admin-web\/\d+\.\d+\.\d+$/);
   });
 
   it("refreshes once on a 401 and retries", async () => {

@@ -1,6 +1,14 @@
 import type { NextRequest } from "next/server";
 
+import packageJson from "../../../package.json";
 import { apiBaseUrl, forwardClientIp } from "./config";
+
+/**
+ * Which app this is, for the API (API spec 1.4): `admin-web/<version>`, from
+ * the admin's package.json. The API logs it and can tell an outdated client
+ * to update.
+ */
+export const X_CLIENT = `admin-web/${packageJson.version}`;
 
 /** How long the admin server waits for the API before giving up. */
 export const TIMEOUT_MS = 15_000;
@@ -23,7 +31,7 @@ export interface BackendCall {
 
 /** One call to the QRZA API. Never logs, and never follows redirects. */
 export async function callBackend(call: BackendCall): Promise<Response> {
-  const headers = new Headers({ Accept: "application/json" });
+  const headers = new Headers({ Accept: "application/json", "X-Client": X_CLIENT });
   if (call.accessToken) headers.set("Authorization", `Bearer ${call.accessToken}`);
   if (call.body !== undefined) headers.set("Content-Type", call.contentType ?? "application/json");
   if (call.ifMatch) headers.set("If-Match", call.ifMatch);

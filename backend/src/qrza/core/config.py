@@ -20,6 +20,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from redis.connection import parse_url
 from sqlalchemy.engine import make_url
 
+from qrza.core.client_version import PLATFORMS, Version, parse_version
 from qrza.core.signing_keys import SigningKeyError, load_configured_keys
 
 LOCAL_APP_DB_PASSWORD = "qrza-app-local"  # noqa: S105 - local placeholder, rejected in production
@@ -186,6 +187,11 @@ class Settings(BaseSettings):
     # the client address is the TCP peer. Never "*".
     trusted_proxy_ips: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
+    # The oldest app versions that need no update, per X-Client platform, as
+    # "ios=1.4.0,android=1.4.0,admin-web=1.0.0". Older clients get
+    # X-Client-Update: recommended on every response; nothing is refused.
+    client_minimum_versions: Annotated[dict[str, Version], NoDecode] = Field(default_factory=dict)
+
     # Argon2 hashing runs in worker threads; at most this many at once per process.
     # A request that cannot get a slot within password_hash_wait_seconds gets 503,
     # so a burst of sign-ins cannot starve the thread pool everything else uses.
@@ -276,6 +282,25 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
         return value
+
+    @field_validator("client_minimum_versions", mode="before")
+    @classmethod
+    def _client_versions(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        found: dict[str, Version] = {}
+        for item in value.split(","):
+            if not item.strip():
+                continue
+            platform, _, text = item.strip().partition("=")
+            version = parse_version(text.strip())
+            if platform.strip() not in PLATFORMS or version is None:
+                raise ValueError(
+                    "client_minimum_versions takes platform=major.minor.patch items,"
+                    " for platforms ios, android and admin-web"
+                )
+            found[platform.strip()] = version
+        return found
 
     @field_validator("trusted_proxy_ips")
     @classmethod

@@ -16,6 +16,7 @@ import { Notice } from "../../ui/Notice";
 import { Row } from "../../ui/Row";
 import { Screen } from "../../ui/Screen";
 import { colors, space } from "../../ui/theme";
+import { UpdateBanner } from "../../ui/UpdateBanner";
 import { VerifyEmailBanner } from "../../ui/VerifyEmailBanner";
 
 export default function Home() {
@@ -61,6 +62,7 @@ export default function Home() {
         }}
       />
       <Text style={styles.title}>Salaam, {name}</Text>
+      <UpdateBanner />
       {firstRun ? <Welcome /> : null}
       {unverifiedEmail ? <VerifyEmailBanner email={unverifiedEmail} /> : null}
       <Text style={styles.heading}>Your workspaces</Text>

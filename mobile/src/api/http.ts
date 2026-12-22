@@ -1,7 +1,8 @@
 /**
  * The one place the app talks HTTP to the QRZA API.
  *
- * - Every request has a timeout and goes to API_URL + /api/v1.
+ * - Every request has a timeout and goes to API_URL + /api/v1, and says which
+ *   app sent it (X-Client); an answer recommending an update is noted.
  * - JSON in, JSON out; Problem Details answers become ApiError, a success
  *   whose body is not JSON becomes ApiError "bad_response", anything that never
  *   answered in full (offline, timeout, a broken body) becomes NetworkError,
@@ -10,6 +11,7 @@
  */
 
 import { API_URL } from "../config";
+import { noteClientUpdate, X_CLIENT } from "./client";
 import { AbortedError, ApiError, type FieldError, NetworkError } from "./errors";
 
 export const API_PREFIX = "/api/v1";
@@ -100,6 +102,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   if (options.accessToken) headers.Authorization = `Bearer ${options.accessToken}`;
   if (options.ifMatch !== undefined) headers["If-Match"] = options.ifMatch;
   if (options.idempotencyKey !== undefined) headers["Idempotency-Key"] = options.idempotencyKey;
+  if (X_CLIENT !== null) headers["X-Client"] = X_CLIENT;
 
   let response: Response;
   let text: string;
@@ -120,6 +123,8 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", onAbort);
   }
+
+  noteClientUpdate(response.headers.get("x-client-update"));
 
   // 204, and a 202 "accepted" that carries no body (mails sent in the
   // background), are answers with nothing to read.
