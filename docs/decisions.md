@@ -27,6 +27,62 @@ Status: not yet written into the Database Design and API Specification docs.
   pinned and upgraded deliberately.
 - `main` is protected: every change lands through a pull request.
 
+## 2026-12-21: Spec proposals approved by Arslan
+
+Arslan signed off the open-decision sections of all three specs (SAD section 11
+items 1 to 12, Database Design section 11, API Specification section 12). These
+proposals are settled. Where an entry dated elsewhere in this file says
+otherwise, that entry wins; the overrides are noted below.
+
+1. **Roles.** The permission matrix in API Specification section 3.2. Admin can
+   do everything except transfer ownership, archive the workspace or change the
+   Owner's role. Viewer is read-only and can never reveal a payment account.
+2. **Private groups.** Oversight is off by default. Only the Owner turns it on
+   (workspace settings). Then Owners and Admins can read, but not change, groups
+   they are not in, and every such read is audited.
+3. **Leaving with open balances.** Blocked with `member_has_open_balances` until
+   balances are zero. Who may write off a remaining balance is set by the
+   2026-12-17 ledger rules: a group Owner.
+4. **Several payers.** Each debtor's negative net is spread across creditors in
+   proportion to each creditor's positive net, rounded by largest remainder
+   (also in the 2026-12-17 ledger rules).
+5. **Pending settlements.** The recipient can reject one; there is no
+   auto-expiry. Who can cancel is set by the 2026-12-17 ledger rules: only the
+   person who recorded it.
+6. **Account validation.** Pakistani IBAN: 24 characters, `PK`, 2 check digits,
+   4-letter bank code, 16 digits, mod-97 check, bank code matching the provider.
+   Mobile wallets: the 11-digit number `03XXXXXXXXX`. Other banks: the
+   provider's own pattern.
+7. **Currency.** A workspace's base currency can change until its first expense,
+   then it is locked. A different currency needs a new workspace.
+8. **Payment account protection.** Numbers are encrypted in the application
+   (AES-256-GCM), with a blind index to catch duplicates and the last 4 digits in
+   plain text for masking. Responses are masked; full numbers come only from an
+   audited reveal, limited to 10 an hour per caller. As built, the keys come
+   from a key ring in configuration (`QRZA_PAYMENT_ACCOUNT_KEYS`, see the README)
+   rather than a data key wrapped by a master-key file.
+9. **Data retention.** Financial records stay for the life of the workspace.
+   Account deletion has a 30-day grace period, then the profile is anonymised
+   ("Deleted user") and contact data and payment accounts are erased; debts and
+   history stay. Audit events are kept 2 years. Still needs legal review before
+   launch.
+10. **Missed recurring expenses.** Catch up at most 30 days back, idempotent per
+    template and date; after 3 failed tries the occurrence is marked failed and
+    the creator gets a `recurring_failed` notice.
+11. **Mandatory notifications.** Security and ownership-transfer notices cannot
+    be switched off.
+12. **Performance.** First load test: 5,000 users, 500 concurrent, 20 expense
+    writes per second; p95 of 300 ms for reads and 500 ms for writes. Rate limits
+    as in API Specification section 1.5.
+13. **Personal workspaces.** Owner only. Others join its groups as external
+    participants; member and invitation endpoints answer
+    `personal_workspace_restricted`.
+14. **Creditor records a payment.** Allowed; it completes at once under either
+    settlement policy.
+15. **Attachments.** JPEG, PNG and WEBP only, 10 MB per file, 10 per expense,
+    3 per settlement.
+16. **API host.** `api.qrza.app` is a placeholder until a domain is chosen.
+
 ## 2026-12-22: Invitation endpoints
 
 - Revoking an invitation stays `POST {ws}/invitations/{id}/revoke` (it answers
