@@ -347,3 +347,48 @@ async def test_the_guard_still_refuses_expiring_a_live_invitation(
             workspace=mine.ws,
             id=rows.live_invitations[0],
         )
+
+
+async def test_notifications_and_events_of_no_workspace_are_cleaned_too(
+    app_sessions: Sessions, seed: AsyncEngine
+) -> None:
+    """Security notices belong to no workspace: the job's last pass takes them."""
+    me = await make_user(app_sessions)
+    async with seed.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        notes = [
+            (
+                await conn.execute(
+                    text(
+                        "INSERT INTO qrza.notifications (user_id, category, title, body,"
+                        " read_at, created_at) VALUES (:u, 'security', 't', 'b',"
+                        " now() + CAST(:read AS interval), now() + CAST(:created AS interval))"
+                        " RETURNING id"
+                    ),
+                    {"u": me, "read": read, "created": created},
+                )
+            ).scalar_one()
+            for read, created in ((NOW, OLD), (None, OLD))
+        ]
+        events = [
+            (
+                await conn.execute(
+                    text(
+                        "INSERT INTO qrza.outbox_events (user_id, event_type, aggregate_id,"
+                        " published_at, available_at) VALUES (:u, 'notification.created',"
+                        " :agg, now() + CAST(:published AS interval),"
+                        " now() + interval '100 years') RETURNING id"
+                    ),
+                    {"u": me, "agg": note, "published": published},
+                )
+            ).scalar_one()
+            for note, published in zip(notes, (timedelta(days=-8), NOW), strict=True)
+        ]
+
+    swept = await clean_up(app_sessions, FakeStorage())
+
+    assert swept.notifications >= 1 and swept.outbox_events >= 1
+    assert await _present(seed, "notifications", notes[:1]) == 0
+    assert await _present(seed, "notifications", notes[1:]) == 1  # unread: kept
+    assert await _present(seed, "outbox_events", events[:1]) == 0
+    assert await _present(seed, "outbox_events", events[1:]) == 1  # recent: kept

@@ -2,7 +2,8 @@
 
 ``clean_up`` runs in the worker, hourly by Beat on the ``scheduled`` queue. It
 asks which workspaces have something to clean (ids only), then for each one, with
-that workspace in context and no user (the system), in one transaction:
+that workspace in context and no user (the system), in one transaction, and
+last once with no workspace, for the notifications that belong to none:
 
 - deletes read notifications created over 90 days ago;
 - deletes files still pending once their upload window has passed;
@@ -72,7 +73,7 @@ async def _workspaces(sessions: Sessions) -> list[uuid.UUID]:
         return list(rows)
 
 
-async def _sweep(sessions: Sessions, workspace_id: uuid.UUID) -> tuple[Swept, list[str]]:
+async def _sweep(sessions: Sessions, workspace_id: uuid.UUID | None) -> tuple[Swept, list[str]]:
     """Clean one workspace as the system; the object keys to delete once committed."""
     params = {"n": CLEANUP_BATCH}
     async with tenant_session(sessions, TenantContext(workspace_id=workspace_id)) as session:
@@ -106,13 +107,15 @@ async def _delete_objects(storage: ObjectStorage, keys: Iterable[str]) -> None:
 
 async def clean_up(sessions: Sessions, storage: ObjectStorage) -> Swept:
     total = Swept()
-    for workspace_id in await _workspaces(sessions):
+    # A last pass with no workspace: security notices (and their outbox events)
+    # belong to no workspace.
+    for workspace_id in [*await _workspaces(sessions), None]:
         try:
             swept, keys = await _sweep(sessions, workspace_id)
         except DBAPIError as error:
             log.warning(
                 "cleanup_workspace_failed",
-                workspace_id=str(workspace_id),
+                workspace_id=str(workspace_id) if workspace_id else None,
                 state=sqlstate(error),
             )
             continue

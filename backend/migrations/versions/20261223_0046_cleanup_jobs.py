@@ -19,7 +19,9 @@ or two runs at once, removes nothing more.
   BYPASSRLS like qrza_policy, and nobody's member but the owner's, WITH INHERIT
   FALSE). It holds DELETE on these four tables and SELECT on only the columns the
   functions read, nothing else. Each function deletes at most ``p_limit`` rows
-  (at most 1000), in the current workspace only, matching a fixed rule:
+  (at most 1000), in the current workspace only (notifications and outbox events
+  with no workspace, such as security notices, when none is in context; the job
+  makes one such pass), matching a fixed rule:
     ``app.purge_read_notifications``: read, and created over 90 days ago;
     ``app.purge_abandoned_uploads``: still pending once the upload window has
     passed (completing then is refused), returning their object keys;
@@ -109,7 +111,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
     WITH gone AS (
         DELETE FROM qrza.notifications WHERE id IN (
             SELECT n.id FROM qrza.notifications n
-            WHERE n.workspace_id = app.current_workspace()
+            WHERE n.workspace_id IS NOT DISTINCT FROM app.current_workspace()
               AND n.read_at IS NOT NULL AND n.created_at < now() - interval '90 days'
             ORDER BY n.created_at
             LIMIT least(greatest(p_limit, 0), 1000))
@@ -147,7 +149,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
     WITH gone AS (
         DELETE FROM qrza.outbox_events WHERE id IN (
             SELECT e.id FROM qrza.outbox_events e
-            WHERE e.workspace_id = app.current_workspace()
+            WHERE e.workspace_id IS NOT DISTINCT FROM app.current_workspace()
               AND e.published_at < now() - interval '7 days'
             ORDER BY e.published_at
             LIMIT least(greatest(p_limit, 0), 1000))
