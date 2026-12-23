@@ -3,8 +3,9 @@
 Only JPEG, PNG and WEBP images up to 10 MB are accepted. The type a client
 declares is checked twice: object storage refuses an upload whose
 Content-Type differs from it, and the worker reads the stored object's first
-bytes and quarantines it unless they are that format's signature. There is no
-virus scan; images are only ever served back as attachments of the stored type.
+bytes and quarantines it unless they are that format's signature. ClamAV then
+scans it (``qrza.core.antivirus``), and a file it flags is quarantined; images
+are only ever served back as attachments of the stored type.
 
 Clients upload to ``upload_key`` (under ``uploads/``), never to the file's
 own key. The presigned POST stays valid for its whole window, so the bytes

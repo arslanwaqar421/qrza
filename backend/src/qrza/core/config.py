@@ -202,6 +202,13 @@ class Settings(BaseSettings):
     # it is parsed. JSON bodies are small; files go to object storage, not here.
     max_request_body_bytes: int = Field(default=64 * 1024, ge=1024)
 
+    # The ClamAV daemon (clamd) the file worker scans every upload with, over TCP.
+    # With no host nothing is scanned (local and test only: staging and
+    # production need QRZA_CLAMAV_HOST).
+    clamav_host: str | None = None
+    clamav_port: int = Field(default=3310, ge=1, le=65535)
+    clamav_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+
     # Outgoing mail (verification and password reset links), sent by the worker.
     # With no host the API sends nothing (local and test only: staging and
     # production need QRZA_SMTP_HOST and QRZA_SMTP_FROM). No default points at a
@@ -237,14 +244,14 @@ class Settings(BaseSettings):
     google_web_client_secret: SecretStr | None = None
     google_web_redirect_uri: str | None = None
 
-    @field_validator("smtp_host", "smtp_username", "smtp_from", mode="before")
+    @field_validator("smtp_host", "smtp_username", "smtp_from", "clamav_host", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
         return value.strip() if isinstance(value, str) else value
 
-    @field_validator("smtp_host", "smtp_username", "smtp_from")
+    @field_validator("smtp_host", "smtp_username", "smtp_from", "clamav_host")
     @classmethod
     def _single_line(cls, value: str | None) -> str | None:
         if value is not None and any(ch in value for ch in "\r\n\x00"):
@@ -474,6 +481,12 @@ class Settings(BaseSettings):
                 "jwt_previous_public_key_expires_at cannot be more than an hour ahead"
                 f" in {self.environment}"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _uploads_are_scanned(self) -> "Settings":
+        if self.is_deployed and self.clamav_host is None:
+            raise ValueError(f"clamav_host is required in {self.environment}")
         return self
 
     @model_validator(mode="after")

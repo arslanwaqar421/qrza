@@ -10,14 +10,13 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from qrza.modules.attachments.api import routes
-from qrza.modules.attachments.public import check_upload
 
 from .helpers import Sessions
 from .test_expenses_api import body, post, trip
 from .test_group_invitations_api import answer, api, invited_token
 from .test_groups_api import Api, Person, Team, add, codes, create_group, team
 from .test_settlements_api import demote, owing, pay, payment, policy
-from .test_uploads_api import PNG, Fakes, ask, complete, fakes, request_upload
+from .test_uploads_api import PNG, Fakes, ask, check, complete, fakes, request_upload
 from .test_workspaces_api import verify
 
 pytestmark = pytest.mark.integration
@@ -41,9 +40,7 @@ async def ready(
     fakes.storage.put(upload["fields"]["key"], PNG, "image/png")
     assert (await complete(api, team, who, upload["file_id"])).status_code == 202
     request = fakes.queue.queued[-1]
-    assert (
-        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) == "ready"
-    )
+    assert await check(app_sessions, fakes, request) == "ready"
     return str(upload["file_id"])
 
 
