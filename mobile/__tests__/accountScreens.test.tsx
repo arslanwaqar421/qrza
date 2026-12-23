@@ -355,7 +355,7 @@ describe("group invitation", () => {
     expect(screen).toHavePathname("/sign-in");
     await act(async () => router.back());
     expect(screen).toHavePathname("/group-invite");
-    expect(pendingLinks.takeInviteResume()).toBe(false);
+    expect(pendingLinks.takeInviteResume()).toBeNull();
   });
 });
 

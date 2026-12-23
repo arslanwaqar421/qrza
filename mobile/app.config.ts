@@ -6,11 +6,13 @@ import type { ConfigContext, ExpoConfig } from "expo/config";
  *
  * QRZA_APP_LINK_HOST (build time, optional): the host of QRZA_APP_BASE_URL,
  * where the API's mails link to (for example app.example.com). When it is set,
- * links to https://<host>/verify-email, /reset-password and /group-invite open
+ * links to https://<host>/verify-email, /reset-password, /group-invite and /invite open
  * the app (iOS universal links, Android verified App Links) instead of the
  * browser. The host must also serve /.well-known/apple-app-site-association and
  * /.well-known/assetlinks.json for this app, or the systems ignore the claim.
- * Without it, only qrza:// links open the app.
+ * Without it, only qrza:// links open the app. The host is also kept in
+ * extra.appLinkHost, so a shared workspace invitation carries an https link
+ * (https://<host>/invite#token=...) that the admin web answers too.
  *
  * QRZA_EAS_PROJECT_ID (build time, optional): the EAS project's id (a UUID,
  * from `npx eas-cli@latest init` or expo.dev), which push notifications need
@@ -33,7 +35,7 @@ import type { ConfigContext, ExpoConfig } from "expo/config";
  * settings). Without one, that platform offers no Google sign-in.
  */
 
-export const LINK_PATHS = ["/verify-email", "/reset-password", "/group-invite"] as const;
+export const LINK_PATHS = ["/verify-email", "/reset-password", "/group-invite", "/invite"] as const;
 
 // A plain DNS host name: no scheme, port, path or wildcard.
 const HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
@@ -122,6 +124,7 @@ export function withAppLinks(config: ExpoConfig, host: string | null): ExpoConfi
   if (!host) return config;
   return {
     ...config,
+    extra: { ...config.extra, appLinkHost: host },
     ios: { ...config.ios, associatedDomains: [`applinks:${host}`] },
     android: {
       ...config.android,

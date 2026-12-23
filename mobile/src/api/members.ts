@@ -1,7 +1,7 @@
 /** Workspace members and invitations, called as the signed-in user. */
 
 import { session } from "../auth/session";
-import { segment } from "./http";
+import { request, segment } from "./http";
 import { allPages } from "./paging";
 import type { Role, Workspace } from "./workspaces";
 
@@ -39,9 +39,24 @@ export type Invitation = {
 /** Only the create call returns the code, once. */
 export type CreatedInvitation = Invitation & { token: string };
 
-export type NewInvitation =
-  | { kind: "link"; role: GrantableRole; expires_in_days: number; max_uses?: number }
-  | { kind: "email"; email: string; role: GrantableRole; expires_in_days: number };
+export type NewInvitation = {
+  kind: "email";
+  email: string;
+  role: GrantableRole;
+  expires_in_days: number;
+};
+
+/** A shareable link: anyone with its token joins until it expires or is used up. */
+export type NewInvitationLink = { role: GrantableRole; expires_in_days: number; max_uses?: number };
+
+/** What the holder of an invitation sees before joining. */
+export type InvitationPreview = {
+  workspace_name: string;
+  inviter_name: string;
+  role: GrantableRole;
+  kind: "email" | "link";
+  expires_at: string;
+};
 
 const base = (workspaceId: string) => `/workspaces/${segment(workspaceId)}`;
 
@@ -109,11 +124,48 @@ export function createInvitation(
   });
 }
 
+export function createInvitationLink(
+  workspaceId: string,
+  body: NewInvitationLink,
+): Promise<CreatedInvitation> {
+  return session.authorized<CreatedInvitation>(`${base(workspaceId)}/invitation-links`, {
+    method: "POST",
+    body,
+  });
+}
+
 export function revokeInvitation(workspaceId: string, invitationId: string): Promise<Invitation> {
   return session.authorized<Invitation>(
     `${base(workspaceId)}/invitations/${segment(invitationId)}/revoke`,
     { method: "POST" },
   );
+}
+
+/** What an invitation is for, while it can still be used. No sign-in needed; the token goes in the body. */
+export function previewInvitation(token: string, signal?: AbortSignal): Promise<InvitationPreview> {
+  return request<InvitationPreview>("/invitations/preview", {
+    method: "POST",
+    body: { token },
+    signal,
+  });
+}
+
+/** A preview with the fields the screen shows, so an odd answer isn't shown. */
+export function isInvitationPreview(value: unknown): value is InvitationPreview {
+  if (typeof value !== "object" || value === null) return false;
+  const preview = value as Partial<InvitationPreview>;
+  return (
+    typeof preview.workspace_name === "string" &&
+    typeof preview.inviter_name === "string" &&
+    typeof preview.expires_at === "string" &&
+    (preview.kind === "email" || preview.kind === "link") &&
+    (preview.role === "admin" || preview.role === "member" || preview.role === "viewer")
+  );
+}
+
+/** Decline: an email invitation can't be used after; a shared link is left as it is. */
+export function rejectInvitation(token: string): Promise<void> {
+  return session.authorized<void>("/invitations/reject", { method: "POST", body: { token } });
 }
 
 export function acceptInvitation(token: string): Promise<Workspace> {

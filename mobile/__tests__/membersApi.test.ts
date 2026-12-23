@@ -5,6 +5,9 @@ import {
   canLeave,
   canManageMember,
   createInvitation,
+  createInvitationLink,
+  isInvitationPreview,
+  rejectInvitation,
   grantableRoles,
   inviteCodeFrom,
   listMembers,
@@ -82,10 +85,20 @@ describe("members API", () => {
 
   it("creates invitations and accepts codes", async () => {
     mockAuthorized.mockResolvedValue({});
-    await createInvitation("w1", { kind: "link", role: "member", expires_in_days: 7 });
+    await createInvitation("w1", { kind: "email", email: "a@b.pk", role: "member", expires_in_days: 7 });
     expect(mockAuthorized).toHaveBeenLastCalledWith("/workspaces/w1/invitations", {
       method: "POST",
-      body: { kind: "link", role: "member", expires_in_days: 7 },
+      body: { kind: "email", email: "a@b.pk", role: "member", expires_in_days: 7 },
+    });
+    await createInvitationLink("w1", { role: "viewer", expires_in_days: 30, max_uses: 10 });
+    expect(mockAuthorized).toHaveBeenLastCalledWith("/workspaces/w1/invitation-links", {
+      method: "POST",
+      body: { role: "viewer", expires_in_days: 30, max_uses: 10 },
+    });
+    await rejectInvitation(CODE);
+    expect(mockAuthorized).toHaveBeenLastCalledWith("/invitations/reject", {
+      method: "POST",
+      body: { token: CODE },
     });
     await acceptInvitation(CODE);
     expect(mockAuthorized).toHaveBeenLastCalledWith("/invitations/accept", {
@@ -125,6 +138,10 @@ describe("role rules", () => {
 describe("inviteCodeFrom", () => {
   it("takes the code alone or out of the shared message", () => {
     expect(inviteCodeFrom(`  ${CODE}\n`)).toBe(CODE);
+    // A shared invitation message with its link, pasted whole.
+    expect(
+      inviteCodeFrom(`Join Flat 4B on QRZA: https://app.example.com/invite#token=${CODE}\nOr in the app, enter: ${CODE}`),
+    ).toBe(CODE);
     expect(inviteCodeFrom(`Join Flat 4B on QRZA. Enter: ${CODE}.`)).toBe(CODE);
   });
 
@@ -139,4 +156,25 @@ describe("inviteCodeFrom", () => {
     expect(inviteCodeFrom(`${CODE}x`)).toBeNull();
     expect(inviteCodeFrom(`${CODE} ${"y".repeat(2000)}`)).toBeNull();
   });
+});
+
+describe("isInvitationPreview", () => {
+  const preview = {
+    workspace_name: "Flat 4B",
+    inviter_name: "Bilal",
+    role: "member",
+    kind: "link",
+    expires_at: "2026-12-25T00:00:00Z",
+  };
+
+  it("takes a preview with every field the screen shows", () => {
+    expect(isInvitationPreview(preview)).toBe(true);
+  });
+
+  it.each([null, "x", { ...preview, role: "owner" }, { ...preview, kind: "other" }, { ...preview, inviter_name: 1 }])(
+    "refuses %p",
+    (value) => {
+      expect(isInvitationPreview(value)).toBe(false);
+    },
+  );
 });
