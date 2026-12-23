@@ -18,7 +18,7 @@ from structlog.testing import capture_logs
 
 from qrza.core.storage import PresignedPost, StorageError, StoredObject
 from qrza.modules.attachments.api import routes
-from qrza.modules.attachments.public import CheckRequest, check_upload
+from qrza.modules.attachments.public import CheckRequest, check_upload, quarantine_upload
 from qrza.modules.attachments.service import uploads
 
 from ..images import FORMATS, SECRET, image_bytes, opened
@@ -195,6 +195,11 @@ async def status(app_sessions: Sessions, request: CheckRequest) -> tuple[str, in
     return row.status, row.actual_size_bytes
 
 
+def clean_size(fakes: Fakes, request: CheckRequest) -> int:
+    """The size of the clean copy the check stored (what is recorded and served)."""
+    return len(fakes.storage.objects[f"ws/{request.workspace_id}/{request.file_id}"].data)
+
+
 async def test_an_upload_is_requested_completed_checked_and_downloaded(
     api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
 ) -> None:
@@ -221,7 +226,7 @@ async def test_an_upload_is_requested_completed_checked_and_downloaded(
     assert codes(await api.call("GET", url, team.member)) == [(409, "file_not_ready")]
 
     assert await check_upload(app_sessions, fakes.storage, request) == "ready"
-    assert await status(app_sessions, request) == ("ready", len(PNG))
+    assert await status(app_sessions, request) == ("ready", clean_size(fakes, request))
     # The checked version moved to the file's own key; the upload key is gone.
     assert set(fakes.storage.objects) == {
         f"ws/{team.ws}/{file_id}",
@@ -406,7 +411,7 @@ async def test_good_images_become_ready(
 ) -> None:
     request = await uploaded(api, team, fakes, team.member, content_type)
     assert await check_upload(app_sessions, fakes.storage, request) == "ready"
-    assert await status(app_sessions, request) == ("ready", len(FILES[content_type]))
+    assert await status(app_sessions, request) == ("ready", clean_size(fakes, request))
     key = f"ws/{team.ws}/{request.file_id}"
     final = fakes.storage.objects[key]
     # What is served is a re-encoded copy: same picture, no EXIF or GPS.
@@ -491,7 +496,7 @@ async def test_bytes_replaced_after_the_copy_are_never_checked_or_served(
     request = await uploaded(api, team, fakes, team.member)
     fakes.storage.replace_after_copy = b"<html>not an image</html>"
     assert await check_upload(app_sessions, fakes.storage, request) == "ready"
-    assert await status(app_sessions, request) == ("ready", len(PNG))
+    assert await status(app_sessions, request) == ("ready", clean_size(fakes, request))
     # What was checked and is served is (a clean copy of) the copy; the replaced
     # upload is gone.
     key = f"ws/{team.ws}/{request.file_id}"
@@ -673,4 +678,39 @@ async def test_two_checks_of_one_file_run_one_after_the_other(
     assert await second is None
     assert fakes.storage.copies == [(source, target)]
     assert opened(fakes.storage.objects[target].data).format == "PNG"
-    assert await status(app_sessions, request) == ("ready", len(PNG))
+    assert await status(app_sessions, request) == ("ready", clean_size(fakes, request))
+
+
+async def test_a_clean_copy_larger_than_declared_is_quarantined(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = await uploaded(api, team, fakes, team.member)
+    monkeypatch.setattr(uploads, "MAX_FILE_BYTES", 100)  # nothing re-encodes that small
+    assert await check_upload(app_sessions, fakes.storage, request) == "quarantined"
+    assert fakes.storage.objects == {}
+
+
+async def test_a_failure_after_the_copy_leaves_no_copy_behind(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = await uploaded(api, team, fakes, team.member)
+
+    def failing(key: str, data: bytes, content_type: str | None) -> None:
+        raise StorageError("SlowDown")
+
+    monkeypatch.setattr(fakes.storage, "put", failing)
+    with pytest.raises(StorageError):
+        await check_upload(app_sessions, fakes.storage, request)
+    # Only the upload is left, for the retry; the file is still unserved.
+    assert set(fakes.storage.objects) == {f"uploads/ws/{team.ws}/{request.file_id}"}
+    assert await status(app_sessions, request) == ("uploaded", None)
+
+
+async def test_a_check_given_up_quarantines_the_file(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    request = await uploaded(api, team, fakes, team.member)
+    assert await quarantine_upload(app_sessions, fakes.storage, request) is True
+    assert await status(app_sessions, request) == ("quarantined", None)
+    assert fakes.storage.objects == {}
+    assert await quarantine_upload(app_sessions, fakes.storage, request) is False

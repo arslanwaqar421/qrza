@@ -53,7 +53,13 @@ from qrza.core.outbox import (
 )
 from qrza.core.push import ExpoPushClient, PushError, PushTransientError
 from qrza.core.storage import S3ObjectStorage, StorageError
-from qrza.modules.attachments.public import CHECK_QUEUE, CHECK_TASK, CheckRequest, check_upload
+from qrza.modules.attachments.public import (
+    CHECK_QUEUE,
+    CHECK_TASK,
+    CheckRequest,
+    check_upload,
+    quarantine_upload,
+)
 from qrza.modules.notifications.public import (
     DELIVER_TASK,
     DELIVERY_QUEUE,
@@ -323,6 +329,12 @@ def deliver_notification(
 # Retries of an upload check after object storage or the database failed in a
 # way that may pass (same backoff as mail).
 CHECK_MAX_RETRIES = 5
+# Decoding and re-encoding one image takes seconds. A check still running after
+# CHECK_SOFT_TIME_LIMIT is given up and the file quarantined, as a refused image
+# is (an image that slow to decode is suspect, and retrying would only hold a
+# process again); CHECK_TIME_LIMIT leaves that time, then kills the process.
+CHECK_SOFT_TIME_LIMIT = 60
+CHECK_TIME_LIMIT = 75
 CHECK_RETRYABLE: tuple[type[BaseException], ...] = (
     StorageError,
     OperationalError,
@@ -358,7 +370,24 @@ async def _check(request: CheckRequest) -> None:
         await engine.dispose()
 
 
-@celery_app.task(name=CHECK_TASK, bind=True, max_retries=CHECK_MAX_RETRIES, ignore_result=True)
+async def _quarantine(request: CheckRequest) -> None:
+    engine = create_engine(settings)
+    try:
+        await quarantine_upload(
+            create_session_factory(engine), S3ObjectStorage.from_settings(settings), request
+        )
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(
+    name=CHECK_TASK,
+    bind=True,
+    max_retries=CHECK_MAX_RETRIES,
+    soft_time_limit=CHECK_SOFT_TIME_LIMIT,
+    time_limit=CHECK_TIME_LIMIT,
+    ignore_result=True,
+)
 def check_uploaded_file(
     self: Task[..., None], file_id: str, user_id: str, workspace_id: str
 ) -> None:
@@ -372,6 +401,10 @@ def check_uploaded_file(
     retries: int = self.request.retries
     try:
         asyncio.run(_check(request))
+    except SoftTimeLimitExceeded:
+        log.error("upload_check_timed_out", file_id=file_id)
+        asyncio.run(_quarantine(request))
+        return
     except Exception as error:
         if not _check_retryable(error):
             raise

@@ -28,7 +28,8 @@ anything left under ``uploads/`` as well.
 
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
@@ -247,6 +248,25 @@ async def check_upload(
     return None
 
 
+async def quarantine_upload(
+    sessions: Sessions, storage: ObjectStorage, request: CheckRequest
+) -> bool:
+    """Give up on an uploaded file whose check ran out of time: delete its objects
+    and mark it quarantined, as a refused image is. False when it was no longer
+    uploaded (checked meanwhile) or the uploader may no longer upload there."""
+    context = TenantContext(user_id=request.user_id, workspace_id=request.workspace_id)
+    async with tenant_session(sessions, context) as session:
+        await repo.lock_check(session, request.file_id)
+        row = await repo.get(session, request.file_id)
+        if row is None or row.status != "uploaded":
+            return False
+        await _refuse(storage, upload_key(row.object_key), row.object_key)
+        moved = await repo.mark_checked(session, row.id, sha256=None, actual_size=None)
+    if moved:
+        log.info("file_checked", file_id=str(row.id), status="quarantined")
+    return moved
+
+
 # actual_size_bytes is an integer column; a larger object is recorded as this.
 _MAX_RECORDED_SIZE = 2_147_483_647
 
@@ -266,7 +286,9 @@ async def _inspect(
     exactly what is served, whatever happens under ``uploads/``. A copy that
     passes is then re-encoded (``clean_image``: no EXIF, GPS or other metadata)
     and written back over itself with its thumbnail, so only clean bytes are
-    ever served; the SHA-256 of those bytes is returned (None: refused). A
+    ever served; the SHA-256 of those bytes is returned (None: refused), and
+    ``size`` becomes the clean copy's (its thumbnail, at most 512 px, is not
+    counted). A
     refused file has its objects deleted before the verdict is recorded, so if
     recording fails the retry finds no object and quarantines the file again."""
     source = upload_key(row.object_key)
@@ -292,17 +314,31 @@ async def _inspect(
             content_type=stored.content_type if stored else None,
             head=head,
         )
-    clean = None
-    if stored is not None and verdict(row.content_type, row.size_bytes, facts):
-        size = stored.size
-        data = await _off_loop(lambda: storage.read_prefix(target, size))
-        clean = await _off_loop(lambda: clean_image(data, row.content_type))
-    if clean is None:
-        await _off_loop(lambda: storage.delete(target))
-        await _off_loop(lambda: storage.delete(thumbnail_key(target)))
-        await _off_loop(lambda: storage.delete(source))
-        return facts, None
-    content_type = row.content_type
-    await _off_loop(lambda: storage.put(target, clean.data, content_type))
-    await _off_loop(lambda: storage.put(thumbnail_key(target), clean.thumbnail, content_type))
-    return facts, clean.sha256
+    try:
+        clean = None
+        if stored is not None and verdict(row.content_type, row.size_bytes, facts):
+            size = stored.size
+            data = await _off_loop(lambda: storage.read_prefix(target, size))
+            # The clean copy counts against the quota: it may not exceed what was
+            # declared (never over 10 MB).
+            limit = min(row.size_bytes, MAX_FILE_BYTES)
+            clean = await _off_loop(lambda: clean_image(data, row.content_type, limit))
+        if clean is None:
+            await _refuse(storage, source, target)
+            return facts, None
+        content_type = row.content_type
+        await _off_loop(lambda: storage.put(target, clean.data, content_type))
+        await _off_loop(lambda: storage.put(thumbnail_key(target), clean.thumbnail, content_type))
+    except Exception:
+        # Whatever went wrong (a retry follows), no copy is left behind unrecorded.
+        with suppress(StorageError):
+            await _off_loop(lambda: storage.delete(target))
+            await _off_loop(lambda: storage.delete(thumbnail_key(target)))
+        raise
+    return replace(facts, size=len(clean.data)), clean.sha256
+
+
+async def _refuse(storage: ObjectStorage, source: str, target: str) -> None:
+    await _off_loop(lambda: storage.delete(target))
+    await _off_loop(lambda: storage.delete(thumbnail_key(target)))
+    await _off_loop(lambda: storage.delete(source))

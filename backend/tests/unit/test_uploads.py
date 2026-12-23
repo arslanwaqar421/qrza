@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from botocore.exceptions import ClientError
-from celery.exceptions import Retry
+from celery.exceptions import Retry, SoftTimeLimitExceeded
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, ProgrammingError
 from structlog.testing import capture_logs
 
@@ -442,3 +442,31 @@ def test_other_failures_are_not_retried(monkeypatch: pytest.MonkeyPatch, error: 
     monkeypatch.setattr(task, "retry", lambda **options: retried.append(options))
     assert task.apply(kwargs=KWARGS).state == "FAILURE"
     assert retried == []
+
+
+def test_the_check_task_is_time_limited() -> None:
+    task = celery_app.tasks["qrza.check_upload"]
+    assert (task.soft_time_limit, task.time_limit) == (60, 75)
+
+
+def test_a_check_that_runs_out_of_time_quarantines_the_file_without_a_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def slow(request: CheckRequest) -> None:
+        raise SoftTimeLimitExceeded()
+
+    quarantined: list[CheckRequest] = []
+
+    async def quarantine(request: CheckRequest) -> None:
+        quarantined.append(request)
+
+    monkeypatch.setattr(worker, "_check", slow)
+    monkeypatch.setattr(worker, "_quarantine", quarantine)
+    task = celery_app.tasks["qrza.check_upload"]
+    asked: list[dict[str, Any]] = []
+    monkeypatch.setattr(task, "retry", lambda **options: asked.append(options))
+    with capture_logs() as logs:
+        assert task.apply(kwargs=KWARGS).state == "SUCCESS"
+    assert [r.file_id for r in quarantined] == [uuid.UUID(KWARGS["file_id"])]
+    assert asked == []
+    assert [e["event"] for e in logs] == ["upload_check_timed_out"]

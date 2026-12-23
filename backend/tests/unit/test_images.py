@@ -2,10 +2,12 @@
 
 import hashlib
 import io
+import struct
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageOps
 
+from qrza.modules.attachments.domain.files import MAX_FILE_BYTES as MAX
 from qrza.modules.attachments.domain.images import MAX_PIXELS, clean_image, thumbnail_key
 
 from ..images import FORMATS, SECRET, image_bytes, opened
@@ -15,7 +17,7 @@ from ..images import FORMATS, SECRET, image_bytes, opened
 def test_exif_and_gps_are_stripped_and_a_thumbnail_is_made(content_type: str) -> None:
     original = image_bytes(content_type)
     assert SECRET.encode() in original
-    clean = clean_image(original, content_type)
+    clean = clean_image(original, content_type, MAX)
     assert clean is not None
     assert SECRET.encode() not in clean.data and SECRET.encode() not in clean.thumbnail
     picture = opened(clean.data)
@@ -31,7 +33,7 @@ def test_exif_and_gps_are_stripped_and_a_thumbnail_is_made(content_type: str) ->
 
 
 def test_the_orientation_is_applied_before_it_is_dropped() -> None:
-    clean = clean_image(image_bytes("image/jpeg", orientation=6), "image/jpeg")
+    clean = clean_image(image_bytes("image/jpeg", orientation=6), "image/jpeg", MAX)
     assert clean is not None
     assert opened(clean.data).size == (600, 800)
 
@@ -40,7 +42,7 @@ def test_palette_transparency_is_kept() -> None:
     picture = Image.new("P", (10, 10), 0)
     out = io.BytesIO()
     picture.save(out, format="PNG", transparency=0)
-    clean = clean_image(out.getvalue(), "image/png")
+    clean = clean_image(out.getvalue(), "image/png", MAX)
     assert clean is not None
     assert opened(clean.data).getpixel((0, 0))[3] == 0  # type: ignore[index]
 
@@ -55,15 +57,45 @@ def test_palette_transparency_is_kept() -> None:
     ],
 )
 def test_what_does_not_decode_as_declared_is_refused(data: bytes, content_type: str) -> None:
-    assert clean_image(data, content_type) is None
+    assert clean_image(data, content_type, MAX) is None
 
 
 def test_an_image_with_too_many_pixels_is_refused() -> None:
     side = int(MAX_PIXELS**0.5) + 10
     out = io.BytesIO()
     Image.new("L", (side, side)).save(out, format="PNG")
-    assert clean_image(out.getvalue(), "image/png") is None
+    assert clean_image(out.getvalue(), "image/png", MAX) is None
 
 
 def test_thumbnails_live_under_their_own_prefix() -> None:
     assert thumbnail_key("ws/a/b") == "thumbs/ws/a/b"
+
+
+@pytest.mark.parametrize("exif", [b"Exif\0\0II*\0", b"Exif\0\0MM\0*\0\0\0\x08\xff\xff"])
+def test_malformed_exif_never_escapes_as_an_error(exif: bytes) -> None:
+    """EXIF Pillow cannot make sense of either is dropped or refuses the file;
+    it never raises out of the check (which would skip the quarantine)."""
+    out = io.BytesIO()
+    Image.new("RGB", (20, 20)).save(out, format="JPEG", exif=exif)
+    clean = clean_image(out.getvalue(), "image/jpeg", MAX)
+    assert clean is None or dict(opened(clean.data).getexif()) == {}
+    assert clean_image(out.getvalue()[:-40], "image/jpeg", MAX) is None  # truncated
+
+
+def test_any_error_inside_pillow_is_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_: object, **__: object) -> None:
+        raise struct.error("unpack requires a buffer of 2 bytes")
+
+    monkeypatch.setattr(ImageOps, "exif_transpose", broken)
+    assert clean_image(image_bytes("image/jpeg"), "image/jpeg", MAX) is None
+
+
+def test_a_clean_copy_that_will_not_fit_is_made_smaller_or_refused() -> None:
+    original = image_bytes("image/jpeg")
+    best = clean_image(original, "image/jpeg", MAX)
+    assert best is not None
+    smaller = clean_image(original, "image/jpeg", len(best.data) - 1)
+    assert smaller is not None and len(smaller.data) < len(best.data)
+    assert clean_image(original, "image/jpeg", 100) is None
+    png = image_bytes("image/png")
+    assert clean_image(png, "image/png", 100) is None  # lossless: no smaller try
