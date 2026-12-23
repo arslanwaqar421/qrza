@@ -20,11 +20,6 @@ export interface Workspace {
   role: WorkspaceRole;
 }
 
-export interface Page<T> {
-  items: T[];
-  next_offset: number | null;
-}
-
 /** A cursor-paged list (API spec 1.3): pass `next_cursor` back as `cursor` for the next page. */
 export interface CursorPage<T> {
   data: T[];

@@ -1,11 +1,11 @@
-"""Offset and cursor paging for list endpoints.
+"""Cursor paging for list endpoints.
 
-Offset paging (being replaced by cursor paging, below, list by list):
-
-A list takes ``limit`` (1 to ``PAGE_MAX``) and ``offset`` (0 to ``OFFSET_MAX``),
-fetches ``limit + 1`` rows and answers ``next_offset``: the offset of the next
-page, or None when there is none, or when it would be past ``OFFSET_MAX`` and so
-refused if asked for.
+API spec 1.3: ``?limit=25&cursor=...`` (1 to ``CURSOR_PAGE_MAX``) answered with
+``{data, next_cursor}``. A cursor is base64url JSON of the last row's sort key,
+id last. It only says where a page starts: row-level security still filters
+every row, so a forged cursor shows nothing it should not. It is still read
+strictly, every value checked against the list's key shape, and anything else
+is a 400 invalid_cursor.
 """
 
 import base64
@@ -19,33 +19,6 @@ from typing import Annotated
 from fastapi import Query
 
 from qrza.core.errors import ApiError
-
-PAGE_MAX = 200
-OFFSET_MAX = 10_000
-
-Limit = Annotated[int, Query(ge=1, le=PAGE_MAX)]
-Offset = Annotated[int, Query(ge=0, le=OFFSET_MAX)]
-
-
-def next_offset(offset: int, limit: int, *, more: bool) -> int | None:
-    """The next page's offset, if there are more rows and it can be asked for."""
-    following = offset + limit
-    return following if more and following <= OFFSET_MAX else None
-
-
-def split_page[T](rows: Sequence[T], limit: int, offset: int) -> tuple[list[T], int | None]:
-    """One page out of ``limit + 1`` fetched rows, and the next page's offset."""
-    return list(rows[:limit]), next_offset(offset, limit, more=len(rows) > limit)
-
-
-# ---------------------------------------------------------------- cursor paging
-#
-# API spec 1.3: ``?limit=25&cursor=...`` (1 to ``CURSOR_PAGE_MAX``) answered with
-# ``next_cursor``. A cursor is base64url JSON of the last row's sort key, id
-# last. It only says where a page starts: row-level security still filters every
-# row, so a forged cursor shows nothing it should not. It is still read
-# strictly, every value checked against the list's key shape, and anything else
-# is a 400 invalid_cursor.
 
 CURSOR_PAGE_DEFAULT = 25
 CURSOR_PAGE_MAX = 100

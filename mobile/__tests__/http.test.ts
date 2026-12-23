@@ -34,7 +34,7 @@ function respond(status: number, body?: unknown) {
 
 describe("buildUrl", () => {
   it("joins the API prefix, path and query, skipping undefined values", () => {
-    expect(buildUrl("/workspaces", { limit: 50, offset: undefined })).toBe(
+    expect(buildUrl("/workspaces", { limit: 50, cursor: undefined })).toBe(
       "http://localhost:8000/api/v1/workspaces?limit=50",
     );
   });

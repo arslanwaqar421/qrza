@@ -5,8 +5,8 @@ Admin edit (``PATCH {ws}/settings`` for the settlement policy, the base currency
 until the first expense locks it, and the oversight switch, which only the Owner
 turns); only the Owner archives. Creating a workspace needs a verified email
 (403 ``email_not_verified``). Archived workspaces are read-only. Writes
-are rate limited per user. The list takes ``limit`` (1 to 200) and ``offset``
-and answers ``next_offset``.
+are rate limited per user. The list takes ``limit`` (1 to 100) and ``cursor``
+and answers ``{data, next_cursor}``.
 """
 
 import uuid

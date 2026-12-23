@@ -7,8 +7,8 @@ the same 404 as for a workspace that does not exist):
   part of a name, ``role`` keeps one role) and reads ``directory``, the same
   people as a lightweight picker (id, name and role; ``q`` too); Owner and
   Admin change roles and remove people as the role matrix allows; anyone but
-  the Owner leaves. The list takes ``limit`` (1 to 200) and ``offset`` and
-  answers ``next_offset``. Role changes, removals and leaving are rate limited
+  the Owner leaves. The list takes ``limit`` (1 to 100) and ``cursor`` and
+  answers ``{data, next_cursor}``. Role changes, removals and leaving are rate limited
   per user.
 - invitations: Owner and Admin create, list and revoke them. Creating is rate
   limited per workspace and per user, revoking per user.
