@@ -79,7 +79,20 @@ defaults to `local`. Staging and production also need, among others:
   reverse proxy in front of RustFS should add `X-Content-Type-Options: nosniff`
   to every response, so browsers never guess a download's type. Clients
   upload under `uploads/` and the worker copies each file out of there before
-  checking it; the `report-worker` writes report exports under `exports/`.
+  checking it. A file that passes is re-encoded with Pillow, which drops EXIF
+  (GPS included) and all other metadata. The clean copy is what is served. Its
+  SHA-256 is stored in `files.sha256`, and a 512 px thumbnail is written under
+  `thumbs/`. The clean copy may be a little larger than the upload; its size is
+  what is recorded and counted, and a file that then puts the workspace over
+  its quota is quarantined. A check is stopped after 60 s (soft limit, the file is
+  quarantined) or 75 s (hard limit: the process is killed and the task is
+  requeued; from the third delivery of the same check the file is quarantined
+  unchecked). A check that dies
+  while decoding leaves a Redis mark, so the redelivered task quarantines the
+  file instead of decoding it again.
+  Deploy follow-up: run the `files` queue on a worker of its own, with a memory
+  limit, so a hostile image never shares a process with mail or delivery.
+  The `report-worker` writes report exports under `exports/`.
   `python -m qrza.cli bootstrap-storage` sets lifecycle rules that expire
   `uploads/` and `exports/` after a day (if the storage does not support
   lifecycle rules it logs a warning, and leftovers must be cleaned by hand).

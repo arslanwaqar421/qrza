@@ -82,9 +82,10 @@ async def _seed(seed: AsyncEngine, t: Tenant) -> Rows:
             await conn.execute(
                 text(
                     "INSERT INTO qrza.files (id, workspace_id, uploader_id, purpose, content_type,"
-                    " size_bytes, object_key, status, actual_size_bytes, upload_expires_at)"
-                    " VALUES (:id, :ws, :u, 'expense_receipt', 'image/png', 100, :key, :status,"
-                    " 100, now() + CAST(:window AS interval))"
+                    " size_bytes, object_key, status, actual_size_bytes, upload_expires_at,"
+                    " sha256) VALUES (:id, :ws, :u, 'expense_receipt', 'image/png', 100, :key,"
+                    " :status, 100, now() + CAST(:window AS interval),"
+                    " CASE WHEN :status = 'ready' THEN sha256('x') END)"
                 ),
                 {
                     "window": window,
