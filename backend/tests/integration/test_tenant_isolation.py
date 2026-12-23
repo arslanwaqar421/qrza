@@ -178,6 +178,26 @@ DEFINER_EXECUTE = {
         "The outbox relay, before any user is known: which recipients have events ready,"
         " ids only; their events are then claimed as them, under RLS."
     ),
+    "app.cleanup_workspaces": (
+        "The clean-up job, before any workspace is in context: which workspaces have dead"
+        " rows to clean, ids only; each is then cleaned with it in context."
+    ),
+    "app.purge_read_notifications": (
+        "The clean-up job (owned by qrza_janitor): deletes up to 1000 notifications of the"
+        " current workspace read and over 90 days old; returns a count."
+    ),
+    "app.purge_abandoned_uploads": (
+        "The clean-up job (qrza_janitor): deletes up to 1000 files of the current workspace"
+        " still pending after their upload window; returns their object keys."
+    ),
+    "app.purge_expired_exports": (
+        "The clean-up job (qrza_janitor): deletes up to 1000 ready exports of the current"
+        " workspace past their expiry; returns their object keys."
+    ),
+    "app.purge_delivered_outbox": (
+        "The clean-up job (qrza_janitor): deletes up to 1000 outbox events of the current"
+        " workspace published over 7 days ago; returns a count."
+    ),
     "app.due_recurring_expenses": (
         "The scheduler, before any user is known: the id, workspace and creator of each"
         " active recurring expense due by today; read-only, no other column. Each one is"
@@ -217,6 +237,11 @@ NOT_FOR_REPORTS = {
     "app.auth_token_owner",
     "app.auth_identity_owner",
     "app.outbox_pending_recipients",
+    "app.cleanup_workspaces",
+    "app.purge_read_notifications",
+    "app.purge_abandoned_uploads",
+    "app.purge_expired_exports",
+    "app.purge_delivered_outbox",
     "app.due_recurring_expenses",
     "app.recurring_workspace_full",
 }
@@ -363,6 +388,33 @@ async def test_readonly_and_policy_roles_cannot_write(seed: AsyncEngine) -> None
     assert rows == []
 
 
+async def test_the_janitor_only_deletes_what_it_cleans(seed: AsyncEngine) -> None:
+    rows = await catalog(
+        seed,
+        "SELECT c.relname, has_table_privilege('qrza_janitor', c.oid, 'DELETE') AS deletes,"
+        " has_table_privilege('qrza_janitor', c.oid, 'INSERT, UPDATE, TRUNCATE, TRIGGER')"
+        " OR has_any_column_privilege('qrza_janitor', c.oid, 'INSERT, UPDATE, REFERENCES')"
+        " AS writes"
+        " FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+        " WHERE n.nspname = 'qrza' AND c.relkind IN ('r', 'p')",
+    )
+    assert {r.relname for r in rows if r.deletes} == JANITOR_DELETES
+    assert [r.relname for r in rows if r.writes] == []
+    [role] = await catalog(
+        seed,
+        "SELECT rolcanlogin, rolsuper, rolbypassrls,"
+        " array(SELECT m.roleid::regrole::text FROM pg_auth_members m"
+        "       WHERE m.member = r.oid) AS member_of,"
+        " array(SELECT m.member::regrole::text || ':' || m.inherit_option::text"
+        "       FROM pg_auth_members m WHERE m.roleid = r.oid) AS members"
+        " FROM pg_roles r WHERE rolname = 'qrza_janitor'",
+    )
+    # Nobody logs in as it or holds its privileges; the owner may only hand it functions.
+    assert (role.rolcanlogin, role.rolsuper, role.rolbypassrls) == (False, False, True)
+    assert role.member_of == []
+    assert role.members == ["qrza_owner:false"]
+
+
 @pytest.mark.parametrize("role", APP_ROLES)
 async def test_app_roles_read_only_public_user_columns(seed: AsyncEngine, role: str) -> None:
     rows = await catalog(
@@ -381,10 +433,23 @@ async def test_app_roles_cannot_bypass_rls(seed: AsyncEngine, role: str) -> None
         seed,
         "SELECT r.rolname FROM pg_roles r WHERE pg_has_role(:role, r.oid, 'MEMBER')"
         " AND (r.rolsuper OR r.rolbypassrls"
-        "      OR r.rolname IN ('qrza_owner', 'qrza_policy', 'qrza_migrator'))",
+        "      OR r.rolname IN ('qrza_owner', 'qrza_policy', 'qrza_janitor', 'qrza_migrator'))",
         role=role,
     )
     assert rows == []
+
+
+# The clean-up functions (migration 0046) belong to qrza_janitor, the one role that
+# deletes; every other SECURITY DEFINER function to qrza_policy, which only reads.
+JANITOR_FUNCTIONS = {
+    "app.purge_read_notifications(integer)",
+    "app.purge_abandoned_uploads(integer)",
+    "app.purge_expired_exports(integer)",
+    "app.purge_delivered_outbox(integer)",
+}
+
+# What qrza_janitor may delete, and its only write privilege anywhere.
+JANITOR_DELETES = {"notifications", "files", "report_exports", "outbox_events"}
 
 
 async def test_definer_functions_belong_to_the_policy_role(seed: AsyncEngine) -> None:
@@ -401,7 +466,8 @@ async def test_definer_functions_belong_to_the_policy_role(seed: AsyncEngine) ->
     assert rows, "expected SECURITY DEFINER helpers in schema app"
     for r in rows:
         assert r.nspname == "app", f"{r.fn} is a SECURITY DEFINER function outside app"
-        assert r.owner == "qrza_policy", f"{r.fn} is owned by {r.owner}"
+        expected = "qrza_janitor" if r.fn in JANITOR_FUNCTIONS else "qrza_policy"
+        assert r.owner == expected, f"{r.fn} is owned by {r.owner}"
         assert r.path is not None, f"{r.fn} does not pin its search_path"
         assert "public" not in r.path and "$user" not in r.path, f"{r.fn}: {r.path}"
 

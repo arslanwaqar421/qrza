@@ -20,10 +20,10 @@
 
 Presigned URLs, form fields and object keys are never logged.
 
-Known follow-up: ``qrza_app`` deletes no rows, so pending rows whose upload
-window expired (and rows never completed) stay in ``files`` until a
-maintenance job, which does not exist yet, removes them. Their objects under
-``uploads/`` are expired by the bucket's lifecycle rule.
+Pending rows whose upload window passed are deleted, with their objects under
+``uploads/``, by the worker's hourly clean-up (``qrza.core.cleanup``, migration
+0046); ``qrza_app`` itself deletes no rows. The bucket's lifecycle rule expires
+anything left under ``uploads/`` as well.
 """
 
 import uuid
