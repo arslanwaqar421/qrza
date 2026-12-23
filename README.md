@@ -139,8 +139,8 @@ Code lives in `backend/src/qrza`:
   second, and run by `beat` every 5 seconds) queues the delivery.
   The hourly `qrza.clean_up` task (`core/cleanup.py`, `scheduled` queue) works
   through each workspace as the system. It deletes notifications read and over
-  90 days old, uploads still pending after their window, ready exports past
-  their expiry (with their objects), and outbox events published over 7 days
+  30 days old, uploads still pending after their window, ready exports past
+  their expiry (with their objects), and outbox events published over 3 days
   ago. It also marks pending invitations past their expiry `expired`.
 - `cli.py`: operational commands, for example `python -m qrza.cli bootstrap-storage`.
 

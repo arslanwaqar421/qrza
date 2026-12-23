@@ -5,10 +5,10 @@ asks which workspaces have something to clean (ids only), then for each one, wit
 that workspace in context and no user (the system), in one transaction, and
 last once with no workspace, for the notifications that belong to none:
 
-- deletes read notifications created over 90 days ago;
+- deletes read notifications created over 30 days ago;
 - deletes files still pending once their upload window has passed;
 - deletes ready exports past their download expiry;
-- deletes outbox events published over 7 days ago;
+- deletes outbox events published over 3 days ago;
 - marks pending invitations past their expiry 'expired' (workspace and group).
 
 Rows are deleted only by the database's ``app.purge_*`` functions, each bounded

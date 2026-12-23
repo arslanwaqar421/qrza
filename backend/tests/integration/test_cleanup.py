@@ -20,7 +20,7 @@ from .test_uploads_api import FakeStorage
 pytestmark = pytest.mark.integration
 
 # Ages, as intervals from now(); NOW for "just now", None for never.
-OLD = timedelta(days=-91)
+OLD = timedelta(days=-31)
 GONE = timedelta(minutes=-1)
 LIVE = timedelta(days=1)
 NOW = timedelta()
@@ -178,7 +178,7 @@ async def _seed(seed: AsyncEngine, t: Tenant) -> Rows:
             kept_files=[await file("pending", LIVE), await file("ready", GONE)],
             dead_exports=[await export("ready", GONE)],
             kept_exports=[await export("ready", LIVE), await export("failed", None)],
-            dead_events=[await event(timedelta(days=-8))],
+            dead_events=[await event(timedelta(days=-4))],
             kept_events=[await event(NOW), await event(None)],
             expired_invitations=[await invitation(GONE)],
             live_invitations=[await invitation(LIVE)],
@@ -382,7 +382,7 @@ async def test_notifications_and_events_of_no_workspace_are_cleaned_too(
                     {"u": me, "agg": note, "published": published},
                 )
             ).scalar_one()
-            for note, published in zip(notes, (timedelta(days=-8), NOW), strict=True)
+            for note, published in zip(notes, (timedelta(days=-4), NOW), strict=True)
         ]
 
     swept = await clean_up(app_sessions, FakeStorage())

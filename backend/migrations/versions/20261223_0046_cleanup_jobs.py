@@ -22,12 +22,12 @@ or two runs at once, removes nothing more.
   (at most 1000), in the current workspace only (notifications and outbox events
   with no workspace, such as security notices, when none is in context; the job
   makes one such pass), matching a fixed rule:
-    ``app.purge_read_notifications``: read, and created over 90 days ago;
+    ``app.purge_read_notifications``: read, and created over 30 days ago;
     ``app.purge_abandoned_uploads``: still pending once the upload window has
     passed (completing then is refused), returning their object keys;
     ``app.purge_expired_exports``: ready and past their download expiry,
     returning their object keys;
-    ``app.purge_delivered_outbox``: published over 7 days ago (delivery retries
+    ``app.purge_delivered_outbox``: published over 3 days ago (delivery retries
     end within the hour).
   The worker deletes the returned objects after the rows are committed; one it
   misses is expired by the bucket's lifecycle rule within a day.
@@ -81,7 +81,7 @@ CREATE FUNCTION app.cleanup_workspaces(p_limit integer) RETURNS SETOF uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT ws FROM (
         SELECT n.workspace_id FROM qrza.notifications n
-        WHERE n.read_at IS NOT NULL AND n.created_at < now() - interval '90 days'
+        WHERE n.read_at IS NOT NULL AND n.created_at < now() - interval '30 days'
         UNION
         SELECT f.workspace_id FROM qrza.files f
         WHERE f.status = 'pending' AND f.upload_expires_at <= now()
@@ -90,7 +90,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         WHERE x.status = 'ready' AND x.expires_at <= now()
         UNION
         SELECT e.workspace_id FROM qrza.outbox_events e
-        WHERE e.published_at < now() - interval '7 days'
+        WHERE e.published_at < now() - interval '3 days'
         UNION
         SELECT i.workspace_id FROM qrza.workspace_invitations i
         WHERE i.status = 'pending' AND i.expires_at <= now()
@@ -112,7 +112,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
         DELETE FROM qrza.notifications WHERE id IN (
             SELECT n.id FROM qrza.notifications n
             WHERE n.workspace_id IS NOT DISTINCT FROM app.current_workspace()
-              AND n.read_at IS NOT NULL AND n.created_at < now() - interval '90 days'
+              AND n.read_at IS NOT NULL AND n.created_at < now() - interval '30 days'
             ORDER BY n.created_at
             LIMIT least(greatest(p_limit, 0), 1000))
         RETURNING 1)
@@ -150,7 +150,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
         DELETE FROM qrza.outbox_events WHERE id IN (
             SELECT e.id FROM qrza.outbox_events e
             WHERE e.workspace_id IS NOT DISTINCT FROM app.current_workspace()
-              AND e.published_at < now() - interval '7 days'
+              AND e.published_at < now() - interval '3 days'
             ORDER BY e.published_at
             LIMIT least(greatest(p_limit, 0), 1000))
         RETURNING 1)

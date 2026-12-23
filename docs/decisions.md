@@ -93,8 +93,8 @@ SAD's retry rule, and why:
 ## 2026-12-23: Clean-up jobs
 
 - Retention, which no spec fixes: notifications are deleted once read and over
-  90 days old, and unread ones are kept. Outbox events are deleted 7 days after
-  they were published.
+  30 days old, and unread ones are kept. Outbox events are deleted 3 days after
+  they were published. Both were chosen by the product owner.
 - Expired exports and abandoned uploads are deleted with their objects, not
   marked `expired`.
 - Invitations past their expiry are marked `expired`, never deleted, so the
