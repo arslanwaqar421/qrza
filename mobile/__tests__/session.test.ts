@@ -32,9 +32,7 @@ function tokens(n: number) {
   };
 }
 
-function memoryStore(
-  initial: string | null = null,
-): TokenStore & { value: string | null } {
+function memoryStore(initial: string | null = null): TokenStore & { value: string | null } {
   const store = {
     value: initial,
     readRefreshToken: async () => store.value,
@@ -55,13 +53,11 @@ function setup(
   const calls: Call[] = [];
   let clock = start;
   const store = memoryStore(saved);
-  const request = jest.fn(
-    async (path: string, options: RequestOptions = {}) => {
-      const call = { path, options };
-      calls.push(call);
-      return handler(call);
-    },
-  ) as unknown as <T>(path: string, options?: RequestOptions) => Promise<T>;
+  const request = jest.fn(async (path: string, options: RequestOptions = {}) => {
+    const call = { path, options };
+    calls.push(call);
+    return handler(call);
+  }) as unknown as <T>(path: string, options?: RequestOptions) => Promise<T>;
   const session = new Session({ request, store, now: () => clock });
   return {
     session,
@@ -103,22 +99,15 @@ describe("Session", () => {
 
   it("signs in with Google: a nonce first, then the ID token with it", async () => {
     const { session, store, calls } = setup(({ path }) => {
-      if (path === "/auth/oauth/nonce")
-        return { nonce: "n".repeat(43), expires_at: "x" };
+      if (path === "/auth/oauth/nonce") return { nonce: "n".repeat(43), expires_at: "x" };
       if (path === "/auth/oauth/google") return { ...tokens(1), user };
       throw new Error(`unexpected ${path}`);
     });
     const nonce = await session.oauthNonce();
     await session.signInWithGoogle("id.token.jwt", nonce);
-    expect(
-      calls.map((c) => [c.path, c.options.method, c.options.body]),
-    ).toEqual([
+    expect(calls.map((c) => [c.path, c.options.method, c.options.body])).toEqual([
       ["/auth/oauth/nonce", "POST", undefined],
-      [
-        "/auth/oauth/google",
-        "POST",
-        { id_token: "id.token.jwt", nonce: "n".repeat(43) },
-      ],
+      ["/auth/oauth/google", "POST", { id_token: "id.token.jwt", nonce: "n".repeat(43) }],
     ]);
     expect(session.getState()).toEqual({ status: "signedIn", user });
     expect(store.value).toBe("refresh-1");
@@ -126,9 +115,7 @@ describe("Session", () => {
 
   it("refuses a nonce answer without a nonce", async () => {
     const { session } = setup(() => ({}));
-    await expect(session.oauthNonce()).rejects.toMatchObject({
-      code: "bad_response",
-    });
+    await expect(session.oauthNonce()).rejects.toMatchObject({ code: "bad_response" });
   });
 
   it("sends the access token on authorized requests", async () => {
@@ -151,10 +138,7 @@ describe("Session", () => {
       { saved: "refresh-1" },
     );
     await session.restore();
-    expect(session.getState()).toEqual({
-      status: "signedIn",
-      user: { ...user, onboarding_completed_at: null },
-    });
+    expect(session.getState()).toEqual({ status: "signedIn", user: { ...user, onboarding_completed_at: null } });
     expect(calls[0].options.body).toEqual({ refresh_token: "refresh-1" });
     expect(calls[1].options.accessToken).toBe("access-2");
     expect(store.value).toBe("refresh-2");
@@ -193,11 +177,7 @@ describe("Session", () => {
     await session.signIn("a@example.com", "pw");
     advance(900_000 - 30_000); // inside the expiry margin
     await session.authorized("/me");
-    expect(calls.map((c) => c.path)).toEqual([
-      "/auth/login",
-      "/auth/refresh",
-      "/me",
-    ]);
+    expect(calls.map((c) => c.path)).toEqual(["/auth/login", "/auth/refresh", "/me"]);
     expect(calls[2].options.accessToken).toBe("access-2");
   });
 
@@ -238,25 +218,17 @@ describe("Session", () => {
     await session.signIn("a@example.com", "pw");
     await expect(session.authorized("/me")).resolves.toEqual({ ok: true });
     expect(meCalls).toBe(2);
-    expect(calls.map((c) => c.path)).toEqual([
-      "/auth/login",
-      "/me",
-      "/auth/refresh",
-      "/me",
-    ]);
+    expect(calls.map((c) => c.path)).toEqual(["/auth/login", "/me", "/auth/refresh", "/me"]);
   });
 
   it("signs out when the refresh token is refused during a request", async () => {
     const { session, store } = setup(({ path }) => {
       if (path === "/auth/login") return { ...tokens(1), user };
-      if (path === "/auth/refresh")
-        throw new ApiError(401, "invalid_refresh_token", null);
+      if (path === "/auth/refresh") throw new ApiError(401, "invalid_refresh_token", null);
       throw unauthenticated();
     });
     await session.signIn("a@example.com", "pw");
-    await expect(session.authorized("/me")).rejects.toBeInstanceOf(
-      SignedOutError,
-    );
+    await expect(session.authorized("/me")).rejects.toBeInstanceOf(SignedOutError);
     expect(session.getState()).toEqual({ status: "signedOut" });
     expect(store.value).toBeNull();
   });
@@ -268,9 +240,7 @@ describe("Session", () => {
     });
     await session.signIn("a@example.com", "pw");
     advance(900_000);
-    await expect(session.authorized("/me")).rejects.toBeInstanceOf(
-      NetworkError,
-    );
+    await expect(session.authorized("/me")).rejects.toBeInstanceOf(NetworkError);
     expect(session.getState()).toEqual({ status: "signedIn", user });
     expect(store.value).toBe("refresh-1");
   });
@@ -281,9 +251,7 @@ describe("Session", () => {
       throw new ApiError(403, "forbidden", null);
     });
     await session.signIn("a@example.com", "pw");
-    await expect(session.authorized("/x")).rejects.toMatchObject({
-      code: "forbidden",
-    });
+    await expect(session.authorized("/x")).rejects.toMatchObject({ code: "forbidden" });
     expect(session.getState().status).toBe("signedIn");
   });
 
@@ -414,11 +382,7 @@ describe("Session", () => {
     await session.signIn("a@example.com", "pw");
     advance(900_000);
     await session.signOutEverywhere();
-    expect(calls.map((call) => call.path)).toEqual([
-      "/auth/login",
-      "/auth/refresh",
-      "/auth/logout-all",
-    ]);
+    expect(calls.map((call) => call.path)).toEqual(["/auth/login", "/auth/refresh", "/auth/logout-all"]);
     expect(calls[2].options.accessToken).toBe("access-2");
     expect(session.getState()).toEqual({ status: "signedOut" });
   });
@@ -429,9 +393,7 @@ describe("Session", () => {
       throw new NetworkError();
     });
     await session.signIn("a@example.com", "pw");
-    await expect(session.signOutEverywhere()).rejects.toBeInstanceOf(
-      NetworkError,
-    );
+    await expect(session.signOutEverywhere()).rejects.toBeInstanceOf(NetworkError);
     expect(session.getState()).toEqual({ status: "signedIn", user });
     expect(store.value).toBe("refresh-1");
   });
@@ -489,20 +451,17 @@ describe("Session", () => {
     [429, "rate_limited"],
     [503, "service_unavailable"],
     [502, "http_502"],
-  ])(
-    "stays unreachable and keeps the saved token when restore gets %i",
-    async (status, code) => {
-      const { session, store } = setup(
-        () => {
-          throw new ApiError(status, code, null);
-        },
-        { saved: "refresh-1" },
-      );
-      await session.restore();
-      expect(session.getState()).toEqual({ status: "unreachable" });
-      expect(store.value).toBe("refresh-1");
-    },
-  );
+  ])("stays unreachable and keeps the saved token when restore gets %i", async (status, code) => {
+    const { session, store } = setup(
+      () => {
+        throw new ApiError(status, code, null);
+      },
+      { saved: "refresh-1" },
+    );
+    await session.restore();
+    expect(session.getState()).toEqual({ status: "unreachable" });
+    expect(store.value).toBe("refresh-1");
+  });
 
   it("shares one restore between concurrent callers", async () => {
     const { session, calls } = setup(
@@ -514,10 +473,7 @@ describe("Session", () => {
     );
     await Promise.all([session.restore(), session.restore()]);
     expect(calls.map((c) => c.path)).toEqual(["/auth/refresh", "/me"]);
-    expect(session.getState()).toEqual({
-      status: "signedIn",
-      user: { ...user, onboarding_completed_at: null },
-    });
+    expect(session.getState()).toEqual({ status: "signedIn", user: { ...user, onboarding_completed_at: null } });
   });
 
   it("clears an unreadable keystore entry and starts signed out", async () => {
@@ -531,10 +487,7 @@ describe("Session", () => {
   });
 
   it("refuses a sign-in answer without tokens or a user", async () => {
-    const { session, store } = setup(() => ({
-      ...tokens(1),
-      user: { email: "a@example.com" },
-    }));
+    const { session, store } = setup(() => ({ ...tokens(1), user: { email: "a@example.com" } }));
     await expect(session.signIn("a@example.com", "pw")).rejects.toMatchObject({
       code: "bad_response",
     });
@@ -550,9 +503,7 @@ describe("Session", () => {
     });
     await session.signIn("a@example.com", "pw");
     advance(900_000);
-    await expect(session.authorized("/me")).rejects.toMatchObject({
-      code: "bad_response",
-    });
+    await expect(session.authorized("/me")).rejects.toMatchObject({ code: "bad_response" });
     expect(store.value).toBe("refresh-1");
   });
 
@@ -563,15 +514,8 @@ describe("Session", () => {
       throw unauthenticated();
     });
     await session.signIn("a@example.com", "pw");
-    await expect(session.authorized("/me")).rejects.toBeInstanceOf(
-      SignedOutError,
-    );
-    expect(calls.map((c) => c.path)).toEqual([
-      "/auth/login",
-      "/me",
-      "/auth/refresh",
-      "/me",
-    ]);
+    await expect(session.authorized("/me")).rejects.toBeInstanceOf(SignedOutError);
+    expect(calls.map((c) => c.path)).toEqual(["/auth/login", "/me", "/auth/refresh", "/me"]);
     expect(session.getState()).toEqual({ status: "signedOut" });
     expect(store.value).toBeNull();
   });
@@ -608,10 +552,7 @@ describe("Session", () => {
     await session.signIn("a@example.com", "pw");
     advance(900_000);
     // A's write waits on a refresh; A signs out and B signs in meanwhile.
-    const pending = session.authorized("/groups/g1/expenses", {
-      method: "POST",
-      body: {},
-    });
+    const pending = session.authorized("/groups/g1/expenses", { method: "POST", body: {} });
     await session.signOut();
     await session.signIn("b@example.com", "pw");
     refreshGate.release();
@@ -639,10 +580,7 @@ describe("Session", () => {
       return { token: options.accessToken };
     });
     await session.signIn("a@example.com", "pw");
-    const pending = session.authorized("/groups/g1/expenses", {
-      method: "POST",
-      body: {},
-    });
+    const pending = session.authorized("/groups/g1/expenses", { method: "POST", body: {} });
     await sent.promise;
     await session.signOut();
     await session.signIn("b@example.com", "pw");
@@ -665,9 +603,7 @@ describe("Session", () => {
     await session.authorized("/me");
     const refresh = calls.find((c) => c.path === "/auth/refresh");
     expect(refresh?.options.timeoutMs).toBe(REFRESH_TIMEOUT_MS);
-    expect(
-      calls.find((c) => c.path === "/me")?.options.timeoutMs,
-    ).toBeUndefined();
+    expect(calls.find((c) => c.path === "/me")?.options.timeoutMs).toBeUndefined();
   });
 
   it("keeps the old refresh token after a timed-out refresh and presents it again", async () => {
@@ -683,9 +619,7 @@ describe("Session", () => {
     });
     await session.signIn("a@example.com", "pw");
     advance(900_000);
-    await expect(session.authorized("/me")).rejects.toEqual(
-      new NetworkError("timeout"),
-    );
+    await expect(session.authorized("/me")).rejects.toEqual(new NetworkError("timeout"));
     expect(store.value).toBe("refresh-1");
     await expect(session.authorized("/me")).resolves.toEqual({ ok: true });
     const sentTokens = calls
@@ -726,10 +660,7 @@ describe("Session", () => {
           timeoutMs: REFRESH_TIMEOUT_MS,
         },
       },
-      {
-        path: "/auth/logout",
-        options: { method: "POST", accessToken: "access-2" },
-      },
+      { path: "/auth/logout", options: { method: "POST", accessToken: "access-2" } },
     ]);
     expect(session.getState()).toEqual({ status: "signedOut" });
     expect(store.value).toBeNull();
@@ -748,9 +679,7 @@ describe("Session", () => {
       await writeGate.promise;
       await write(token);
     };
-    const signingIn = session
-      .signIn("a@example.com", "pw")
-      .catch((e: unknown) => e);
+    const signingIn = session.signIn("a@example.com", "pw").catch((e: unknown) => e);
     await writing.promise;
     const signingOut = session.signOut();
     writeGate.release();
@@ -771,11 +700,7 @@ describe("Session", () => {
     await session.refreshUser();
     expect(session.getState()).toEqual({
       status: "signedIn",
-      user: {
-        ...user,
-        email_verified_at: "2026-12-18T10:00:00Z",
-        onboarding_completed_at: null,
-      },
+      user: { ...user, email_verified_at: "2026-12-18T10:00:00Z", onboarding_completed_at: null },
     });
   });
 
@@ -785,24 +710,12 @@ describe("Session", () => {
       throw new Error(`unexpected ${path}`);
     });
     await session.signIn("a@example.com", "pw");
-    session.acceptProfile({
-      ...profile,
-      id: "someone-else",
-      display_name: "Bilal",
-    });
+    session.acceptProfile({ ...profile, id: "someone-else", display_name: "Bilal" });
     expect(session.getState()).toEqual({ status: "signedIn", user });
-    session.acceptProfile({
-      ...profile,
-      display_name: "Ayesha K",
-      locale: "ur" as const,
-    });
+    session.acceptProfile({ ...profile, display_name: "Ayesha K", locale: "ur" as const });
     expect(session.getState()).toEqual({
       status: "signedIn",
-      user: {
-        ...user,
-        display_name: "Ayesha K",
-        onboarding_completed_at: null,
-      },
+      user: { ...user, display_name: "Ayesha K", onboarding_completed_at: null },
     });
   });
 
@@ -816,11 +729,7 @@ describe("Session", () => {
     await session.signIn("a@example.com", "pw");
     session.expireAccessToken();
     await session.authorized("/me");
-    expect(calls.map((c) => c.path)).toEqual([
-      "/auth/login",
-      "/auth/refresh",
-      "/me",
-    ]);
+    expect(calls.map((c) => c.path)).toEqual(["/auth/login", "/auth/refresh", "/me"]);
     expect(calls[2].options.accessToken).toBe("access-2");
   });
 
@@ -850,24 +759,14 @@ describe("Session", () => {
   });
 });
 
-async function waitForCall(
-  calls: Call[],
-  path: string,
-  count: number,
-): Promise<void> {
-  for (
-    let i = 0;
-    i < 50 && calls.filter((c) => c.path === path).length < count;
-    i += 1
-  ) {
+async function waitForCall(calls: Call[], path: string, count: number): Promise<void> {
+  for (let i = 0; i < 50 && calls.filter((c) => c.path === path).length < count; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
 }
 
 describe("Session.reauthenticate", () => {
-  function signedIn(
-    onLogin: (n: number) => unknown = (n) => ({ ...tokens(n), user }),
-  ) {
+  function signedIn(onLogin: (n: number) => unknown = (n) => ({ ...tokens(n), user })) {
     let logins = 0;
     const ctx = setup(({ path }) => {
       if (path === "/auth/login") {
@@ -893,14 +792,8 @@ describe("Session.reauthenticate", () => {
     await session.lastRevoke;
     expect(states).toEqual(["signedIn"]);
     expect(store.value).toBe("refresh-2");
-    expect(calls[1]).toMatchObject({
-      path: "/auth/login",
-      options: { body: { email: "a@example.com", password: "pw" } },
-    });
-    expect(calls[2]).toMatchObject({
-      path: "/auth/logout",
-      options: { accessToken: "access-1" },
-    });
+    expect(calls[1]).toMatchObject({ path: "/auth/login", options: { body: { email: "a@example.com", password: "pw" } } });
+    expect(calls[2]).toMatchObject({ path: "/auth/logout", options: { accessToken: "access-1" } });
     expect(seen).toEqual([{ token: "access-1", superseded: true }]);
     await session.authorized("/me").catch(() => undefined);
     expect(calls[3].options.accessToken).toBe("access-2");
@@ -914,9 +807,7 @@ describe("Session.reauthenticate", () => {
     await session.signIn("a@example.com", "pw");
     const task = jest.fn();
     session.onSignOut(task);
-    await expect(session.reauthenticate("wrong")).rejects.toMatchObject({
-      code: "invalid_credentials",
-    });
+    await expect(session.reauthenticate("wrong")).rejects.toMatchObject({ code: "invalid_credentials" });
     expect(session.getState().status).toBe("signedIn");
     expect(store.value).toBe("refresh-1");
     expect(task).not.toHaveBeenCalled();
@@ -941,11 +832,9 @@ describe("Session.reauthenticate", () => {
     await expect(pending).rejects.toBeInstanceOf(SignedOutError);
     await session.lastRevoke;
     expect(session.getState()).toEqual({ status: "signedOut" });
-    expect(
-      calls
-        .filter((c) => c.path === "/auth/logout")
-        .map((c) => c.options.accessToken),
-    ).toContain("access-2");
+    expect(calls.filter((c) => c.path === "/auth/logout").map((c) => c.options.accessToken)).toContain(
+      "access-2",
+    );
   });
 
   it("an old-session request refused after reauthenticate doesn't sign out and doesn't hang", async () => {
@@ -973,9 +862,10 @@ describe("Session.reauthenticate", () => {
     answer.release();
     await expect(read).resolves.toEqual(profile);
     expect(session.getState().status).toBe("signedIn");
-    expect(
-      calls.filter((c) => c.path === "/me").map((c) => c.options.accessToken),
-    ).toEqual(["access-1", "access-2"]);
+    expect(calls.filter((c) => c.path === "/me").map((c) => c.options.accessToken)).toEqual([
+      "access-1",
+      "access-2",
+    ]);
   });
 
   it("an old-session request waiting on a refresh during reauthenticate uses the new sign-in", async () => {
@@ -1033,24 +923,16 @@ describe("Session.reauthenticate", () => {
     await expect(pending).rejects.toBeInstanceOf(SignedOutError);
     await session.lastRevoke;
     expect(session.getState()).toEqual({ status: "signedOut" });
-    const revoked = calls
-      .filter((c) => c.path === "/auth/logout")
-      .map((c) => c.options.accessToken);
+    const revoked = calls.filter((c) => c.path === "/auth/logout").map((c) => c.options.accessToken);
     expect(revoked).toEqual(expect.arrayContaining(["access-1", "access-2"]));
   });
 
   it("refuses without a signed-in person with an email", async () => {
-    const { session, calls } = signedIn((n) => ({
-      ...tokens(n),
-      user: { ...user, email: null },
-    }));
-    await expect(session.reauthenticate("pw")).rejects.toBeInstanceOf(
-      SignedOutError,
-    );
+    const { session, calls } = signedIn((n) => ({ ...tokens(n), user: { ...user, email: null } }));
+    await expect(session.reauthenticate("pw")).rejects.toBeInstanceOf(SignedOutError);
     await session.signIn("a@example.com", "pw");
-    await expect(session.reauthenticate("pw")).rejects.toBeInstanceOf(
-      SignedOutError,
-    );
+    await expect(session.reauthenticate("pw")).rejects.toBeInstanceOf(SignedOutError);
     expect(calls.filter((c) => c.path === "/auth/login")).toHaveLength(1);
   });
 });
+

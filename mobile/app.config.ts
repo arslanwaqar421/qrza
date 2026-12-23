@@ -33,15 +33,10 @@ import type { ConfigContext, ExpoConfig } from "expo/config";
  * settings). Without one, that platform offers no Google sign-in.
  */
 
-export const LINK_PATHS = [
-  "/verify-email",
-  "/reset-password",
-  "/group-invite",
-] as const;
+export const LINK_PATHS = ["/verify-email", "/reset-password", "/group-invite"] as const;
 
 // A plain DNS host name: no scheme, port, path or wildcard.
-const HOST =
-  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -49,16 +44,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function easProjectId(raw: string | undefined): string | null {
   const value = (raw ?? "").trim().toLowerCase();
   if (!value) return null;
-  if (!UUID.test(value))
-    throw new Error("QRZA_EAS_PROJECT_ID must be the EAS project's UUID");
+  if (!UUID.test(value)) throw new Error("QRZA_EAS_PROJECT_ID must be the EAS project's UUID");
   return value;
 }
 
 /** The config with the EAS project id set, or unchanged without one. */
-export function withEasProject(
-  config: ExpoConfig,
-  projectId: string | null,
-): ExpoConfig {
+export function withEasProject(config: ExpoConfig, projectId: string | null): ExpoConfig {
   if (!projectId) return config;
   const extra = config.extra ?? {};
   const eas = (extra.eas ?? {}) as Record<string, unknown>;
@@ -71,18 +62,13 @@ export function googleServicesFile(raw: string | undefined): string | null {
   if (!value) return null;
   // Prebuild copies the file and fails the build if it is missing.
   if (!value.endsWith(".json") || /[\r\n]/.test(value)) {
-    throw new Error(
-      "QRZA_GOOGLE_SERVICES_FILE must be the path to google-services.json",
-    );
+    throw new Error("QRZA_GOOGLE_SERVICES_FILE must be the path to google-services.json");
   }
   return value;
 }
 
 /** The config with FCM for Android push, or unchanged without a file. */
-export function withGoogleServices(
-  config: ExpoConfig,
-  file: string | null,
-): ExpoConfig {
+export function withGoogleServices(config: ExpoConfig, file: string | null): ExpoConfig {
   if (!file) return config;
   return {
     ...config,
@@ -92,19 +78,15 @@ export function withGoogleServices(
   };
 }
 
+// As auth/google checks it (the config loader can't import app code).
 const GOOGLE_CLIENT_ID = /^([0-9]+-[a-z0-9]+)\.apps\.googleusercontent\.com$/;
 
 /** A validated Google OAuth client id, or null when none is configured. */
-export function googleClientId(
-  raw: string | undefined,
-  name: string,
-): string | null {
+export function googleClientId(raw: string | undefined, name: string): string | null {
   const value = (raw ?? "").trim();
   if (!value) return null;
   if (!GOOGLE_CLIENT_ID.test(value)) {
-    throw new Error(
-      `${name} must be a Google OAuth client id (…apps.googleusercontent.com)`,
-    );
+    throw new Error(`${name} must be a Google OAuth client id (…apps.googleusercontent.com)`);
   }
   return value;
 }
@@ -114,21 +96,14 @@ export function withGoogleSignIn(
   config: ExpoConfig,
   clients: { ios: string | null; android: string | null },
 ): ExpoConfig {
-  const ids = [clients.ios, clients.android].filter(
-    (id): id is string => id !== null,
-  );
+  const ids = [clients.ios, clients.android].filter((id): id is string => id !== null);
   if (ids.length === 0) return config;
   const existing = config.scheme === undefined ? [] : [config.scheme].flat();
-  const redirects = ids.map(
-    (id) => `com.googleusercontent.apps.${GOOGLE_CLIENT_ID.exec(id)?.[1]}`,
-  );
+  const redirects = ids.map((id) => `com.googleusercontent.apps.${GOOGLE_CLIENT_ID.exec(id)?.[1]}`);
   return {
     ...config,
     scheme: [...new Set([...existing, ...redirects])],
-    extra: {
-      ...config.extra,
-      googleClientIds: { ios: clients.ios, android: clients.android },
-    },
+    extra: { ...config.extra, googleClientIds: { ios: clients.ios, android: clients.android } },
   };
 }
 
@@ -137,18 +112,13 @@ export function linkHost(raw: string | undefined): string | null {
   const value = (raw ?? "").trim().toLowerCase();
   if (!value) return null;
   if (!HOST.test(value)) {
-    throw new Error(
-      "QRZA_APP_LINK_HOST must be a host name such as app.example.com",
-    );
+    throw new Error("QRZA_APP_LINK_HOST must be a host name such as app.example.com");
   }
   return value;
 }
 
 /** The config with app links for `host` added, or unchanged without a host. */
-export function withAppLinks(
-  config: ExpoConfig,
-  host: string | null,
-): ExpoConfig {
+export function withAppLinks(config: ExpoConfig, host: string | null): ExpoConfig {
   if (!host) return config;
   return {
     ...config,
@@ -171,22 +141,13 @@ export default ({ config }: ConfigContext): ExpoConfig =>
   withGoogleSignIn(
     withGoogleServices(
       withEasProject(
-        withAppLinks(
-          config as ExpoConfig,
-          linkHost(process.env.QRZA_APP_LINK_HOST),
-        ),
+        withAppLinks(config as ExpoConfig, linkHost(process.env.QRZA_APP_LINK_HOST)),
         easProjectId(process.env.QRZA_EAS_PROJECT_ID),
       ),
       googleServicesFile(process.env.QRZA_GOOGLE_SERVICES_FILE),
     ),
     {
-      ios: googleClientId(
-        process.env.QRZA_GOOGLE_IOS_CLIENT_ID,
-        "QRZA_GOOGLE_IOS_CLIENT_ID",
-      ),
-      android: googleClientId(
-        process.env.QRZA_GOOGLE_ANDROID_CLIENT_ID,
-        "QRZA_GOOGLE_ANDROID_CLIENT_ID",
-      ),
+      ios: googleClientId(process.env.QRZA_GOOGLE_IOS_CLIENT_ID, "QRZA_GOOGLE_IOS_CLIENT_ID"),
+      android: googleClientId(process.env.QRZA_GOOGLE_ANDROID_CLIENT_ID, "QRZA_GOOGLE_ANDROID_CLIENT_ID"),
     },
   );

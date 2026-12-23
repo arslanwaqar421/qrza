@@ -10,21 +10,11 @@ describe("parseAccountLink", () => {
     [`qrza:///reset-password#token=${TOKEN}`, "reset-password"],
     [`qrza://group-invite/#token=${TOKEN}`, "group-invite"],
     [`https://app.example.com/verify-email#token=${TOKEN}`, "verify-email"],
-    [
-      `https://app.example.com/base/group-invite#token=${TOKEN}`,
-      "group-invite",
-    ],
-    [
-      `exp://192.168.1.20:8081/--/reset-password#token=${TOKEN}`,
-      "reset-password",
-    ],
+    [`https://app.example.com/base/group-invite#token=${TOKEN}`, "group-invite"],
+    [`exp://192.168.1.20:8081/--/reset-password#token=${TOKEN}`, "reset-password"],
     [`/verify-email#token=${TOKEN}`, "verify-email"],
   ])("reads %s", (raw, kind) => {
-    expect(parseAccountLink(raw)).toEqual({
-      kind,
-      path: `/${kind}`,
-      token: TOKEN,
-    });
+    expect(parseAccountLink(raw)).toEqual({ kind, path: `/${kind}`, token: TOKEN });
   });
 
   it("reads the token from the fragment only, never the query", () => {
@@ -38,10 +28,7 @@ describe("parseAccountLink", () => {
   it.each([
     ["no token", "qrza://verify-email"],
     ["a short token", "qrza://verify-email#token=abc"],
-    [
-      "characters a token never has",
-      `qrza://verify-email#token=${TOKEN}%3Cscript%3E`,
-    ],
+    ["characters a token never has", `qrza://verify-email#token=${TOKEN}%3Cscript%3E`],
     ["two tokens", `qrza://verify-email#token=${TOKEN}&token=${TOKEN}`],
     ["bad escapes", "qrza://verify-email#token=%E0%A4%A"],
     ["an overlong token", `qrza://verify-email#token=${"a".repeat(129)}`],
@@ -62,9 +49,7 @@ describe("parseAccountLink", () => {
   });
 
   it("refuses absurdly long input", () => {
-    expect(
-      parseAccountLink(`qrza://verify-email#token=${"a".repeat(5000)}`),
-    ).toBeNull();
+    expect(parseAccountLink(`qrza://verify-email#token=${"a".repeat(5000)}`)).toBeNull();
   });
 });
 
@@ -121,19 +106,16 @@ describe("redirectSystemPath", () => {
   });
 
   it("opens the bare path and keeps the token in memory", () => {
-    const path = redirectSystemPath({
-      path: `qrza://verify-email#token=${TOKEN}`,
-      initial: true,
-    });
+    const path = redirectSystemPath({ path: `qrza://verify-email#token=${TOKEN}`, initial: true });
     expect(path).toBe("/verify-email");
     expect(path).not.toContain(TOKEN);
     expect(pendingLinks.get("verify-email")).toBe(TOKEN);
   });
 
   it("passes other links through unchanged", () => {
-    expect(
-      redirectSystemPath({ path: "qrza://workspaces/w1", initial: false }),
-    ).toBe("qrza://workspaces/w1");
+    expect(redirectSystemPath({ path: "qrza://workspaces/w1", initial: false })).toBe(
+      "qrza://workspaces/w1",
+    );
   });
 
   it("never passes a token on in a link it doesn't know", () => {
@@ -146,9 +128,9 @@ describe("redirectSystemPath", () => {
 
   it("drops a held invitation when a broken invitation link arrives", () => {
     pendingLinks.hold("group-invite", TOKEN);
-    expect(
-      redirectSystemPath({ path: "qrza://group-invite", initial: false }),
-    ).toBe("/group-invite");
+    expect(redirectSystemPath({ path: "qrza://group-invite", initial: false })).toBe(
+      "/group-invite",
+    );
     expect(pendingLinks.get("group-invite")).toBeNull();
   });
 });

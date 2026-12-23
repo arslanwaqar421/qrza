@@ -27,12 +27,10 @@ const mockPrompt = jest.fn();
 const mockRequests: Record<string, unknown>[] = [];
 jest.mock("expo-auth-session", () => ({
   ResponseType: { Code: "code" },
-  AuthRequest: jest
-    .fn()
-    .mockImplementation((config: Record<string, unknown>) => {
-      mockRequests.push(config);
-      return { codeVerifier: "verifier", promptAsync: mockPrompt };
-    }),
+  AuthRequest: jest.fn().mockImplementation((config: Record<string, unknown>) => {
+    mockRequests.push(config);
+    return { codeVerifier: "verifier", promptAsync: mockPrompt };
+  }),
   exchangeCodeAsync: jest.fn(),
 }));
 
@@ -95,10 +93,7 @@ describe("Google sign-in", () => {
       },
       GOOGLE_DISCOVERY,
     );
-    expect(mockSession.signInWithGoogle).toHaveBeenCalledWith(
-      "id.token.jwt",
-      NONCE,
-    );
+    expect(mockSession.signInWithGoogle).toHaveBeenCalledWith("id.token.jwt", NONCE);
   });
 
   it.each(["cancel", "dismiss"])(
@@ -112,33 +107,16 @@ describe("Google sign-in", () => {
   );
 
   it.each([
-    [
-      "an error answer",
-      { type: "error", params: { error: "access_denied" } },
-      undefined,
-    ],
-    [
-      "a failed exchange",
-      { type: "success", params: { code: "c" } },
-      new Error("network"),
-    ],
-    [
-      "no ID token",
-      { type: "success", params: { code: "c" } },
-      { accessToken: "a" },
-    ],
-  ])(
-    "fails with %s and sends nothing to the API",
-    async (_name, prompt, exchanged) => {
-      mockPrompt.mockResolvedValue(prompt);
-      if (exchanged instanceof Error) exchange.mockRejectedValue(exchanged);
-      else exchange.mockResolvedValue(exchanged);
-      await expect(signInWithGoogle()).rejects.toBeInstanceOf(
-        GoogleSignInError,
-      );
-      expect(mockSession.signInWithGoogle).not.toHaveBeenCalled();
-    },
-  );
+    ["an error answer", { type: "error", params: { error: "access_denied" } }, undefined],
+    ["a failed exchange", { type: "success", params: { code: "c" } }, new Error("network")],
+    ["no ID token", { type: "success", params: { code: "c" } }, { accessToken: "a" }],
+  ])("fails with %s and sends nothing to the API", async (_name, prompt, exchanged) => {
+    mockPrompt.mockResolvedValue(prompt);
+    if (exchanged instanceof Error) exchange.mockRejectedValue(exchanged);
+    else exchange.mockResolvedValue(exchanged);
+    await expect(signInWithGoogle()).rejects.toBeInstanceOf(GoogleSignInError);
+    expect(mockSession.signInWithGoogle).not.toHaveBeenCalled();
+  });
 
   it("is not started without a client id", async () => {
     mockExtra = {};

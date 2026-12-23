@@ -1,10 +1,4 @@
-import {
-  act,
-  fireEvent,
-  renderRouter,
-  screen,
-  waitFor,
-} from "expo-router/testing-library";
+import { act, fireEvent, renderRouter, screen, waitFor } from "expo-router/testing-library";
 import { AccessibilityInfo, Alert, type AlertButton } from "react-native";
 
 import { ApiError, NetworkError } from "../src/api/errors";
@@ -73,9 +67,7 @@ function pending() {
 }
 
 /** Press Enter twice in a row, before the first send has finished or re-rendered. */
-async function submitTwiceWithoutWaiting(input: {
-  props: { onSubmitEditing?: () => void };
-}) {
+async function submitTwiceWithoutWaiting(input: { props: { onSubmitEditing?: () => void } }) {
   await act(async () => {
     input.props.onSubmitEditing?.();
     input.props.onSubmitEditing?.();
@@ -85,9 +77,7 @@ async function submitTwiceWithoutWaiting(input: {
 /** Press "Sign out everywhere", then the alert's destructive button. */
 async function confirmSignOutEverywhere() {
   const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
-  await fireEvent.press(
-    screen.getByRole("button", { name: "Sign out everywhere" }),
-  );
+  await fireEvent.press(screen.getByRole("button", { name: "Sign out everywhere" }));
   const buttons = (alert.mock.calls[0]?.[2] ?? []) as AlertButton[];
   const destructive = buttons.find((button) => button.style === "destructive");
   expect(destructive).toBeDefined();
@@ -147,20 +137,11 @@ describe("sign in", () => {
 
   it("signs in with a normalised email", async () => {
     await renderRouter("src/app", { initialUrl: "/sign-in" });
-    await fireEvent.changeText(
-      screen.getByLabelText("Email"),
-      "  Ayesha@Example.com ",
-    );
-    await fireEvent.changeText(
-      screen.getByLabelText("Password"),
-      "correct horse battery",
-    );
+    await fireEvent.changeText(screen.getByLabelText("Email"), "  Ayesha@Example.com ");
+    await fireEvent.changeText(screen.getByLabelText("Password"), "correct horse battery");
     await fireEvent.press(screen.getByRole("button", { name: "Sign in" }));
     await waitFor(() =>
-      expect(mockSession.signIn).toHaveBeenCalledWith(
-        "ayesha@example.com",
-        "correct horse battery",
-      ),
+      expect(mockSession.signIn).toHaveBeenCalledWith("ayesha@example.com", "correct horse battery"),
     );
   });
 
@@ -183,9 +164,7 @@ describe("sign in", () => {
     });
 
     it("signs in, and says nothing when Google's page is closed", async () => {
-      mockGoogle.signIn
-        .mockResolvedValueOnce("cancelled")
-        .mockResolvedValueOnce("signedIn");
+      mockGoogle.signIn.mockResolvedValueOnce("cancelled").mockResolvedValueOnce("signedIn");
       await renderRouter("src/app", { initialUrl: "/sign-in" });
       await fireEvent.press(screen.getByRole("button", { name: GOOGLE }));
       await waitFor(() => expect(mockGoogle.signIn).toHaveBeenCalledTimes(1));
@@ -203,18 +182,9 @@ describe("sign in", () => {
         new ApiError(403, "email_not_verified", "server words"),
         "Google hasn't verified this email address, so it can't be used to sign in. Verify it with Google, or sign in with your password.",
       ],
-      [
-        new ApiError(401, "oauth_failed", "server words"),
-        "Signing in with Google didn't work. Try again.",
-      ],
-      [
-        new ApiError(503, "service_unavailable", null),
-        "QRZA is busy right now. Try again shortly.",
-      ],
-      [
-        new GoogleSignInError(),
-        "Signing in with Google didn't work. Try again.",
-      ],
+      [new ApiError(401, "oauth_failed", "server words"), "Signing in with Google didn't work. Try again."],
+      [new ApiError(503, "service_unavailable", null), "QRZA is busy right now. Try again shortly."],
+      [new GoogleSignInError(), "Signing in with Google didn't work. Try again."],
     ])("explains %s in plain words", async (error, message) => {
       mockGoogle.signIn.mockRejectedValueOnce(error);
       await renderRouter("src/app", { initialUrl: "/sign-in" });
@@ -229,15 +199,10 @@ describe("sign in", () => {
       new ApiError(401, "invalid_credentials", "server words"),
     );
     await renderRouter("src/app", { initialUrl: "/sign-in" });
-    await fireEvent.changeText(
-      screen.getByLabelText("Email"),
-      "ayesha@example.com",
-    );
+    await fireEvent.changeText(screen.getByLabelText("Email"), "ayesha@example.com");
     await fireEvent.changeText(screen.getByLabelText("Password"), "wrong");
     await fireEvent.press(screen.getByRole("button", { name: "Sign in" }));
-    expect(
-      await screen.findByText("The email or password is incorrect."),
-    ).toBeTruthy();
+    expect(await screen.findByText("The email or password is incorrect.")).toBeTruthy();
     expect(screen.queryByText("server words")).toBeNull();
     expect(screen.getByLabelText("Password").props.value).toBe("");
   });
@@ -246,31 +211,20 @@ describe("sign in", () => {
     const announce = jest.spyOn(AccessibilityInfo, "announceForAccessibility");
     mockSession.signIn.mockRejectedValueOnce(new NetworkError());
     await renderRouter("src/app", { initialUrl: "/sign-in" });
-    await fireEvent.changeText(
-      screen.getByLabelText("Email"),
-      "ayesha@example.com",
-    );
-    await fireEvent.changeText(
-      screen.getByLabelText("Password"),
-      "correct horse battery",
-    );
+    await fireEvent.changeText(screen.getByLabelText("Email"), "ayesha@example.com");
+    await fireEvent.changeText(screen.getByLabelText("Password"), "correct horse battery");
     await fireEvent.press(screen.getByRole("button", { name: "Sign in" }));
     const message = "Can't reach QRZA. Check your connection and try again.";
     expect(await screen.findByText(message)).toBeTruthy();
     expect(announce).toHaveBeenCalledWith(message);
-    expect(screen.getByLabelText("Password").props.value).toBe(
-      "correct horse battery",
-    );
+    expect(screen.getByLabelText("Password").props.value).toBe("correct horse battery");
   });
 
   it("sends once while a sign-in is in flight", async () => {
     const gate = pending();
     mockSession.signIn.mockImplementationOnce(() => gate.promise);
     await renderRouter("src/app", { initialUrl: "/sign-in" });
-    await fireEvent.changeText(
-      screen.getByLabelText("Email"),
-      "ayesha@example.com",
-    );
+    await fireEvent.changeText(screen.getByLabelText("Email"), "ayesha@example.com");
     const password = screen.getByLabelText("Password");
     await fireEvent.changeText(password, "correct horse battery");
     await submitTwiceWithoutWaiting(password);
@@ -284,14 +238,8 @@ describe("sign in", () => {
       mockSession.set({ status: "signedIn", user });
     });
     await renderRouter("src/app", { initialUrl: "/sign-in" });
-    await fireEvent.changeText(
-      screen.getByLabelText("Email"),
-      "ayesha@example.com",
-    );
-    await fireEvent.changeText(
-      screen.getByLabelText("Password"),
-      "correct horse battery",
-    );
+    await fireEvent.changeText(screen.getByLabelText("Email"), "ayesha@example.com");
+    await fireEvent.changeText(screen.getByLabelText("Password"), "correct horse battery");
     await fireEvent.press(screen.getByRole("button", { name: "Sign in" }));
     expect(await screen.findByText("Salaam, Ayesha")).toBeTruthy();
   });
@@ -300,14 +248,9 @@ describe("sign in", () => {
 describe("sign up", () => {
   it("asks for a long enough password and a name", async () => {
     await renderRouter("src/app", { initialUrl: "/sign-up" });
-    await fireEvent.changeText(
-      screen.getByLabelText("Email"),
-      "ayesha@example.com",
-    );
+    await fireEvent.changeText(screen.getByLabelText("Email"), "ayesha@example.com");
     await fireEvent.changeText(screen.getByLabelText("Password"), "short");
-    await fireEvent.press(
-      screen.getByRole("button", { name: "Create account" }),
-    );
+    await fireEvent.press(screen.getByRole("button", { name: "Create account" }));
     expect(await screen.findByText("Use at least 10 characters.")).toBeTruthy();
     expect(screen.getByText("Enter your name.")).toBeTruthy();
     expect(mockSession.register).not.toHaveBeenCalled();
@@ -315,21 +258,10 @@ describe("sign up", () => {
 
   it("creates the account with a trimmed name", async () => {
     await renderRouter("src/app", { initialUrl: "/sign-up" });
-    await fireEvent.changeText(
-      screen.getByLabelText("Your name"),
-      "  Ayesha Khan ",
-    );
-    await fireEvent.changeText(
-      screen.getByLabelText("Email"),
-      "Ayesha@example.com",
-    );
-    await fireEvent.changeText(
-      screen.getByLabelText("Password"),
-      "correct horse battery",
-    );
-    await fireEvent.press(
-      screen.getByRole("button", { name: "Create account" }),
-    );
+    await fireEvent.changeText(screen.getByLabelText("Your name"), "  Ayesha Khan ");
+    await fireEvent.changeText(screen.getByLabelText("Email"), "Ayesha@example.com");
+    await fireEvent.changeText(screen.getByLabelText("Password"), "correct horse battery");
+    await fireEvent.press(screen.getByRole("button", { name: "Create account" }));
     await waitFor(() =>
       expect(mockSession.register).toHaveBeenCalledWith(
         "ayesha@example.com",
@@ -341,40 +273,24 @@ describe("sign up", () => {
 
   async function fillSignUp() {
     await fireEvent.changeText(screen.getByLabelText("Your name"), "Ayesha");
-    await fireEvent.changeText(
-      screen.getByLabelText("Email"),
-      "ayesha@example.com",
-    );
-    await fireEvent.changeText(
-      screen.getByLabelText("Password"),
-      "correct horse battery",
-    );
+    await fireEvent.changeText(screen.getByLabelText("Email"), "ayesha@example.com");
+    await fireEvent.changeText(screen.getByLabelText("Password"), "correct horse battery");
   }
 
   it("marks the field the API refused, in the app's own words", async () => {
     const serverText = "Value error, must be a valid email address";
     mockSession.register.mockRejectedValueOnce(
-      new ApiError(422, "validation_failed", null, [
-        { pointer: "/email", message: serverText },
-      ]),
+      new ApiError(422, "validation_failed", null, [{ pointer: "/email", message: serverText }]),
     );
     await renderRouter("src/app", { initialUrl: "/sign-up" });
     await fillSignUp();
-    await fireEvent.press(
-      screen.getByRole("button", { name: "Create account" }),
-    );
-    expect(
-      await screen.findByText("Enter a valid email, like name@example.com."),
-    ).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Create account" }));
+    expect(await screen.findByText("Enter a valid email, like name@example.com.")).toBeTruthy();
     expect(screen.queryByText(serverText)).toBeNull();
-    expect(
-      screen.getByText(
-        "Some details aren't right. Check the form and try again.",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText("Some details aren't right. Check the form and try again.")).toBeTruthy();
   });
 
-  it('shows a refused name under "Your name"', async () => {
+  it("shows a refused name under \"Your name\"", async () => {
     mockSession.register.mockRejectedValueOnce(
       new ApiError(422, "validation_failed", null, [
         { pointer: "/display_name", message: "Value error, bad name" },
@@ -382,29 +298,19 @@ describe("sign up", () => {
     );
     await renderRouter("src/app", { initialUrl: "/sign-up" });
     await fillSignUp();
-    await fireEvent.press(
-      screen.getByRole("button", { name: "Create account" }),
-    );
+    await fireEvent.press(screen.getByRole("button", { name: "Create account" }));
     const words = "Use at most 60 characters, without hidden characters.";
     expect(await screen.findByText(words)).toBeTruthy();
-    expect(screen.getByLabelText("Your name").props.accessibilityHint).toBe(
-      words,
-    );
+    expect(screen.getByLabelText("Your name").props.accessibilityHint).toBe(words);
     expect(screen.queryByText("Value error, bad name")).toBeNull();
   });
 
   it("says when the email can't be used", async () => {
-    mockSession.register.mockRejectedValueOnce(
-      new ApiError(409, "email_unavailable", "taken"),
-    );
+    mockSession.register.mockRejectedValueOnce(new ApiError(409, "email_unavailable", "taken"));
     await renderRouter("src/app", { initialUrl: "/sign-up" });
     await fillSignUp();
-    await fireEvent.press(
-      screen.getByRole("button", { name: "Create account" }),
-    );
-    expect(
-      await screen.findByText("This email can't be used to create an account."),
-    ).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Create account" }));
+    expect(await screen.findByText("This email can't be used to create an account.")).toBeTruthy();
     expect(screen.queryByText("taken")).toBeNull();
   });
 
@@ -415,9 +321,7 @@ describe("sign up", () => {
     await fillSignUp();
     const password = screen.getByLabelText("Password");
     await submitTwiceWithoutWaiting(password);
-    await fireEvent.press(
-      screen.getByRole("button", { name: "Create account" }),
-    );
+    await fireEvent.press(screen.getByRole("button", { name: "Create account" }));
     expect(mockSession.register).toHaveBeenCalledTimes(1);
     await act(async () => gate.release());
   });
@@ -465,8 +369,6 @@ describe("account", () => {
       ),
     ).toBeTruthy();
     expect(screen).toHavePathname("/account");
-    expect(
-      screen.getByRole("button", { name: "Sign out everywhere" }),
-    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Sign out everywhere" })).toBeEnabled();
   });
 });

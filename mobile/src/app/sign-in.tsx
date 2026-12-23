@@ -3,18 +3,9 @@ import { useRef, useState } from "react";
 import { AccessibilityInfo, StyleSheet, Text } from "react-native";
 
 import { ApiError, messageFor } from "../api/errors";
-import {
-  googleClientId,
-  GoogleSignInError,
-  signInWithGoogle,
-} from "../auth/google";
+import { googleClientId, GoogleSignInError, signInWithGoogle } from "../auth/google";
 import { session } from "../auth/session";
-import {
-  EMAIL_MAX,
-  emailError,
-  normaliseEmail,
-  SIGN_IN_PASSWORD_MAX,
-} from "../auth/validation";
+import { EMAIL_MAX, emailError, normaliseEmail, SIGN_IN_PASSWORD_MAX } from "../auth/validation";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { Screen } from "../ui/Screen";
@@ -37,9 +28,7 @@ function googleMessage(error: unknown): string {
 export default function SignIn() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [errors, setErrors] = useState<{ email?: string; password?: string }>(
-    {},
-  );
+  const [errors, setErrors] = useState<{ email?: string; password?: string }>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
@@ -69,8 +58,7 @@ export default function SignIn() {
       signedIn = true;
     } catch (error) {
       const message = messageFor(error);
-      if (error instanceof ApiError && error.code === "invalid_credentials")
-        setPassword("");
+      if (error instanceof ApiError && error.code === "invalid_credentials") setPassword("");
       setNotice(message);
       setBusy(false);
       AccessibilityInfo.announceForAccessibility(message);
@@ -129,12 +117,7 @@ export default function SignIn() {
         maxLength={SIGN_IN_PASSWORD_MAX}
         onSubmitEditing={submit}
       />
-      <Button
-        title="Sign in"
-        onPress={submit}
-        busy={busy}
-        disabled={googleBusy}
-      />
+      <Button title="Sign in" onPress={submit} busy={busy} disabled={googleBusy} />
       {google ? (
         <Button
           title="Continue with Google"

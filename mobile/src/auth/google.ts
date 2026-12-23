@@ -20,11 +20,12 @@ import { Platform } from "react-native";
 
 import { session } from "./session";
 
+const GOOGLE_CLIENT_ID = /^([0-9]+-[a-z0-9]+)\.apps\.googleusercontent\.com$/;
+
 export const GOOGLE_DISCOVERY = {
   authorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth",
   tokenEndpoint: "https://oauth2.googleapis.com/token",
 };
-const CLIENT_ID = /^([0-9]+-[a-z0-9]+)\.apps\.googleusercontent\.com$/;
 
 /** Google's answer could not be used (an error page, a failed code exchange). */
 export class GoogleSignInError extends Error {
@@ -42,12 +43,12 @@ export function googleClientId(): string | null {
     Platform.OS === "ios" || Platform.OS === "android"
       ? extra?.googleClientIds?.[Platform.OS]
       : undefined;
-  return typeof raw === "string" && CLIENT_ID.test(raw) ? raw : null;
+  return typeof raw === "string" && GOOGLE_CLIENT_ID.test(raw) ? raw : null;
 }
 
 /** A native client's redirect: its client id reversed, as a URL scheme. */
 export function googleRedirectUri(clientId: string): string {
-  const prefix = CLIENT_ID.exec(clientId)?.[1];
+  const prefix = GOOGLE_CLIENT_ID.exec(clientId)?.[1];
   if (!prefix) throw new GoogleSignInError();
   return `com.googleusercontent.apps.${prefix}:/oauthredirect`;
 }

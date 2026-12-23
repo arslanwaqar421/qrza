@@ -7,12 +7,7 @@ import { pendingLinks } from "../links/pendingLinks";
  * by its bare path, so the token never becomes part of a route. Any other link
  * goes on unchanged. This must never throw.
  */
-export function redirectSystemPath({
-  path,
-}: {
-  path: string;
-  initial: boolean;
-}): string {
+export function redirectSystemPath({ path }: { path: string; initial: boolean }): string {
   try {
     // Google's redirect back after sign-in (see auth/google): expo-auth-session
     // reads it, so its code never becomes a route.
@@ -25,8 +20,7 @@ export function redirectSystemPath({
     const link = parseAccountLink(path);
     // A fragment carrying a token on any other link is dropped, so a token
     // never reaches the router whatever the link looks like.
-    if (!link)
-      return /#.*token=/i.test(path) ? path.slice(0, path.indexOf("#")) : path;
+    if (!link) return /#.*token=/i.test(path) ? path.slice(0, path.indexOf("#")) : path;
     pendingLinks.hold(link.kind, link.token);
     return link.path;
   } catch {
