@@ -1,0 +1,182 @@
+import { describe, expect, it } from "vitest";
+
+import { GET as callback } from "@/app/api/session/google/callback/route";
+import { GET as start } from "@/app/api/session/google/route";
+
+import { json, mockApi, PAIR, request } from "./helpers";
+
+const STATE = "s".repeat(43);
+const BINDING = "b".repeat(43);
+const GOOGLE = `https://accounts.google.com/o/oauth2/v2/auth?client_id=web&state=${STATE}&nonce=n`;
+const USER = { id: "u1", email: "a@b.pk", display_name: "Ayesha" };
+const OAUTH_COOKIES = { qrza_oauth_state: STATE, qrza_oauth_binding: BINDING };
+
+function authorize(
+  location: string,
+  binding: string | null = BINDING,
+  status = 302,
+): Response {
+  const headers: Record<string, string> = { location };
+  if (binding) headers["x-oauth-binding"] = binding;
+  return new Response(null, { status, headers });
+}
+
+function cookies(response: Response): string[] {
+  return response.headers.getSetCookie();
+}
+
+/** True when both temporary cookies are cleared. */
+function clearsOAuth(response: Response): boolean {
+  const set = cookies(response);
+  return (
+    set.some((c) => /^qrza_oauth_state=;/.test(c) && /Max-Age=0/.test(c)) &&
+    set.some((c) => /^qrza_oauth_binding=;/.test(c) && /Max-Age=0/.test(c))
+  );
+}
+
+function back(
+  code = "the-code",
+  state = STATE,
+  saved: Record<string, string> = OAUTH_COOKIES,
+) {
+  return callback(
+    request(`/api/session/google/callback?code=${code}&state=${state}`, {
+      cookies: saved,
+    }),
+  );
+}
+
+describe("GET /api/session/google", () => {
+  it("keeps the state and binding in short-lived httpOnly Lax cookies and sends the browser to Google", async () => {
+    const api = mockApi(() => authorize(GOOGLE));
+    const response = await start(request("/api/session/google"));
+    expect(api.requests.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "GET /api/v1/auth/oauth/google/authorize",
+    ]);
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(GOOGLE);
+    expect(response.headers.get("location")).not.toContain(BINDING);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const set = cookies(response);
+    for (const [name, value] of Object.entries(OAUTH_COOKIES)) {
+      const cookie = set.find((c) => c.startsWith(`${name}=`));
+      expect(cookie).toContain(`${name}=${value}`);
+      expect(cookie).toMatch(/HttpOnly/i);
+      expect(cookie).toMatch(/SameSite=lax/i);
+      expect(cookie).toMatch(/Max-Age=600/);
+    }
+  });
+
+  it.each([
+    [
+      "somewhere other than Google",
+      authorize(`https://evil.example/auth?state=${STATE}`),
+      "service_unavailable",
+    ],
+    ["no binding", authorize(GOOGLE, null), "service_unavailable"],
+    [
+      "no state",
+      authorize("https://accounts.google.com/o/oauth2/v2/auth"),
+      "service_unavailable",
+    ],
+    [
+      "Google sign-in off at the API",
+      json(404, { code: "oauth_provider_not_found" }),
+      "unavailable",
+    ],
+    ["a rate limit", json(429, { code: "rate_limited" }), "rate_limited"],
+  ])(
+    "goes back to sign-in, setting nothing, for %s",
+    async (_name, answer, outcome) => {
+      mockApi(() => answer);
+      const response = await start(request("/api/session/google"));
+      expect(response.status).toBe(303);
+      expect(response.headers.get("location")).toBe(
+        `/sign-in?google=${outcome}`,
+      );
+      expect(cookies(response)).toEqual([]);
+    },
+  );
+});
+
+describe("GET /api/session/google/callback", () => {
+  it("signs in with the binding header, sets the session cookies and clears the temporary ones", async () => {
+    const api = mockApi((method, path) => {
+      if (path.startsWith("/api/v1/auth/oauth/google/callback"))
+        return json(201, { ...PAIR, user: USER });
+      return json(401, { code: "unauthenticated" });
+    });
+    const response = await back();
+    const call = api.requests[0];
+    expect(`${call.method} ${call.path}`).toBe(
+      `GET /api/v1/auth/oauth/google/callback?code=the-code&state=${STATE}`,
+    );
+    expect(new Headers(call.init.headers).get("x-oauth-binding")).toBe(BINDING);
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("/sign-in?google=signed_in");
+    const set = cookies(response).join("\n");
+    expect(set).toContain("qrza_at=access-2");
+    expect(set).toContain("qrza_rt=refresh-2");
+    expect(clearsOAuth(response)).toBe(true);
+    expect(response.headers.get("location")).not.toContain("access-2");
+  });
+
+  it.each([
+    ["a state other than this browser's", () => back("c", "x".repeat(43))],
+    [
+      "no state cookie",
+      () => back("c", STATE, { qrza_oauth_binding: BINDING }),
+    ],
+    ["no binding cookie", () => back("c", STATE, { qrza_oauth_state: STATE })],
+    [
+      "no code",
+      () =>
+        callback(
+          request(`/api/session/google/callback?state=${STATE}`, {
+            cookies: OAUTH_COOKIES,
+          }),
+        ),
+    ],
+  ])("refuses %s without calling the API", async (_name, run) => {
+    const api = mockApi(() => json(200, { ...PAIR, user: USER }));
+    const response = await run();
+    expect(api.requests).toEqual([]);
+    expect(response.headers.get("location")).toBe(
+      "/sign-in?google=oauth_failed",
+    );
+    expect(cookies(response).join("\n")).not.toContain("qrza_at=");
+    expect(clearsOAuth(response)).toBe(true);
+  });
+
+  it("says so when the person cancelled at Google", async () => {
+    const api = mockApi(() => json(200, {}));
+    const response = await callback(
+      request(
+        `/api/session/google/callback?error=access_denied&state=${STATE}`,
+        { cookies: OAUTH_COOKIES },
+      ),
+    );
+    expect(api.requests).toEqual([]);
+    expect(response.headers.get("location")).toBe("/sign-in?google=cancelled");
+    expect(clearsOAuth(response)).toBe(true);
+  });
+
+  it.each([
+    [409, "account_exists_link_required", "account_exists_link_required"],
+    [403, "email_not_verified", "email_not_verified"],
+    [401, "oauth_failed", "oauth_failed"],
+    [503, "service_unavailable", "service_unavailable"],
+    [500, "internal_error", "oauth_failed"],
+  ])(
+    "passes the API's %i %s on to the sign-in page",
+    async (status, code, outcome) => {
+      mockApi(() => json(status, { code }));
+      const response = await back();
+      expect(response.headers.get("location")).toBe(
+        `/sign-in?google=${outcome}`,
+      );
+      expect(cookies(response).join("\n")).not.toContain("qrza_at=");
+      expect(clearsOAuth(response)).toBe(true);
+    },
+  );
+});
