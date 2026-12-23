@@ -1,7 +1,29 @@
+import base64
+import json
+import re
+import uuid
+from datetime import UTC, date, datetime
+
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from qrza.core.paging import OFFSET_MAX, PAGE_MAX, Limit, Offset, next_offset, split_page
+from qrza.core.errors import ApiError
+from qrza.core.paging import (
+    CURSOR_MAX,
+    OFFSET_MAX,
+    PAGE_MAX,
+    KeyShape,
+    Limit,
+    Offset,
+    after_key,
+    after_params,
+    cursor_page,
+    next_offset,
+    read_cursor,
+    split_page,
+    write_cursor,
+)
 
 
 def test_a_full_page_with_more_rows_points_to_the_next_one() -> None:
@@ -35,3 +57,68 @@ def test_every_next_offset_given_is_accepted() -> None:
     assert client.get(f"/items?limit={PAGE_MAX}&offset={following}").status_code == 200
     for query in ("limit=0", f"limit={PAGE_MAX + 1}", "offset=-1", f"offset={OFFSET_MAX + 1}"):
         assert client.get(f"/items?{query}").status_code == 422
+
+
+# ---------------------------------------------------------------- cursors
+
+KEY = (date(2026, 12, 18), datetime(2026, 12, 18, 9, 30, 0, 123456, tzinfo=UTC), uuid.uuid4())
+SHAPE: KeyShape = (date, datetime, uuid.UUID)
+
+
+def test_a_cursor_reads_back_as_the_key_it_was_written_from() -> None:
+    cursor = write_cursor(KEY)
+    assert re.fullmatch(r"[A-Za-z0-9_-]+", cursor)
+    assert read_cursor(cursor, SHAPE) == KEY
+    assert read_cursor(None, SHAPE) is None
+    assert read_cursor(write_cursor(("Ali", 3, True)), (str, int, bool)) == ("Ali", 3, True)
+
+
+def encoded(values: object) -> str:
+    return base64.urlsafe_b64encode(json.dumps(values).encode()).rstrip(b"=").decode()
+
+
+@pytest.mark.parametrize(
+    "cursor",
+    [
+        "",
+        "not base64!",
+        "a" * (CURSOR_MAX + 1),
+        "AAAA",  # not JSON
+        encoded({"a": 1}),
+        encoded([]),
+        encoded(["2026-12-18", "2026-12-18T09:30:00+00:00"]),  # too short
+        encoded(["2026-12-18", "2026-12-18T09:30:00+00:00", str(uuid.uuid4()), 1]),  # too long
+        encoded(["2026-13-18", "2026-12-18T09:30:00+00:00", str(uuid.uuid4())]),
+        encoded(["2026-12-18", "2026-12-18T09:30:00", str(uuid.uuid4())]),  # no time zone
+        encoded(["2026-12-18", "2026-12-18T09:30:00+00:00", "not-a-uuid"]),
+        encoded(["2026-12-18", "2026-12-18T09:30:00+00:00", uuid.uuid4().hex]),  # not canonical
+        encoded([20261218, "2026-12-18T09:30:00+00:00", str(uuid.uuid4())]),
+        encoded(["2026-12-18", None, str(uuid.uuid4())]),
+    ],
+)
+def test_a_cursor_this_list_did_not_give_out_is_a_400(cursor: str) -> None:
+    with pytest.raises(ApiError) as caught:
+        read_cursor(cursor, SHAPE)
+    assert (caught.value.status, caught.value.code) == (400, "invalid_cursor")
+
+
+def test_ints_and_bools_do_not_stand_for_each_other() -> None:
+    for values, shape in (([True], (int,)), ([1], (bool,)), (["x" * 300], (str,))):
+        with pytest.raises(ApiError):
+            read_cursor(encoded(values), shape)
+
+
+def test_a_cursor_page_points_past_its_last_row() -> None:
+    rows = [(3, "c"), (2, "b"), (1, "a")]
+    page, following = cursor_page(rows, 2, lambda r: r)
+    assert page == rows[:2]
+    assert following is not None
+    assert read_cursor(following, (int, str)) == (2, "b")
+    assert cursor_page(rows, 3, lambda r: r) == (rows, None)
+    assert cursor_page([], 3, lambda r: r) == ([], None)
+
+
+def test_the_keyset_condition_binds_every_column() -> None:
+    assert after_key(["e.a", "e.id"], descending=True) == "(e.a, e.id) < (:after_0, :after_1)"
+    assert after_key(["e.a"], descending=False) == "(e.a) > (:after_0)"
+    assert after_params(("x", 1)) == {"after_0": "x", "after_1": 1}
