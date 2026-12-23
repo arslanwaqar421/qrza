@@ -2,9 +2,14 @@ import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-rou
 import { useCallback } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
+import { actorName } from "../../../../api/activity";
+import { type Dashboard, getDashboard } from "../../../../api/dashboard";
 import { canCreateGroup, listGroups } from "../../../../api/groups";
 import { rememberWorkspace } from "../../../../api/profile";
 import { canEditWorkspace, getWorkspace, ROLE_LABELS } from "../../../../api/workspaces";
+import { useSession } from "../../../../auth/useSession";
+import { formatMoment } from "../../../../data/dates";
+import { direction, formatAmount, magnitude } from "../../../../data/money";
 import { useQuery } from "../../../../data/useQuery";
 import { POLICY_OPTIONS } from "../../../../data/workspaceForm";
 import { Button } from "../../../../ui/Button";
@@ -25,8 +30,16 @@ export default function WorkspaceHome() {
     (signal: AbortSignal) => listGroups(workspaceId, signal),
     [workspaceId],
   );
+  const loadDashboard = useCallback(
+    (signal: AbortSignal) => getDashboard(workspaceId, signal),
+    [workspaceId],
+  );
   const query = useQuery(loadWorkspace);
   const groupsQuery = useQuery(loadGroups);
+  const dashboardQuery = useQuery(loadDashboard);
+  const state = useSession();
+  const myId = state.status === "signedIn" ? state.user.id : null;
+  const dashboard = dashboardQuery.data;
   const workspace = query.data;
   const groups = groupsQuery.data ?? [];
   const policy = POLICY_OPTIONS.find((option) => option.value === workspace?.settlement_policy);
@@ -60,6 +73,14 @@ export default function WorkspaceHome() {
                 <Text style={styles.archived}>Archived: read only</Text>
               ) : null}
             </View>
+            <Loadable
+              loading={dashboardQuery.loading}
+              error={dashboardQuery.error}
+              hasData={dashboard !== undefined}
+              onRetry={dashboardQuery.reload}
+            >
+              {dashboard ? <Totals dashboard={dashboard} /> : null}
+            </Loadable>
             <Button
               title="Settle up"
               variant="secondary"
@@ -113,6 +134,27 @@ export default function WorkspaceHome() {
                 }
               />
             ) : null}
+            {dashboard ? (
+              <>
+                <Text style={styles.heading} accessibilityRole="header">
+                  Recent activity
+                </Text>
+                {dashboard.recent_activity.length === 0 ? (
+                  <Text style={styles.muted}>Nothing has happened in your groups yet.</Text>
+                ) : (
+                  <View style={styles.list}>
+                    {dashboard.recent_activity.map((item) => (
+                      <View key={item.id} style={styles.item} accessible>
+                        <Text style={styles.summary}>{item.summary}</Text>
+                        <Text style={styles.meta}>
+                          {`${actorName(item, myId)} · ${formatMoment(item.created_at)}`}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
+              </>
+            ) : null}
             <Text style={styles.heading} accessibilityRole="header">Workspace</Text>
             <View style={styles.list}>
               <Row title="Your role" detail={ROLE_LABELS[workspace.role]} />
@@ -148,6 +190,42 @@ export default function WorkspaceHome() {
   );
 }
 
+function netText(net: string, currency: string): string {
+  const way = direction(net);
+  if (way === "unknown") return "Balance unavailable";
+  if (way === "settled") return "All square";
+  const amount = formatAmount(magnitude(net), currency);
+  return way === "owed" ? `You get back ${amount}` : `You owe ${amount}`;
+}
+
+function plural(count: number, one: string, many: string): string {
+  return count === 1 ? one : `${count} ${many}`;
+}
+
+/** What you're owed and owe across your groups, and payments waiting on a confirmation. */
+function Totals({ dashboard }: { dashboard: Dashboard }) {
+  const { currency, outstanding, pending_to_confirm, pending_awaiting } = dashboard;
+  return (
+    <View style={styles.list}>
+      <Text style={styles.net} accessibilityRole="summary">
+        {netText(outstanding.net, currency)}
+      </Text>
+      <Row title="Owed to you" detail={formatAmount(outstanding.owed_to_me, currency)} />
+      <Row title="You owe" detail={formatAmount(outstanding.i_owe, currency)} />
+      {pending_to_confirm > 0 ? (
+        <Text style={styles.attention}>
+          {`${plural(pending_to_confirm, "1 payment waits", "payments wait")} for you to confirm. Open Settle up to answer.`}
+        </Text>
+      ) : null}
+      {pending_awaiting > 0 ? (
+        <Text style={styles.muted}>
+          {`${plural(pending_awaiting, "1 of your payments waits", "of your payments wait")} for the recipient to confirm.`}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   header: { gap: space.xs },
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
@@ -155,4 +233,14 @@ const styles = StyleSheet.create({
   heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
   archived: { fontSize: 14, color: colors.danger },
   list: { gap: space.xs },
+  net: { fontSize: 20, fontWeight: "600", color: colors.text },
+  attention: { fontSize: 15, color: colors.text, fontWeight: "600" },
+  item: {
+    gap: 2,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  summary: { fontSize: 15, color: colors.text },
+  meta: { fontSize: 13, color: colors.muted },
 });

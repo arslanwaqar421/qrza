@@ -58,6 +58,7 @@ function workspaceAs(role: Role, extra: Partial<Workspace> = {}): Workspace {
     created_at: "2026-12-18T00:00:00Z",
     updated_at: "2026-12-18T00:00:00Z",
     role,
+    currency_locked: false,
     ...extra,
   };
 }
@@ -75,12 +76,21 @@ const trip: Group = {
   is_manager: true,
 };
 
+const DASHBOARD = {
+  currency: "PKR",
+  outstanding: { owed_to_me: "0.00", i_owe: "0.00", net: "0.00" },
+  pending_to_confirm: 0,
+  pending_awaiting: 0,
+  recent_activity: [],
+};
+
 function serve(workspace: Workspace, groups: Group[], extra?: Handler) {
   mockApi.handler = (path, options) => {
     const answer = extra?.(path, options);
     if (answer !== undefined) return answer;
     if (!options.method) {
       if (path === "/workspaces/w1") return workspace;
+      if (path === "/workspaces/w1/dashboard") return DASHBOARD;
       if (path === "/workspaces/w1/groups") return { data: groups, next_cursor: null };
       const match = /^\/workspaces\/w1\/groups\/([^/]+)$/.exec(path);
       if (match) {

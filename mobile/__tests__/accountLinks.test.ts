@@ -11,6 +11,8 @@ describe("parseAccountLink", () => {
     [`qrza://group-invite/#token=${TOKEN}`, "group-invite"],
     [`https://app.example.com/verify-email#token=${TOKEN}`, "verify-email"],
     [`https://app.example.com/base/group-invite#token=${TOKEN}`, "group-invite"],
+    [`https://app.example.com/invite#token=${TOKEN}`, "invite"],
+    [`qrza://invite#token=${TOKEN}`, "invite"],
     [`exp://192.168.1.20:8081/--/reset-password#token=${TOKEN}`, "reset-password"],
     [`/verify-email#token=${TOKEN}`, "verify-email"],
   ])("reads %s", (raw, kind) => {
@@ -72,27 +74,43 @@ describe("PendingLinks", () => {
     expect(store.get("reset-password")).toBe(TOKEN);
   });
 
-  it("comes back to an invitation once, after sign-in", () => {
+  it.each(["group-invite", "invite"] as const)("comes back to a %s once, after sign-in", (kind) => {
     const store = new PendingLinks();
-    store.resumeInviteAfterSignIn();
-    expect(store.takeInviteResume()).toBe(false);
-    store.hold("group-invite", TOKEN);
-    store.resumeInviteAfterSignIn();
-    expect(store.takeInviteResume()).toBe(true);
-    expect(store.takeInviteResume()).toBe(false);
+    store.resumeInviteAfterSignIn(kind);
+    expect(store.takeInviteResume()).toBeNull();
+    store.hold(kind, TOKEN);
+    store.resumeInviteAfterSignIn(kind);
+    expect(store.takeInviteResume()).toBe(kind);
+    expect(store.takeInviteResume()).toBeNull();
   });
 
   it("forgets the wish to come back when the invitation is cleared", () => {
     const store = new PendingLinks();
     store.hold("group-invite", TOKEN);
-    store.resumeInviteAfterSignIn();
+    store.resumeInviteAfterSignIn("group-invite");
     store.clear("group-invite");
     store.hold("group-invite", TOKEN);
-    expect(store.takeInviteResume()).toBe(false);
+    expect(store.takeInviteResume()).toBeNull();
+  });
+
+  it("keeps the wish to come back when another kind of token is cleared", () => {
+    const store = new PendingLinks();
+    store.hold("invite", TOKEN);
+    store.hold("group-invite", TOKEN);
+    store.resumeInviteAfterSignIn("invite");
+    store.clear("group-invite");
+    expect(store.takeInviteResume()).toBe("invite");
   });
 });
 
 describe("redirectSystemPath", () => {
+  it.each([
+    "com.googleusercontent.apps.123-abc:/oauthredirect?code=secret-code&state=s",
+    "/oauthredirect?code=secret-code&state=s",
+  ])("keeps Google's redirect (and its code) out of the routes: %s", (path) => {
+    expect(redirectSystemPath({ path, initial: false })).toBe("/sign-in");
+  });
+
   afterEach(() => {
     pendingLinks.clear("verify-email");
     pendingLinks.clear("group-invite");

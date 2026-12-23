@@ -19,6 +19,7 @@ const ACTIONS = {
   "forgot-password": { path: "/auth/password/forgot", fields: ["email"] },
   "reset-password": { path: "/auth/password/reset", fields: ["token", "new_password"] },
   "group-invitation-preview": { path: "/group-invitations/preview", fields: ["token"] },
+  "invitation-preview": { path: "/invitations/preview", fields: ["token"] },
 } as const satisfies Record<string, { path: string; fields: readonly string[] }>;
 
 type Action = keyof typeof ACTIONS;

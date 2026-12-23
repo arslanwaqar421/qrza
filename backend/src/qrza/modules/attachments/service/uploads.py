@@ -20,15 +20,16 @@
 
 Presigned URLs, form fields and object keys are never logged.
 
-Known follow-up: ``qrza_app`` deletes no rows, so pending rows whose upload
-window expired (and rows never completed) stay in ``files`` until a
-maintenance job, which does not exist yet, removes them. Their objects under
-``uploads/`` are expired by the bucket's lifecycle rule.
+Pending rows whose upload window passed are deleted, with their objects under
+``uploads/``, by the worker's hourly clean-up (``qrza.core.cleanup``, migration
+0046); ``qrza_app`` itself deletes no rows. The bucket's lifecycle rule expires
+anything left under ``uploads/`` as well.
 """
 
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
@@ -36,6 +37,7 @@ from anyio import to_thread
 from celery import Celery
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from qrza.core.antivirus import Scanner
 from qrza.core.db import TenantContext, tenant_session
 from qrza.core.logging import get_logger
 from qrza.core.storage import ObjectStorage, PresignedPost, StorageError
@@ -64,6 +66,7 @@ from qrza.modules.attachments.domain.files import (
     upload_key,
     verdict,
 )
+from qrza.modules.attachments.domain.images import CleanImage, clean_image, thumbnail_key
 from qrza.modules.attachments.repo import files as repo
 from qrza.modules.groups.public import oversight_reading
 from qrza.modules.tenancy.public import WorkspaceScope
@@ -99,6 +102,21 @@ class CheckRequest:
     file_id: uuid.UUID
     user_id: uuid.UUID
     workspace_id: uuid.UUID
+
+
+class DecodeAttempts(Protocol):
+    """Marks a file whose image is being decoded, outside the check's transaction.
+
+    A decode that never ends (a crafted image) is stopped only by the worker's
+    hard time limit, which kills the process; the task is then delivered again.
+    The mark survives that, so the next check finds it and quarantines the file
+    without decoding it again."""
+
+    def begin(self, file_id: uuid.UUID) -> bool:
+        """Mark the file; False if it was marked already (a check died decoding it)."""
+
+    def end(self, file_id: uuid.UUID) -> None:
+        """The decode finished, either way."""
 
 
 class CheckQueue(Protocol):
@@ -210,13 +228,19 @@ async def _off_loop[T](call: Callable[[], T]) -> T:
 
 
 async def check_upload(
-    sessions: Sessions, storage: ObjectStorage, request: CheckRequest
+    sessions: Sessions,
+    storage: ObjectStorage,
+    request: CheckRequest,
+    *,
+    attempts: DecodeAttempts,
+    scanner: Scanner | None,
 ) -> str | None:
     """The worker's check of one uploaded file, as its uploader. Returns the new
     status, or None when there was nothing to check (not found, or not
     uploaded: checked already, or never completed) or the verdict could not be
-    recorded (the uploader may no longer upload there). ``StorageError`` is
-    raised for the caller to retry; the file then stays uploaded.
+    recorded (the uploader may no longer upload there). ``StorageError`` and
+    ``ScanUnavailableError`` are raised for the caller to retry; the file then
+    stays uploaded. ``scanner`` None (local and test only) skips the virus scan.
 
     The whole check runs in one transaction holding the file's check lock, so a
     second check of the same file waits, then finds it checked and does nothing."""
@@ -227,9 +251,14 @@ async def check_upload(
         if row is None or row.status != "uploaded":
             return None
         allowed = await repo.caller_role(session) in _UPLOADERS
-        facts, ready = await _inspect(storage, row, allowed=allowed)
+        facts, sha256 = await _inspect(storage, attempts, scanner, row, allowed=allowed)
+        if sha256 is not None and not await _within_quota(session, row, facts.size):
+            log.warning("file_over_quota", file_id=str(row.id))
+            await _refuse(storage, upload_key(row.object_key), row.object_key)
+            sha256 = None
+        ready = sha256 is not None
         moved = await repo.mark_checked(
-            session, row.id, ready=ready, actual_size=_recorded(facts.size)
+            session, row.id, sha256=sha256, actual_size=_recorded(facts.size)
         )
     status = "ready" if ready else "quarantined"
     if ready:
@@ -245,6 +274,37 @@ async def check_upload(
     return None
 
 
+async def _within_quota(session: AsyncSession, row: repo.FileRow, size: int | None) -> bool:
+    """Whether the workspace stays within its quota with the clean copy's size in
+    place of what was declared. The quota already counts the declared size, so
+    only a copy that grew can overrun it; checked under the same lock as new
+    upload requests."""
+    if size is None or size <= row.size_bytes:
+        return True
+    await repo.lock_workspace_uploads(session)
+    held = await repo.workspace_bytes(session) - row.size_bytes + size
+    return held <= WORKSPACE_STORAGE_BYTES
+
+
+async def quarantine_upload(
+    sessions: Sessions, storage: ObjectStorage, request: CheckRequest
+) -> bool:
+    """Give up on an uploaded file whose check ran out of time: delete its objects
+    and mark it quarantined, as a refused image is. False when it was no longer
+    uploaded (checked meanwhile) or the uploader may no longer upload there."""
+    context = TenantContext(user_id=request.user_id, workspace_id=request.workspace_id)
+    async with tenant_session(sessions, context) as session:
+        await repo.lock_check(session, request.file_id)
+        row = await repo.get(session, request.file_id)
+        if row is None or row.status != "uploaded":
+            return False
+        await _refuse(storage, upload_key(row.object_key), row.object_key)
+        moved = await repo.mark_checked(session, row.id, sha256=None, actual_size=None)
+    if moved:
+        log.info("file_checked", file_id=str(row.id), status="quarantined")
+    return moved
+
+
 # actual_size_bytes is an integer column; a larger object is recorded as this.
 _MAX_RECORDED_SIZE = 2_147_483_647
 
@@ -254,16 +314,28 @@ def _recorded(size: int | None) -> int | None:
 
 
 async def _inspect(
-    storage: ObjectStorage, row: repo.FileRow, *, allowed: bool
-) -> tuple[StoredFacts, bool]:
+    storage: ObjectStorage,
+    attempts: DecodeAttempts,
+    scanner: Scanner | None,
+    row: repo.FileRow,
+    *,
+    allowed: bool,
+) -> tuple[StoredFacts, bytes | None]:
     """Look at the uploaded object and decide. Unless the uploader may still
     upload, nothing is read. The posted object's size and type are read first,
     so one that is too large or of another type is never copied; otherwise it
     is copied (only if its ETag is still the one read) to the file's own key,
     which only the server writes, and that copy is checked: what is checked is
-    exactly what is served, whatever happens under ``uploads/``. A refused file
-    has both objects deleted before the verdict is recorded, so if recording
-    fails the retry finds no object and quarantines the file again."""
+    exactly what is served, whatever happens under ``uploads/``. A copy that
+    passes is scanned for viruses (anything found quarantines it), then
+    re-encoded (``clean_image``: no EXIF, GPS or other metadata) and written
+    back over itself with its thumbnail, so only clean bytes are
+    ever served; the SHA-256 of those bytes is returned (None: refused), and
+    ``size`` becomes the clean copy's, which may be larger than declared (at most
+    10 MB; the caller checks the quota) and is what is recorded and counted. Its
+    thumbnail, at most 512 px, is not counted. A
+    refused file has its objects deleted before the verdict is recorded, so if
+    recording fails the retry finds no object and quarantines the file again."""
     source = upload_key(row.object_key)
     target = row.object_key
     posted = await _off_loop(lambda: storage.head(source)) if allowed else None
@@ -287,8 +359,58 @@ async def _inspect(
             content_type=stored.content_type if stored else None,
             head=head,
         )
-    ready = stored is not None and verdict(row.content_type, row.size_bytes, facts)
-    if not ready:
-        await _off_loop(lambda: storage.delete(target))
-        await _off_loop(lambda: storage.delete(source))
-    return facts, ready
+    try:
+        clean = None
+        if stored is not None and verdict(row.content_type, row.size_bytes, facts):
+            size = stored.size
+            data = await _off_loop(lambda: storage.read_prefix(target, size))
+            # Re-encoding can grow a file; the clean copy is held to the file
+            # limit here and to the workspace quota once its size is known.
+            if not await _infected(scanner, row, data):
+                clean = await _decode_once(attempts, row, data, MAX_FILE_BYTES)
+        if clean is None:
+            await _refuse(storage, source, target)
+            return facts, None
+        content_type = row.content_type
+        await _off_loop(lambda: storage.put(target, clean.data, content_type))
+        await _off_loop(lambda: storage.put(thumbnail_key(target), clean.thumbnail, content_type))
+    except Exception:
+        # Whatever went wrong (a retry follows), no copy is left behind unrecorded.
+        with suppress(StorageError):
+            await _off_loop(lambda: storage.delete(target))
+            await _off_loop(lambda: storage.delete(thumbnail_key(target)))
+        raise
+    return replace(facts, size=len(clean.data)), clean.sha256
+
+
+async def _infected(scanner: Scanner | None, row: repo.FileRow, data: bytes) -> bool:
+    """Whether the scanner found something in the file's bytes (its name is
+    logged, never the bytes)."""
+    if scanner is None:
+        log.warning("file_not_scanned", file_id=str(row.id))
+        return False
+    found = await _off_loop(lambda: scanner.scan(data))
+    if found is not None:
+        log.warning("file_infected", file_id=str(row.id), signature=found)
+    return found is not None
+
+
+async def _decode_once(
+    attempts: DecodeAttempts, row: repo.FileRow, data: bytes, limit: int
+) -> CleanImage | None:
+    """``clean_image``, unless an earlier check died decoding this file: then
+    None (quarantine), without decoding it again. The mark is cleared only once
+    the decode returned, so a check stopped midway (time limit, lost worker)
+    leaves it set."""
+    if not await _off_loop(lambda: attempts.begin(row.id)):
+        log.error("upload_check_died_decoding", file_id=str(row.id))
+        return None
+    clean = await _off_loop(lambda: clean_image(data, row.content_type, limit))
+    await _off_loop(lambda: attempts.end(row.id))
+    return clean
+
+
+async def _refuse(storage: ObjectStorage, source: str, target: str) -> None:
+    await _off_loop(lambda: storage.delete(target))
+    await _off_loop(lambda: storage.delete(thumbnail_key(target)))
+    await _off_loop(lambda: storage.delete(source))

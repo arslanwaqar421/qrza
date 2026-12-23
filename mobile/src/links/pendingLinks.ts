@@ -6,18 +6,19 @@
  * if the token wasn't used. Each screen clears its token once used, or once
  * the API says it is no good.
  *
- * A group invitation can also be kept across signing in: the invite screen
- * asks to come back after sign-in, and the home screen takes that wish once.
+ * An invitation (to a group or a workspace) can also be kept across signing
+ * in: its screen asks to come back after sign-in, and the root layout takes
+ * that wish once.
  */
 
 import { useSyncExternalStore } from "react";
 
-import type { LinkKind } from "./accountLinks";
+import type { InviteKind, LinkKind } from "./accountLinks";
 
 export class PendingLinks {
   private tokens = new Map<LinkKind, string>();
   private listeners = new Set<() => void>();
-  private resume = false;
+  private resume: InviteKind | null = null;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -45,24 +46,24 @@ export class PendingLinks {
   clear(kind: LinkKind, token?: string): void {
     if (token !== undefined && this.tokens.get(kind) !== token) return;
     if (!this.tokens.delete(kind)) return;
-    if (kind === "group-invite") this.resume = false;
+    if (kind === this.resume) this.resume = null;
     this.changed();
   }
 
-  /** Come back to the held group invitation once signed in. */
-  resumeInviteAfterSignIn(): void {
-    this.resume = this.tokens.has("group-invite");
+  /** Come back to the held invitation of `kind` once signed in. */
+  resumeInviteAfterSignIn(kind: InviteKind): void {
+    this.resume = this.tokens.has(kind) ? kind : null;
   }
 
   /** The person came back without signing in: don't jump to the invitation later. */
   cancelInviteResume(): void {
-    this.resume = false;
+    this.resume = null;
   }
 
-  /** True once, after sign-in, when the invitation should open again. */
-  takeInviteResume(): boolean {
-    const resume = this.resume && this.tokens.has("group-invite");
-    this.resume = false;
+  /** Once, after sign-in, the kind of invitation to open again, or null. */
+  takeInviteResume(): InviteKind | null {
+    const resume = this.resume !== null && this.tokens.has(this.resume) ? this.resume : null;
+    this.resume = null;
     return resume;
   }
 }

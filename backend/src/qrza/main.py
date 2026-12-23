@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from redis import Redis as SyncRedis
 from redis.asyncio import Redis
 
 from qrza.core.body_limit import BodySizeLimitMiddleware
@@ -18,15 +19,17 @@ from qrza.core.db import assert_role_respects_rls, create_engine, create_session
 from qrza.core.errors import UnhandledErrorMiddleware, register_error_handlers
 from qrza.core.logging import configure_logging, get_logger
 from qrza.core.mail import AppLinks, CeleryMailer, DisabledMailer, Mailer, celery_producer
+from qrza.core.metrics import MetricsMiddleware, track_pool
 from qrza.core.rate_limit import RateLimitHeadersMiddleware
 from qrza.core.request_id import RequestIdMiddleware
 from qrza.core.signing_keys import SigningKeys, generate_signing_keys, load_configured_keys
 from qrza.core.storage import S3ObjectStorage
+from qrza.core.telemetry import configure_errors
 from qrza.health.api import router as health_router
 from qrza.modules.attachments.public import CeleryCheckQueue
 from qrza.modules.attachments.public import router as attachments_router
 from qrza.modules.audit.public import router as audit_router
-from qrza.modules.auth.public import PasswordWork
+from qrza.modules.auth.public import PasswordWork, google_sign_in
 from qrza.modules.auth.public import router as auth_router
 from qrza.modules.comments.public import router as comments_router
 from qrza.modules.debts.http import router as debts_router
@@ -67,9 +70,10 @@ def signing_keys(settings: Settings) -> SigningKeys:
     return generate_signing_keys()
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 - wires every module
     settings = settings or get_settings()
     configure_logging(settings)
+    configure_errors(settings)
     log = get_logger("qrza")
     keys = signing_keys(settings)
     if keys.ephemeral and settings.environment is Environment.LOCAL:
@@ -81,6 +85,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = create_engine(settings)
+        track_pool(engine)
         if settings.database_startup_check:
             role = await assert_role_respects_rls(engine)
             log.info("database_role_checked", role=role)
@@ -92,8 +97,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         mailer: Mailer = CeleryMailer(producer) if settings.smtp_host else DisabledMailer()
         if settings.smtp_host is None:
             log.warning("email_disabled", hint="set QRZA_SMTP_HOST and QRZA_SMTP_FROM")
+        # The nudge runs in a worker thread, so its debounce mark uses a sync client.
+        nudge_marks = SyncRedis.from_url(settings.redis_url)
         delivery = (
-            DeliveryHook(CeleryDeliveryQueue(producer))
+            DeliveryHook(CeleryDeliveryQueue(producer, nudge_marks))
             if settings.smtp_host or settings.push_on
             else None
         )
@@ -106,6 +113,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.password_hash_concurrency, settings.password_hash_wait_seconds
         )
         app.state.mailer = mailer
+        app.state.google = google_sign_in(settings)
         app.state.file_storage = S3ObjectStorage.from_settings(settings)
         app.state.upload_checks = CeleryCheckQueue(producer)
         app.state.export_builds = CeleryExportQueue(producer)
@@ -114,6 +122,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield
         finally:
             producer.close()
+            nudge_marks.close()
             await redis.aclose()
             await engine.dispose()
             log.info("shutdown")
@@ -155,6 +164,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Outside UnhandledErrorMiddleware, so a 500 after a counted hit has them too.
     app.add_middleware(RateLimitHeadersMiddleware)
     app.add_middleware(RequestIdMiddleware)
+    # Outermost, so every answer is counted, a 413 or a 500 included.
+    app.add_middleware(MetricsMiddleware)
     register_error_handlers(app)
     app.state.signing_keys = keys
     app.state.payment_cipher = PaymentCipher(

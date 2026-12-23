@@ -1,0 +1,49 @@
+# Production overlay for the postgres service: WAL archiving and pgBackRest
+# (SAD 10.2). Use it with the production compose file:
+#
+#   docker compose -f <production compose file> -f ops/compose.backup.yml up -d postgres
+#
+# Relative paths resolve against the first file's directory, the repository root.
+#
+# Host prerequisites (docs/runbooks/backups.md):
+#   QRZA_BACKUP_DIR         the second disk's mount point, owned by root; its pgbackrest/
+#                           belongs to uid 70 (postgres in Alpine) and is all postgres sees
+#   QRZA_PGBACKREST_ENV     root-only env file holding PGBACKREST_REPO1_CIPHER_PASS
+#   QRZA_BUCKET_BACKUP_ENV  root-only env file with the rclone remotes for the bucket copy
+
+services:
+  postgres:
+    build:
+      context: ./ops/postgres
+    image: qrza-postgres:16-pgbackrest
+    env_file:
+      - path: ${QRZA_PGBACKREST_ENV:?set QRZA_PGBACKREST_ENV to the root-only pgBackRest env file}
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=pgbackrest --stanza=qrza archive-push %p
+      # A WAL segment at least every 5 minutes, even when quiet: the 5-minute RPO.
+      - -c
+      - archive_timeout=300
+    volumes:
+      - ${QRZA_BACKUP_DIR:?set QRZA_BACKUP_DIR to the backup disk mount point}/pgbackrest:/var/lib/pgbackrest
+
+  # The nightly bucket copy (ops/backup/bucket-copy.sh); never started by `up`.
+  bucket-backup:
+    # Pinned by digest (the multi-arch index of rclone 1.69.3); keep in step with
+    # ops/backup/bucket-drill.sh.
+    image: rclone/rclone:1.69.3@sha256:1f497a86a6466395e62a5886613a14b7b18809543566ef9fa35fa1371a7ecc0f
+    profiles: [backup]
+    # bucket/data belongs to this uid (ops/backup/bucket-copy.sh).
+    user: "65532:65532"
+    environment:
+      # Every remote comes from the env file; there is no rclone.conf.
+      RCLONE_CONFIG: /dev/null
+    env_file:
+      - path: ${QRZA_BUCKET_BACKUP_ENV:?set QRZA_BUCKET_BACKUP_ENV to the root-only bucket backup env file}
+    volumes:
+      - ${QRZA_BACKUP_DIR:?set QRZA_BACKUP_DIR to the backup disk mount point}/bucket/data:/backup

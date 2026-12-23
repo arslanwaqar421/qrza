@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { callBackend } from "./backend";
-import { parseTokenPair, setTokens } from "./cookies";
+import { parseTokenPair, setTokens, type TokenPair } from "./cookies";
 import { API_HEADERS, problem, relay } from "./problem";
 import { callAsUser } from "./session";
 
@@ -20,23 +20,34 @@ export async function startSession(request: NextRequest, path: string, body: str
   // Pass the API's refusal through (invalid_credentials, rate_limited, ...).
   if (!upstream.ok) return relay(upstream, ["content-type", "retry-after"]);
 
+  const signedIn = await readSignIn(upstream);
+  if (!signedIn) return problem(502, "bad_upstream_response");
+  await revokeCurrent(request);
+  const response = NextResponse.json({ user: signedIn.user }, { headers: API_HEADERS });
+  setTokens(response, signedIn.pair);
+  return response;
+}
+
+/** The token pair and user of a successful sign-in answer, or null when malformed. */
+export async function readSignIn(upstream: Response): Promise<{ pair: TokenPair; user: object } | null> {
   const signedIn: unknown = await upstream.json().catch(() => null);
   const pair = parseTokenPair(signedIn);
   const user = (signedIn as { user?: unknown } | null)?.user;
-  if (!pair || typeof user !== "object" || user === null || Array.isArray(user)) {
-    return problem(502, "bad_upstream_response");
-  }
-  // Signing in over an existing session: revoke the old one at the API (best
-  // effort, as sign-out does) so it does not stay alive behind the new cookies.
+  if (!pair || typeof user !== "object" || user === null || Array.isArray(user)) return null;
+  return { pair, user };
+}
+
+/**
+ * Signing in over an existing session: revoke the old one at the API (best
+ * effort, as sign-out does) so it does not stay alive behind the new cookies.
+ */
+export async function revokeCurrent(request: NextRequest): Promise<void> {
   try {
     const previous = await callAsUser(request, { method: "POST", path: "/auth/logout" });
     await previous.response?.body?.cancel();
   } catch {
     // The old session's cookies are replaced anyway.
   }
-  const response = NextResponse.json({ user }, { headers: API_HEADERS });
-  setTokens(response, pair);
-  return response;
 }
 
 /**

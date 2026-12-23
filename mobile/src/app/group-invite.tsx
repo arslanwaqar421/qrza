@@ -175,7 +175,7 @@ export default function GroupInvite() {
 
   function signInFirst(path: "/sign-in" | "/sign-up") {
     // Back here once signed in; the token itself stays in memory only.
-    pendingLinks.resumeInviteAfterSignIn();
+    pendingLinks.resumeInviteAfterSignIn("group-invite");
     router.push(path);
   }
 
@@ -183,7 +183,7 @@ export default function GroupInvite() {
     if (inFlight.current) return;
     setWrongAccount(false);
     setNotice(null);
-    pendingLinks.resumeInviteAfterSignIn();
+    pendingLinks.resumeInviteAfterSignIn("group-invite");
     await session.signOut();
     router.push("/sign-in");
   }

@@ -23,6 +23,7 @@ from qrza.modules.attachments.service.uploads import (
     CheckQueue,
     CheckRequest,
     check_upload,
+    quarantine_upload,
 )
 
 __all__ = [
@@ -36,6 +37,7 @@ __all__ = [
     "attachment_response",
     "check_upload",
     "expense_attachments",
+    "quarantine_upload",
     "router",
     "settlement_attachments",
 ]

@@ -14,6 +14,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.db import TenantContext, db_constraint, tenant_session
+from qrza.core.ids import uuid7
 from qrza.core.logging import get_logger
 from qrza.modules.audit.public import record_payment_account_reveal
 from qrza.modules.auth.public import AuthenticatedUser, signed_in_recently
@@ -148,7 +149,7 @@ async def add(
         if row is None or not row.active:
             raise InvalidProviderError
         provider = _provider(row)
-        account_id = uuid.uuid4()
+        account_id = uuid7()
         sealed = _seal(cipher, user_id, account_id, provider, new)
         await repo.lock_owner(session, user_id)
         active = await repo.count_active(session, user_id)

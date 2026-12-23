@@ -20,6 +20,8 @@ export type Workspace = {
   created_at: string;
   updated_at: string;
   role: Role;
+  /** True once the workspace has an expense: base_currency can no longer change. */
+  currency_locked: boolean;
 };
 
 
@@ -48,7 +50,11 @@ export type NewWorkspace = {
   settlement_policy: SettlementPolicy;
 };
 
-export type WorkspaceChanges = Partial<NewWorkspace>;
+/** PATCH {ws}: name and description. */
+export type DetailChanges = Partial<Pick<NewWorkspace, "name" | "description">>;
+
+/** PATCH {ws}/settings: base currency (until locked) and settlement policy. */
+export type SettingChanges = Partial<Pick<NewWorkspace, "base_currency" | "settlement_policy">>;
 
 /** Every workspace the signed-in person is in, the personal one first. */
 export function listWorkspaces(signal?: AbortSignal): Promise<Workspace[]> {
@@ -63,8 +69,19 @@ export function createWorkspace(body: NewWorkspace): Promise<Workspace> {
   return session.authorized<Workspace>("/workspaces", { method: "POST", body });
 }
 
-export function updateWorkspace(id: string, changes: WorkspaceChanges): Promise<Workspace> {
+export function updateWorkspace(id: string, changes: DetailChanges): Promise<Workspace> {
   return session.authorized<Workspace>(`/workspaces/${segment(id)}`, {
+    method: "PATCH",
+    body: changes,
+  });
+}
+
+/**
+ * A settlement policy change applies to payments recorded afterwards; the base
+ * currency changes only until the first expense (409 currency_locked after).
+ */
+export function updateSettings(id: string, changes: SettingChanges): Promise<Workspace> {
+  return session.authorized<Workspace>(`/workspaces/${segment(id)}/settings`, {
     method: "PATCH",
     body: changes,
   });

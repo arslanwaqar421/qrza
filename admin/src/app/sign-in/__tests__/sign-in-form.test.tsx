@@ -69,3 +69,83 @@ describe("SignInForm links", () => {
     );
   });
 });
+
+describe("SignInForm with Google", () => {
+  it("offers Google only when it is turned on, as a full page load to the server", () => {
+    render(<SignInForm />);
+    expect(
+      screen.queryByRole("link", { name: "Continue with Google" }),
+    ).toBeNull();
+    cleanup();
+    render(<SignInForm google />);
+    expect(
+      screen
+        .getByRole("link", { name: "Continue with Google" })
+        .getAttribute("href"),
+    ).toBe("/api/session/google");
+    cleanup();
+    search = "next=%2Finvite";
+    render(<SignInForm google />);
+    expect(
+      screen
+        .getByRole("link", { name: "Continue with Google" })
+        .getAttribute("href"),
+    ).toBe("/api/session/google?next=%2Finvite");
+  });
+
+  it.each([
+    [
+      "account_exists_link_required",
+      "An account with this email already exists. Sign in with your password. Linking Google to it comes later.",
+    ],
+    [
+      "email_not_verified",
+      "Google hasn't verified this email address, so it can't be used to sign in.",
+    ],
+    ["oauth_failed", "Signing in with Google didn't work. Try again."],
+    ["service_unavailable", "The service is busy. Try again shortly."],
+  ])("explains %s", (outcome, message) => {
+    search = `google=${outcome}`;
+    render(<SignInForm google />);
+    expect(screen.getByRole("alert").textContent).toBe(message);
+  });
+
+  it("shows nothing for an outcome it does not know, or a cancel", () => {
+    search = "google=constructor";
+    render(<SignInForm google />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    cleanup();
+    search = "google=cancelled";
+    render(<SignInForm google />);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("finishes a Google sign-in with a same-origin POST, then moves on", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    search = "google=signed_in&next=%2Fworkspaces";
+    render(<SignInForm google />);
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith("/workspaces"));
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(url).toBe("/api/session/google/finish");
+    expect(init.method).toBe("POST");
+  });
+
+  it("says so when finishing the Google sign-in fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({ code: "oauth_failed" }, { status: 401 }),
+      ),
+    );
+    search = "google=signed_in";
+    render(<SignInForm google />);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Signing in with Google didn't work. Try again.",
+    );
+    expect(replace).not.toHaveBeenCalled();
+  });
+});

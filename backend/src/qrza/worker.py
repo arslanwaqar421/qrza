@@ -11,17 +11,21 @@ import asyncio
 import secrets
 import smtplib
 import uuid
+from dataclasses import asdict
 from functools import cache
 from typing import Any
 
 from celery import Celery, Task
 from celery.exceptions import SoftTimeLimitExceeded
+from celery.schedules import crontab
 from celery.signals import worker_init
 from redis import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from qrza.core.antivirus import ClamdScanner, ScanUnavailableError
+from qrza.core.cleanup import CLEANUP_EVERY_SECONDS, CLEANUP_QUEUE, CLEANUP_TASK, clean_up
 from qrza.core.config import get_settings
 from qrza.core.db import (
     UnsafeDatabaseRoleError,
@@ -40,9 +44,34 @@ from qrza.core.mail import (
     MailDeliveryError,
     SmtpSender,
 )
-from qrza.core.push import ExpoPushClient, PushTransientError
+from qrza.core.metrics import CELERY_QUEUES
+from qrza.core.outbox import (
+    RELAY_EVERY_SECONDS,
+    RELAY_QUEUE,
+    RELAY_TASK,
+    OutboxEvent,
+    already_processed,
+    mark_processed,
+    relay,
+)
+from qrza.core.push import ExpoPushClient, PushError, PushTransientError
+from qrza.core.reconciliation import (
+    RECONCILE_HOUR,
+    RECONCILE_MINUTE,
+    RECONCILE_QUEUE,
+    RECONCILE_TASK,
+    find_mismatches,
+    report,
+)
 from qrza.core.storage import S3ObjectStorage, StorageError
-from qrza.modules.attachments.public import CHECK_QUEUE, CHECK_TASK, CheckRequest, check_upload
+from qrza.core.telemetry import configure_errors
+from qrza.modules.attachments.public import (
+    CHECK_QUEUE,
+    CHECK_TASK,
+    CheckRequest,
+    check_upload,
+    quarantine_upload,
+)
 from qrza.modules.notifications.public import (
     DELIVER_TASK,
     DELIVERY_QUEUE,
@@ -71,9 +100,10 @@ from qrza.modules.reporting.public import (
     fail_export,
 )
 
-QUEUES = ("critical", "notifications", "files", "reports", "scheduled")
+QUEUES = CELERY_QUEUES
 
 settings = get_settings()
+configure_errors(settings)
 
 celery_app = Celery("qrza", broker=settings.redis_url, backend=settings.redis_url)
 celery_app.conf.update(
@@ -95,12 +125,32 @@ celery_app.conf.update(
         RUN_TASK: {"queue": RECURRING_QUEUE},
         OCCURRENCE_TASK: {"queue": RECURRING_QUEUE},
         BUILD_TASK: {"queue": EXPORT_QUEUE},
+        RELAY_TASK: {"queue": RELAY_QUEUE},
+        CLEANUP_TASK: {"queue": CLEANUP_QUEUE},
+        RECONCILE_TASK: {"queue": RECONCILE_QUEUE},
     },
     beat_schedule={
+        "outbox-relay": {
+            "task": RELAY_TASK,
+            "schedule": RELAY_EVERY_SECONDS,
+            # Unrun by the next pass, it is dropped: a backlog never piles up.
+            "options": {"queue": RELAY_QUEUE, "expires": RELAY_EVERY_SECONDS},
+        },
         "recurring-expenses": {
             "task": RUN_TASK,
             "schedule": RUN_EVERY_SECONDS,
             "options": {"queue": RECURRING_QUEUE},
+        },
+        "clean-up": {
+            "task": CLEANUP_TASK,
+            "schedule": CLEANUP_EVERY_SECONDS,
+            # A pass not started before the next one is due is dropped.
+            "options": {"queue": CLEANUP_QUEUE, "expires": CLEANUP_EVERY_SECONDS},
+        },
+        "ledger-reconciliation": {
+            "task": RECONCILE_TASK,
+            "schedule": crontab(hour=RECONCILE_HOUR, minute=RECONCILE_MINUTE),
+            "options": {"queue": RECONCILE_QUEUE},
         },
     },
 )
@@ -190,27 +240,87 @@ def send_email(self: Task[..., None], to: str, subject: str, body: str) -> None:
 PUSH_MAX_RETRIES = 5
 
 
-async def _deliver(notification_id: uuid.UUID, user_id: uuid.UUID, *, email: bool) -> None:
+# What the relay queues for each outbox event type: the task, its queue, and its
+# arguments (ids only).
+OUTBOX_ROUTES = {"notification.created": (DELIVER_TASK, DELIVERY_QUEUE)}
+
+
+async def _publish(event: OutboxEvent) -> None:
+    task, queue = OUTBOX_ROUTES[event.event_type]
+    celery_app.send_task(
+        task,
+        kwargs={
+            "notification_id": str(event.aggregate_id),
+            "user_id": str(event.user_id),
+            "event_id": event.id,
+        },
+        queue=queue,
+        argsrepr="()",
+        kwargsrepr="{...}",
+    )
+
+
+async def _relay() -> int:
+    engine = create_engine(settings)
+    try:
+        return await relay(create_session_factory(engine), _publish)
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(name=RELAY_TASK, ignore_result=True)
+def relay_outbox() -> None:
+    """Queue the work outbox events hold (nudged after a commit that wrote some,
+    and run by Beat every few seconds); a failed publish waits for a later pass."""
+    published = asyncio.run(_relay())
+    if published:
+        log.info("outbox_relayed", published=published)
+
+
+async def _deliver(
+    notification_id: uuid.UUID, user_id: uuid.UUID, event_id: int | None, *, email: bool
+) -> None:
     # A new event loop per task, so the engine is made and disposed in it.
     engine = create_engine(settings)
     try:
-        await deliver(
-            create_session_factory(engine),
-            notification_id,
-            user_id,
-            push=ExpoPushClient.from_settings(settings) if settings.push_on else None,
-            mailer=CeleryMailer(celery_app) if settings.smtp_host else None,
-            links=AppLinks(settings.app_base_url),
-            email=email,
-        )
+        sessions = create_session_factory(engine)
+        # The first attempt for an outbox event: skip it if an earlier delivery of
+        # the same event (the relay published it twice) already did the work.
+        # It is only read here and stamped once the work is done, so a worker
+        # that dies midway leaves it for the redelivered task. Two deliveries
+        # running at once may both send; that is the outbox's at-least-once.
+        first = event_id if email else None
+        if first is not None and await already_processed(sessions, first, user_id):
+            log.info("outbox_event_already_processed", event_id=event_id)
+            return
+        try:
+            await deliver(
+                sessions,
+                notification_id,
+                user_id,
+                push=ExpoPushClient.from_settings(settings) if settings.push_on else None,
+                mailer=CeleryMailer(celery_app) if settings.smtp_host else None,
+                links=AppLinks(settings.app_base_url),
+                email=email,
+            )
+        except PushError:
+            # The mail is queued by now; a retry only pushes again.
+            if first is not None:
+                await mark_processed(sessions, first, user_id)
+            raise
+        if first is not None:
+            await mark_processed(sessions, first, user_id)
     finally:
         await engine.dispose()
 
 
 @celery_app.task(name=DELIVER_TASK, bind=True, max_retries=PUSH_MAX_RETRIES, ignore_result=True)
-def deliver_notification(self: Task[..., None], notification_id: str, user_id: str) -> None:
+def deliver_notification(
+    self: Task[..., None], notification_id: str, user_id: str, event_id: int | None = None
+) -> None:
     """Push and mail one notification to its recipient, reading it as them (queued
-    by the API after the transaction that caused it committed).
+    by the outbox relay for the event the transaction that caused it wrote; tasks
+    queued before the outbox carry no ``event_id``).
 
     The mail is queued as its own ``qrza.send_email`` task on the first attempt
     only; a retry, after a push failed in a way that may pass, pushes again. The
@@ -218,7 +328,9 @@ def deliver_notification(self: Task[..., None], notification_id: str, user_id: s
     """
     retries: int = self.request.retries
     try:
-        asyncio.run(_deliver(uuid.UUID(notification_id), uuid.UUID(user_id), email=retries == 0))
+        asyncio.run(
+            _deliver(uuid.UUID(notification_id), uuid.UUID(user_id), event_id, email=retries == 0)
+        )
     except PushTransientError as error:
         if retries >= PUSH_MAX_RETRIES:
             log.error("push_send_gave_up", error=str(error), attempts=retries + 1)
@@ -236,8 +348,16 @@ def deliver_notification(self: Task[..., None], notification_id: str, user_id: s
 # Retries of an upload check after object storage or the database failed in a
 # way that may pass (same backoff as mail).
 CHECK_MAX_RETRIES = 5
+# Decoding and re-encoding one image takes seconds. A check still running after
+# CHECK_SOFT_TIME_LIMIT is given up and the file quarantined, as a refused image
+# is (an image that slow to decode is suspect, and retrying would only hold a
+# process again); CHECK_TIME_LIMIT leaves that time, then kills the process.
+CHECK_SOFT_TIME_LIMIT = 60
+CHECK_TIME_LIMIT = 75
 CHECK_RETRYABLE: tuple[type[BaseException], ...] = (
     StorageError,
+    RedisError,  # the decode mark: no decode without it
+    ScanUnavailableError,  # no verdict: never let through unscanned
     OperationalError,
     InterfaceError,
     OSError,
@@ -261,17 +381,85 @@ def _reason(error: BaseException) -> str:
     return str(error) if isinstance(error, StorageError) else type(error).__name__
 
 
+# Set while a check decodes a file's image (see DecodeAttempts); a day outlives
+# any redelivery.
+DECODE_MARK_SECONDS = 86400
+_DECODE_PREFIX = "qrza:file-check:decoding:"
+
+
+class RedisDecodeAttempts:
+    def begin(self, file_id: uuid.UUID) -> bool:
+        key = _DECODE_PREFIX + str(file_id)
+        return bool(_marks().set(key, "1", nx=True, ex=DECODE_MARK_SECONDS))
+
+    def end(self, file_id: uuid.UUID) -> None:
+        _marks().delete(_DECODE_PREFIX + str(file_id))
+
+
+# A check killed at the hard limit is requeued as the same message, with the
+# same ``retries`` (it may have been slow anywhere: copying, scanning,
+# decoding). Deliveries of one message are counted per task id and ``retries``,
+# and the count is dropped whenever the check ends without its process dying.
+# From the third delivery of the same one, the file is quarantined without
+# doing any work again. A check queued again, or ``self.retry()``, starts anew.
+CHECK_MAX_DELIVERIES = 3
+_DELIVERY_PREFIX = "qrza:file-check:delivery:"
+
+
+def _delivery(delivery: str) -> int:
+    """Which delivery of this message (task id and retries) this is, from 1."""
+    key = _DELIVERY_PREFIX + delivery
+    pipe = _marks().pipeline()
+    pipe.incr(key)
+    pipe.expire(key, DECODE_MARK_SECONDS)
+    count, _ = pipe.execute()
+    return int(count)
+
+
+def _delivered(delivery: str) -> None:
+    """The check ended in this process; a lost count only means one more try."""
+    try:
+        _marks().delete(_DELIVERY_PREFIX + delivery)
+    except (RedisError, OSError) as error:
+        log.warning("upload_check_count_not_cleared", error=type(error).__name__)
+
+
 async def _check(request: CheckRequest) -> None:
     engine = create_engine(settings)
     try:
         await check_upload(
+            create_session_factory(engine),
+            S3ObjectStorage.from_settings(settings),
+            request,
+            attempts=RedisDecodeAttempts(),
+            scanner=ClamdScanner.from_settings(settings),
+        )
+    finally:
+        await engine.dispose()
+
+
+async def _quarantine(request: CheckRequest) -> None:
+    engine = create_engine(settings)
+    try:
+        await quarantine_upload(
             create_session_factory(engine), S3ObjectStorage.from_settings(settings), request
         )
     finally:
         await engine.dispose()
 
 
-@celery_app.task(name=CHECK_TASK, bind=True, max_retries=CHECK_MAX_RETRIES, ignore_result=True)
+@celery_app.task(
+    name=CHECK_TASK,
+    bind=True,
+    max_retries=CHECK_MAX_RETRIES,
+    soft_time_limit=CHECK_SOFT_TIME_LIMIT,
+    time_limit=CHECK_TIME_LIMIT,
+    # A hard time limit kills the process mid-check; the message is then
+    # requeued, not acked, so the redelivered check finds the decode mark and
+    # quarantines the file (and deletes its copy). Failures are still acked.
+    acks_on_timeout=False,
+    ignore_result=True,
+)
 def check_uploaded_file(
     self: Task[..., None], file_id: str, user_id: str, workspace_id: str
 ) -> None:
@@ -283,23 +471,36 @@ def check_uploaded_file(
     """
     request = CheckRequest(uuid.UUID(file_id), uuid.UUID(user_id), uuid.UUID(workspace_id))
     retries: int = self.request.retries
+    delivery = f"{self.request.id}:{retries}"
     try:
-        asyncio.run(_check(request))
-    except Exception as error:
-        if not _check_retryable(error):
-            raise
-        reason = _reason(error)
-        if retries >= CHECK_MAX_RETRIES:
-            log.error("upload_check_gave_up", error=reason, attempts=retries + 1)
+        try:
+            if _delivery(delivery) >= CHECK_MAX_DELIVERIES:
+                log.error("upload_check_kept_dying", file_id=file_id, attempts=retries + 1)
+                asyncio.run(_quarantine(request))
+                return
+            asyncio.run(_check(request))
+        except SoftTimeLimitExceeded:
+            log.error("upload_check_timed_out", file_id=file_id)
+            asyncio.run(_quarantine(request))
             return
-        log.warning("upload_check_retrying", error=reason, attempt=retries + 1)
-        hidden: dict[str, Any] = {"argsrepr": "()", "kwargsrepr": "{...}"}
-        raise self.retry(
-            exc=error if isinstance(error, StorageError) else TransientCheckError(reason),
-            countdown=mail_retry_countdown(retries),
-            max_retries=CHECK_MAX_RETRIES,
-            **hidden,
-        ) from None
+        except Exception as error:
+            if not _check_retryable(error):
+                raise
+            reason = _reason(error)
+            if retries >= CHECK_MAX_RETRIES:
+                log.error("upload_check_gave_up", error=reason, attempts=retries + 1)
+                return
+            log.warning("upload_check_retrying", error=reason, attempt=retries + 1)
+            hidden: dict[str, Any] = {"argsrepr": "()", "kwargsrepr": "{...}"}
+            raise self.retry(
+                exc=error if isinstance(error, StorageError) else TransientCheckError(reason),
+                countdown=mail_retry_countdown(retries),
+                max_retries=CHECK_MAX_RETRIES,
+                **hidden,
+            ) from None
+    finally:
+        # Reached unless the process died: only deliveries that died are counted.
+        _delivered(delivery)
 
 
 # Serialization failure and deadlock: the transaction may pass when run again.
@@ -394,7 +595,7 @@ def _recurring_sessions(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]
     # out as they do from the API.
     on = settings.smtp_host or settings.push_on
     return create_session_factory(
-        engine, [DeliveryHook(CeleryDeliveryQueue(celery_app))] if on else []
+        engine, [DeliveryHook(CeleryDeliveryQueue(celery_app, _marks()))] if on else []
     )
 
 
@@ -514,6 +715,39 @@ def create_recurring_occurrence(
             **hidden,
         ) from None
     _clear_queued(job.recurring_id)
+
+
+async def _clean_up() -> dict[str, int]:
+    engine = create_engine(settings)
+    try:
+        swept = await clean_up(
+            create_session_factory(engine), S3ObjectStorage.from_settings(settings)
+        )
+    finally:
+        await engine.dispose()
+    return asdict(swept)
+
+
+@celery_app.task(name=CLEANUP_TASK, ignore_result=True)
+def clean_up_old_data() -> None:
+    """Remove old notifications, abandoned uploads, expired exports and delivered
+    outbox events, and mark expired invitations (run by Beat, hourly)."""
+    log.info("cleanup_done", **asyncio.run(_clean_up()))
+
+
+async def _reconcile() -> None:
+    engine = create_engine(settings)
+    try:
+        report(await find_mismatches(create_session_factory(engine)))
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(name=RECONCILE_TASK, ignore_result=True)
+def reconcile_ledger() -> None:
+    """Recompute every debt and revision from the ledger and alert on a mismatch
+    (run by Beat, nightly)."""
+    asyncio.run(_reconcile())
 
 
 # Celery's CLI looks for ``app`` or ``celery`` on the module given with -A.

@@ -1,0 +1,16 @@
+# /etc/cron.d/qrza-backup: install as root, mode 0644 (docs/runbooks/backups.md).
+# Set QRZA_COMPOSE to the production compose command and the paths to the
+# checkout. Times are the host's local time.
+SHELL=/bin/bash
+QRZA_COMPOSE=docker compose -f /srv/qrza/compose.prod.yml -f /srv/qrza/ops/compose.backup.yml
+QRZA_BACKUP_DIR=/srv/qrza-backup
+QRZA_PGBACKREST_ENV=/etc/qrza/pgbackrest.env
+QRZA_BUCKET_BACKUP_ENV=/etc/qrza/bucket-backup.env
+
+# Nightly full backup; pgBackRest then expires what is older than 14 days.
+30 2 * * * root cd /srv/qrza && ops/backup/pgbackrest.sh backup --type=full >>/var/log/qrza-backup.log 2>&1
+# Nightly copy of the bucket, after the database backup. The lock is shared with
+# the weekly off-site copy (docs/runbooks/backups.md), so the two never overlap.
+30 3 * * * root cd /srv/qrza && flock -n /run/lock/qrza-backup-copy.lock ops/backup/bucket-copy.sh >>/var/log/qrza-backup.log 2>&1
+# Daily check that WAL archiving still works.
+0 7 * * * root cd /srv/qrza && ops/backup/pgbackrest.sh check >>/var/log/qrza-backup.log 2>&1

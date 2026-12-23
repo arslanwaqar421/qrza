@@ -7,9 +7,9 @@ every live system and workspace category; the database stores the same form and
 enforces the same rule, so look-alikes cannot race past the check here.
 """
 
-import uuid
 from dataclasses import asdict
 
+from qrza.core.ids import uuid7
 from qrza.core.logging import get_logger
 from qrza.core.paging import cursor_page, read_cursor
 from qrza.modules.groups.domain.errors import (
@@ -46,7 +46,7 @@ async def create_category(scope: WorkspaceScope, new: NewCategory) -> Category:
     # A workspace category may not shadow a system one either.
     if await repo.name_taken(scope.session, new.name):
         raise CategoryExistsError
-    category_id = uuid.uuid4()
+    category_id = uuid7()
     with translated():
         await repo.insert(scope.session, category_id, new.name, new.icon, new.color)
     created = await repo.get(scope.session, category_id)

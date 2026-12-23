@@ -37,19 +37,57 @@ async def run(
 _admin_engine: AsyncEngine | None = None
 
 
-async def mark_email_verified(user_id: uuid.UUID) -> None:
-    """Setup only: stamp a user's email as verified, as the superuser with triggers
-    off (the app verifies only with a mailed token). Creating a workspace needs it."""
+def _admin() -> AsyncEngine:
     global _admin_engine  # noqa: PLW0603 - one engine, a new connection per call
     if _admin_engine is None:
         url = Settings(environment=Environment.TEST).database_admin_url
         assert url, "QRZA_DATABASE_ADMIN_URL is needed for this test"
         _admin_engine = create_async_engine(url, poolclass=NullPool)
-    async with _admin_engine.begin() as conn:
+    return _admin_engine
+
+
+async def mark_email_verified(user_id: uuid.UUID) -> None:
+    """Setup only: stamp a user's email as verified, as the superuser with triggers
+    off (the app verifies only with a mailed token). Creating a workspace needs it."""
+    async with _admin().begin() as conn:
         await conn.execute(text("SET LOCAL session_replication_role = replica"))
         await conn.execute(
             text("UPDATE qrza.users SET email_verified_at = now() WHERE id = :id"), {"id": user_id}
         )
+
+
+class OutboxQueue:
+    """A ``DeliveryQueue`` that, at each nudge, records the deliveries the outbox
+    gained since the last one, read as the superuser: ``batches`` per nudge and
+    all of them in ``queued`` (notification, recipient). Call ``start`` first."""
+
+    def __init__(self) -> None:
+        self.batches: list[list[tuple[uuid.UUID, uuid.UUID]]] = []
+        self.queued: list[tuple[uuid.UUID, uuid.UUID]] = []
+        self._last = 0
+
+    async def start(self) -> "OutboxQueue":
+        async with _admin().connect() as conn:
+            found = await conn.scalar(text("SELECT max(id) FROM qrza.outbox_events"))
+        self._last = found or 0
+        return self
+
+    async def enqueue(self) -> None:
+        async with _admin().connect() as conn:
+            rows = (
+                await conn.execute(
+                    text(
+                        "SELECT id, aggregate_id, user_id FROM qrza.outbox_events"
+                        " WHERE id > :last ORDER BY id"
+                    ),
+                    {"last": self._last},
+                )
+            ).all()
+        if rows:
+            self._last = rows[-1].id
+        batch = [(r.aggregate_id, r.user_id) for r in rows]
+        self.batches.append(batch)
+        self.queued.extend(batch)
 
 
 async def make_user(sessions: Sessions, password_hash: str | None = None) -> uuid.UUID:
@@ -398,7 +436,10 @@ async def ready_file(
     )
     await s.execute(text("SELECT set_config('app.file_check', 'on', true)"))
     await s.execute(
-        text("UPDATE qrza.files SET status = 'ready', actual_size_bytes = 100 WHERE id = :id"),
+        text(
+            "UPDATE qrza.files SET status = 'ready', actual_size_bytes = 100,"
+            " sha256 = sha256('x') WHERE id = :id"
+        ),
         {"id": file_id},
     )
     return uuid.UUID(str(file_id))

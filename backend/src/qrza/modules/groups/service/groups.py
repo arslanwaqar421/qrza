@@ -8,6 +8,7 @@ unchanged. Every call runs in the request's ``WorkspaceScope``.
 
 import uuid
 
+from qrza.core.ids import uuid7
 from qrza.core.logging import get_logger
 from qrza.core.paging import cursor_page, read_cursor
 from qrza.modules.audit.public import AuditEvent, group_activity
@@ -74,7 +75,7 @@ async def create_group(scope: WorkspaceScope, new: NewGroup) -> Group:
     if scope.role not in CONTRIBUTOR_ROLES:
         raise GroupForbiddenError
     await workspace_writable(scope)
-    group_id = uuid.uuid4()
+    group_id = uuid7()
     with translated():
         await repo.insert(scope.session, group_id, new.name, new.description)
     log.info(

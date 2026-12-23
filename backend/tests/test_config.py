@@ -33,6 +33,7 @@ DEPLOYED_SERVICES = {
     "s3_secret_key": "s3-secret-from-env",
     "s3_public_url": "https://files.qrza.example",
     "smtp_host": "smtp.mail.example",
+    "clamav_host": "clamav",
     "smtp_from": "QRZA <no-reply@qrza.example>",
     "app_base_url": "https://app.qrza.example",
     # Not real keys: fixed test bytes, base64.
@@ -60,6 +61,9 @@ def _no_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "QRZA_JWT_PREVIOUS_PUBLIC_KEY",
         "QRZA_JWT_PREVIOUS_PUBLIC_KEY_EXPIRES_AT",
         "QRZA_SMTP_HOST",
+        "QRZA_CLAMAV_HOST",
+        "QRZA_CLAMAV_PORT",
+        "QRZA_CLAMAV_TIMEOUT_SECONDS",
         "QRZA_SMTP_PORT",
         "QRZA_SMTP_USERNAME",
         "QRZA_SMTP_PASSWORD",
@@ -69,6 +73,10 @@ def _no_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "QRZA_PAYMENT_ACCOUNT_KEYS",
         "QRZA_PAYMENT_ACCOUNT_KEY_ID",
         "QRZA_PAYMENT_ACCOUNT_INDEX_KEY",
+        "QRZA_GOOGLE_CLIENT_IDS",
+        "QRZA_GOOGLE_WEB_CLIENT_ID",
+        "QRZA_GOOGLE_WEB_CLIENT_SECRET",
+        "QRZA_GOOGLE_WEB_REDIRECT_URI",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -581,3 +589,65 @@ def test_local_runs_fall_back_to_the_public_payment_account_keys() -> None:
     assert settings.payment_account_index_key_bytes == base64.b64decode(
         LOCAL_PAYMENT_ACCOUNT_INDEX_KEY
     )
+
+
+GOOGLE_WEB = {
+    "google_web_client_id": "web.apps.googleusercontent.com",
+    "google_web_client_secret": "google-secret-from-env",
+    "google_web_redirect_uri": "https://admin.qrza.example/auth/google/callback",
+}
+
+
+def test_google_sign_in_is_off_by_default_and_reads_its_client_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _local().google_client_ids == []
+    monkeypatch.setenv("QRZA_GOOGLE_CLIENT_IDS", " android.apps.example , ios.apps.example,")
+    settings = _local()
+    assert settings.google_client_ids == ["android.apps.example", "ios.apps.example"]
+
+
+@pytest.mark.parametrize("missing", list(GOOGLE_WEB))
+def test_the_google_web_client_settings_go_together(missing: str) -> None:
+    with pytest.raises(ValidationError, match="go together"):
+        _local(**{**GOOGLE_WEB, missing: None})
+
+
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+def test_the_google_redirect_uri_is_https_when_deployed(environment: Environment) -> None:
+    plain = {**GOOGLE_WEB, "google_web_redirect_uri": "http://admin.qrza.example/callback"}
+    with pytest.raises(ValidationError, match="google_web_redirect_uri must be https"):
+        _deployed(environment, **plain)
+    assert (
+        _deployed(environment, **GOOGLE_WEB).google_web_client_id
+        == GOOGLE_WEB["google_web_client_id"]
+    )
+    assert _local(**plain).google_web_redirect_uri == plain["google_web_redirect_uri"]
+
+
+@pytest.mark.parametrize(
+    "url", ["ftp://admin.example/cb", "https://admin.example/cb?x=1", "https://u:p@admin.example"]
+)
+def test_the_google_redirect_uri_is_a_plain_url(url: str) -> None:
+    with pytest.raises(ValidationError, match="google_web_redirect_uri"):
+        _local(**{**GOOGLE_WEB, "google_web_redirect_uri": url})
+
+
+def test_the_google_client_secret_is_not_printed() -> None:
+    settings = _local(**GOOGLE_WEB)
+    assert "google-secret-from-env" not in repr(settings)
+
+
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+@pytest.mark.parametrize("host", [None, "", "   "])
+def test_uploads_must_be_scanned_when_deployed(environment: Environment, host: str | None) -> None:
+    with pytest.raises(ValidationError, match="clamav_host is required"):
+        _deployed(environment, clamav_host=host)
+
+
+def test_scanning_is_optional_locally_and_the_host_is_one_line() -> None:
+    settings = _local()
+    assert (settings.clamav_host, settings.clamav_port) == (None, 3310)
+    assert _local(clamav_host=" clamav ").clamav_host == "clamav"
+    with pytest.raises(ValidationError, match="single line"):
+        _local(clamav_host="clamav\nevil")

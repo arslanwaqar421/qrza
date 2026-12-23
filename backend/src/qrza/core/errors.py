@@ -16,6 +16,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from qrza.core.logging import get_logger
 from qrza.core.request_id import current_request_id
+from qrza.core.telemetry import report_exception
 
 PROBLEM_MEDIA_TYPE = "application/problem+json"
 
@@ -163,6 +164,7 @@ def log_unhandled(path: str, exc: BaseException) -> None:
         sqlstate=sqlstate,
         frames=_frames(exc),
     )
+    report_exception(exc)
 
 
 class UnhandledErrorMiddleware:

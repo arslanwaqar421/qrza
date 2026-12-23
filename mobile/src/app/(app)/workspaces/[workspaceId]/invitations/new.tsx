@@ -6,6 +6,7 @@ import { messageFor } from "../../../../../api/errors";
 import {
   canInvite,
   createInvitation,
+  createInvitationLink,
   EXPIRY_OPTIONS,
   type GrantableRole,
   grantableRoles,
@@ -15,6 +16,7 @@ import {
 import { getWorkspace, ROLE_LABELS } from "../../../../../api/workspaces";
 import { EMAIL_MAX, emailError, normaliseEmail } from "../../../../../auth/validation";
 import { useQuery } from "../../../../../data/useQuery";
+import { invitationLink } from "../../../../../links/inviteLink";
 import { Button } from "../../../../../ui/Button";
 import { Choice } from "../../../../../ui/Choice";
 import { Loadable } from "../../../../../ui/Loadable";
@@ -81,14 +83,19 @@ export default function NewInvitation() {
     setBusy(true);
     const expires_in_days = Number(expiry);
     try {
-      const created = await createInvitation(
-        workspace.id,
+      // A shareable link has its own endpoint; an email invitation is for one person.
+      const created =
         kind === "email"
-          ? { kind, email: normaliseEmail(email), role, expires_in_days }
-          : uses === "none"
-            ? { kind, role, expires_in_days }
-            : { kind, role, expires_in_days, max_uses: Number(uses) },
-      );
+          ? await createInvitation(workspace.id, {
+              kind,
+              email: normaliseEmail(email),
+              role,
+              expires_in_days,
+            })
+          : await createInvitationLink(
+              workspace.id,
+              uses === "none" ? { role, expires_in_days } : { role, expires_in_days, max_uses: Number(uses) },
+            );
       setCode(created.token);
     } catch (error) {
       const message = messageFor(error);
@@ -100,11 +107,16 @@ export default function NewInvitation() {
     }
   }
 
+  const link = code ? invitationLink(code) : null;
+
   async function share() {
     if (!code || !workspace) return;
+    const join = `tap "Join with a code" and enter: ${code}`;
     try {
       await Share.share({
-        message: `Join ${workspace.name} on QRZA. In the app, tap "Join with a code" and enter: ${code}`,
+        message: link
+          ? `Join ${workspace.name} on QRZA: ${link}\nOr in the app, ${join}`
+          : `Join ${workspace.name} on QRZA. In the app, ${join}`,
       });
     } catch {
       // Closing the share sheet is not an error worth showing.
@@ -115,7 +127,7 @@ export default function NewInvitation() {
     return (
       <Screen>
         <Stack.Screen options={{ title: "Invitation ready" }} />
-        <Text style={styles.title}>Share this code</Text>
+        <Text style={styles.title}>{link ? "Share this invitation" : "Share this code"}</Text>
         <Text style={styles.muted}>
           {kind === "email"
             ? "Send it to the person you invited. It only works when they sign in with that email."
@@ -127,7 +139,12 @@ export default function NewInvitation() {
             {code}
           </Text>
         </View>
-        <Button title="Share code" onPress={share} />
+        {link ? (
+          <Text style={styles.muted}>
+            {"The message also has a link that shows the invitation, to join or decline."}
+          </Text>
+        ) : null}
+        <Button title={link ? "Share invitation" : "Share code"} onPress={share} />
         <Button title="Done" variant="secondary" onPress={() => router.back()} />
       </Screen>
     );

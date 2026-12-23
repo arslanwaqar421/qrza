@@ -21,6 +21,7 @@ DEPLOYED_SERVICES = {
     "smtp_host": "smtp.mail.example",
     "smtp_from": "no-reply@qrza.example",
     "app_base_url": "https://app.qrza.example",
+    "clamav_host": "clamav",
     # Not real keys: fixed test bytes, base64.
     "payment_account_keys": "1:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
     "payment_account_index_key": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",

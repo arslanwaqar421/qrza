@@ -31,6 +31,11 @@ const mockSession = {
 };
 jest.mock("../src/auth/session", () => ({ session: mockSession }));
 
+const mockInvitationLink = jest.fn((_token: string): string | null => null);
+jest.mock("../src/links/inviteLink", () => ({
+  invitationLink: (token: string) => mockInvitationLink(token),
+}));
+
 const CODE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123-_x";
 
 function workspaceAs(role: Role, extra: Partial<Workspace> = {}): Workspace {
@@ -47,6 +52,7 @@ function workspaceAs(role: Role, extra: Partial<Workspace> = {}): Workspace {
     created_at: "2026-12-18T00:00:00Z",
     updated_at: "2026-12-18T00:00:00Z",
     role,
+    currency_locked: false,
     ...extra,
   };
 }
@@ -203,7 +209,7 @@ describe("one member", () => {
 describe("invitations", () => {
   it("creates a code invitation and shows the code once", async () => {
     serve(workspaceAs("owner"), people, (path, options) =>
-      path === "/workspaces/w1/invitations" && options.method === "POST"
+      path === "/workspaces/w1/invitation-links" && options.method === "POST"
         ? { id: "i1", token: CODE }
         : undefined,
     );
@@ -214,15 +220,29 @@ describe("invitations", () => {
     expect(await screen.findByText(CODE)).toBeTruthy();
     const post = mockSession.authorized.mock.calls.find(([, o]) => o?.method === "POST");
     // A shared code lets one person in by default.
-    expect(post?.[1]?.body).toEqual({
-      kind: "link",
-      role: "member",
-      expires_in_days: 30,
-      max_uses: 1,
-    });
+    expect(post?.[0]).toBe("/workspaces/w1/invitation-links");
+    expect(post?.[1]?.body).toEqual({ role: "member", expires_in_days: 30, max_uses: 1 });
     expect(screen.getByLabelText(`Invitation code ${CODE}`)).toBeTruthy();
     await fireEvent.press(screen.getByRole("button", { name: "Share code" }));
     expect(share.mock.calls[0][0]).toEqual({ message: expect.stringContaining(CODE) });
+  });
+
+  it("shares a link to the invitation along with the code when the build has a link host", async () => {
+    mockInvitationLink.mockImplementation((token) => `https://app.example.com/invite#token=${token}`);
+    serve(workspaceAs("owner"), people, (path, options) =>
+      path === "/workspaces/w1/invitation-links" && options.method === "POST"
+        ? { id: "i1", token: CODE }
+        : undefined,
+    );
+    const share = jest.spyOn(Share, "share").mockResolvedValue({ action: "sharedAction", activityType: undefined });
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/invitations/new" });
+    await fireEvent.press(await screen.findByRole("button", { name: "Create invitation" }));
+    await fireEvent.press(await screen.findByRole("button", { name: "Share invitation" }));
+    const message = (share.mock.calls[0][0] as { message: string }).message;
+    expect(message).toContain(`https://app.example.com/invite#token=${CODE}`);
+    expect(message).toContain(`enter: ${CODE}`);
+    mockInvitationLink.mockReset();
+    mockInvitationLink.mockReturnValue(null);
   });
 
   it("checks the email of an email invitation", async () => {
@@ -268,7 +288,8 @@ describe("invitations", () => {
     await waitFor(() => {
       const post = mockSession.authorized.mock.calls.find(([, o]) => o?.method === "POST");
       // No limit sends no max_uses.
-      expect(post?.[1]?.body).toEqual({ kind: "link", role: "member", expires_in_days: 7 });
+      expect(post?.[0]).toBe("/workspaces/w1/invitation-links");
+      expect(post?.[1]?.body).toEqual({ role: "member", expires_in_days: 7 });
     });
   });
 

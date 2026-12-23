@@ -4,7 +4,7 @@ import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
 
 import { messageFor } from "../../../../../../api/errors";
 import { canManageGroup, type Group, loadGroupWithWorkspace } from "../../../../../../api/groups";
-import { listMembers } from "../../../../../../api/members";
+import { DIRECTORY_SEARCH_MAX, listDirectory } from "../../../../../../api/members";
 import { addParticipant, listParticipants } from "../../../../../../api/participants";
 import { ROLE_LABELS, type Workspace } from "../../../../../../api/workspaces";
 import { useQuery } from "../../../../../../data/useQuery";
@@ -12,6 +12,7 @@ import { Loadable } from "../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../ui/Notice";
 import { Row } from "../../../../../../ui/Row";
 import { Screen } from "../../../../../../ui/Screen";
+import { TextField } from "../../../../../../ui/TextField";
 import { colors, space } from "../../../../../../ui/theme";
 
 export default function AddPeople() {
@@ -19,19 +20,22 @@ export default function AddPeople() {
     workspaceId: string;
     groupId: string;
   }>();
+  const [search, setSearch] = useState("");
+  // The search sent to the API, set when the person submits it.
+  const [searched, setSearched] = useState("");
   const load = useCallback(
     async (signal: AbortSignal) => {
       const { workspace, group } = await loadGroupWithWorkspace(workspaceId, groupId, signal);
       // People are listed only for someone who can add them.
-      if (!canManageGroup(workspace, group)) return { workspace, group, candidates: [] };
-      const [members, participants] = await Promise.all([
-        listMembers(workspaceId, signal),
+      if (!canManageGroup(workspace, group)) return { workspace, group, candidates: [], searched };
+      const [people, participants] = await Promise.all([
+        listDirectory(workspaceId, searched, signal),
         listParticipants(workspaceId, groupId, signal),
       ]);
       const inGroup = new Set(participants.map((p) => p.user_id));
-      return { workspace, group, candidates: members.filter((m) => !inGroup.has(m.id)) };
+      return { workspace, group, candidates: people.filter((m) => !inGroup.has(m.id)), searched };
     },
-    [workspaceId, groupId],
+    [workspaceId, groupId, searched],
   );
   const query = useQuery(load);
   const [added, setAdded] = useState<Set<string>>(() => new Set());
@@ -79,10 +83,28 @@ export default function AddPeople() {
               Tap a workspace member to add them to {data.group.name}.
             </Text>
             <Notice message={notice} />
+            <TextField
+              label="Find a member"
+              placeholder="Part of a name"
+              value={search}
+              onChangeText={setSearch}
+              onSubmitEditing={() => setSearched(search.trim())}
+              returnKeyType="search"
+              autoCapitalize="none"
+              autoCorrect={false}
+              maxLength={DIRECTORY_SEARCH_MAX}
+            />
+            {/* The list shown is for an earlier search until the new answer comes. */}
+            {query.loading && data.searched !== searched ? (
+              <Text style={styles.muted} accessibilityLiveRegion="polite">
+                Searching…
+              </Text>
+            ) : null}
             {data.candidates.length === 0 ? (
               <Text style={styles.muted}>
-                Everyone in the workspace is already in this group. Invite more people to the
-                workspace first.
+                {data.searched
+                  ? "No one else matches that name."
+                  : "Everyone in the workspace is already in this group. Invite more people to the workspace first."}
               </Text>
             ) : (
               <View style={styles.list}>

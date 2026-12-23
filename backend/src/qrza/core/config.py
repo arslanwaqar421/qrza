@@ -116,6 +116,17 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_json: bool = False
 
+    # Observability (SAD 10.1, docs/observability.md); every destination is optional.
+    # Errors go to GlitchTip (Sentry-compatible) only when a DSN is set; events are
+    # scrubbed to exception types and stack frames (qrza.core.telemetry).
+    sentry_dsn: SecretStr | None = None
+    # The deployed version, tagged on every error event.
+    release: str | None = None
+    # Prometheus metrics on their own port, off unless set. Binds to localhost
+    # unless metrics_bind says otherwise (an address on the private network).
+    metrics_port: int | None = Field(default=None, ge=1024, le=65535)
+    metrics_bind: str = "127.0.0.1"
+
     # PostgreSQL. The API and workers connect as qrza_app (through PgBouncer when
     # deployed); migrations connect as qrza_migrator; only `qrza.cli bootstrap-db`
     # uses the admin (superuser) URL, to create the roles (SAD section 4.3).
@@ -202,6 +213,13 @@ class Settings(BaseSettings):
     # it is parsed. JSON bodies are small; files go to object storage, not here.
     max_request_body_bytes: int = Field(default=64 * 1024, ge=1024)
 
+    # The ClamAV daemon (clamd) the file worker scans every upload with, over TCP.
+    # With no host nothing is scanned (local and test only: staging and
+    # production need QRZA_CLAMAV_HOST).
+    clamav_host: str | None = None
+    clamav_port: int = Field(default=3310, ge=1, le=65535)
+    clamav_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+
     # Outgoing mail (verification and password reset links), sent by the worker.
     # With no host the API sends nothing (local and test only: staging and
     # production need QRZA_SMTP_HOST and QRZA_SMTP_FROM). No default points at a
@@ -226,14 +244,25 @@ class Settings(BaseSettings):
     # Only needed when the Expo project requires access tokens for push.
     expo_access_token: SecretStr | None = None
 
-    @field_validator("smtp_host", "smtp_username", "smtp_from", mode="before")
+    # Google sign-in. Comma-separated OAuth client IDs whose ID tokens the apps
+    # may send to POST /auth/oauth/google (the token's aud must be one of them).
+    # Empty: Google sign-in is off.
+    google_client_ids: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # The admin web's Authorization Code flow with PKCE: its OAuth client and the
+    # redirect URI registered with Google (the admin app's callback page). All
+    # three or none; the secret comes from the environment, never from code.
+    google_web_client_id: str | None = None
+    google_web_client_secret: SecretStr | None = None
+    google_web_redirect_uri: str | None = None
+
+    @field_validator("smtp_host", "smtp_username", "smtp_from", "clamav_host", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
         return value.strip() if isinstance(value, str) else value
 
-    @field_validator("smtp_host", "smtp_username", "smtp_from")
+    @field_validator("smtp_host", "smtp_username", "smtp_from", "clamav_host")
     @classmethod
     def _single_line(cls, value: str | None) -> str | None:
         if value is not None and any(ch in value for ch in "\r\n\x00"):
@@ -276,7 +305,28 @@ class Settings(BaseSettings):
             raise ValueError("expo_push_url must not have a query, fragment or credentials")
         return value.strip()
 
-    @field_validator("cors_origins", "trusted_proxy_ips", mode="before")
+    @field_validator("google_web_client_id", "google_web_redirect_uri", mode="before")
+    @classmethod
+    def _blank_google_is_unset(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
+    @field_validator("google_web_redirect_uri")
+    @classmethod
+    def _valid_redirect_uri(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("google_web_redirect_uri must be an http(s) URL")
+        if parts.query or parts.fragment or parts.username or parts.password:
+            raise ValueError(
+                "google_web_redirect_uri must not have a query, fragment or credentials"
+            )
+        return value
+
+    @field_validator("cors_origins", "trusted_proxy_ips", "google_client_ids", mode="before")
     @classmethod
     def _split_list(cls, value: object) -> object:
         if isinstance(value, str):
@@ -445,6 +495,12 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _uploads_are_scanned(self) -> "Settings":
+        if self.is_deployed and self.clamav_host is None:
+            raise ValueError(f"clamav_host is required in {self.environment}")
+        return self
+
+    @model_validator(mode="after")
     def _mail_settings_are_complete(self) -> "Settings":
         if self.smtp_host is not None and self.smtp_from is None:
             raise ValueError("smtp_from is required when smtp_host is set")
@@ -468,6 +524,24 @@ class Settings(BaseSettings):
         local = self.environment in (Environment.LOCAL, Environment.TEST)
         if not local and urlsplit(self.expo_push_url).scheme != "https":
             raise ValueError(f"expo_push_url must be https in {self.environment}")
+        return self
+
+    @model_validator(mode="after")
+    def _google_web_settings_are_complete(self) -> "Settings":
+        given = (
+            self.google_web_client_id,
+            self.google_web_client_secret,
+            self.google_web_redirect_uri,
+        )
+        if any(value is None for value in given) and any(value is not None for value in given):
+            raise ValueError(
+                "google_web_client_id, google_web_client_secret and google_web_redirect_uri"
+                " go together"
+            )
+        local = self.environment in (Environment.LOCAL, Environment.TEST)
+        redirect = self.google_web_redirect_uri
+        if redirect is not None and not local and urlsplit(redirect).scheme != "https":
+            raise ValueError(f"google_web_redirect_uri must be https in {self.environment}")
         return self
 
     @model_validator(mode="after")

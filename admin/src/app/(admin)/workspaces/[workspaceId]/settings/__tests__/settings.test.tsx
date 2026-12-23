@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -24,7 +24,7 @@ describe("oversight switch", () => {
   it("lets the Owner turn oversight on after confirming, and explains it", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     const calls = stubFetch({
-      [`PATCH /api/bff/workspaces/${WORKSPACE_ID}`]: () => Response.json(workspace({ oversight_enabled: true })),
+      [`PATCH /api/bff/workspaces/${WORKSPACE_ID}/settings`]: () => Response.json(workspace({ oversight_enabled: true })),
     });
     const reload = renderWith(workspace({ role: "owner" }));
     expect(screen.getByRole("heading", { name: "Oversight is off" })).toBeTruthy();
@@ -46,7 +46,7 @@ describe("oversight switch", () => {
 
   it("turns it off without asking", async () => {
     const calls = stubFetch({
-      [`PATCH /api/bff/workspaces/${WORKSPACE_ID}`]: () => Response.json(workspace({ oversight_enabled: false })),
+      [`PATCH /api/bff/workspaces/${WORKSPACE_ID}/settings`]: () => Response.json(workspace({ oversight_enabled: false })),
     });
     const reload = renderWith(workspace({ role: "owner", oversight_enabled: true }));
     await userEvent.setup().click(screen.getByRole("button", { name: "Turn oversight off" }));
@@ -76,19 +76,70 @@ describe("workspace settings", () => {
     });
     const reload = renderWith(workspace({ role: "admin" }));
     const user = userEvent.setup();
-    const name = screen.getByLabelText("Name");
+    const form = screen.getByRole("form", { name: "Workspace details" });
+    const name = within(form).getByLabelText("Name");
     await user.clear(name);
     await user.type(name, "Flat 5");
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await user.click(within(form).getByRole("button", { name: "Save details" }));
     await waitFor(() => expect(reload).toHaveBeenCalled());
     expect(calls[0].body).toEqual({ name: "Flat 5" });
     expect(screen.queryByText(/Archive this workspace/)).toBeNull();
   });
 
+  it("saves the currency and settlement policy through the settings endpoint", async () => {
+    const calls = stubFetch({
+      [`PATCH /api/bff/workspaces/${WORKSPACE_ID}/settings`]: () =>
+        Response.json(workspace({ base_currency: "USD", settlement_policy: "recipient_confirmation" })),
+    });
+    const reload = renderWith(workspace({ role: "admin" }));
+    const user = userEvent.setup();
+    const form = screen.getByRole("form", { name: "Workspace settings" });
+    await user.selectOptions(within(form).getByLabelText("Base currency"), "USD");
+    await user.selectOptions(within(form).getByLabelText("Settlements"), "recipient_confirmation");
+    await user.click(within(form).getByRole("button", { name: "Save settings" }));
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toEqual({ base_currency: "USD", settlement_policy: "recipient_confirmation" });
+    expect(screen.getByText(/pending ones keep the policy/)).toBeTruthy();
+  });
+
+  it("locks the base currency once the workspace has an expense", async () => {
+    const calls = stubFetch({
+      [`PATCH /api/bff/workspaces/${WORKSPACE_ID}/settings`]: () =>
+        Response.json(workspace({ currency_locked: true, settlement_policy: "recipient_confirmation" })),
+    });
+    renderWith(workspace({ role: "owner", currency_locked: true }));
+    const user = userEvent.setup();
+    const form = screen.getByRole("form", { name: "Workspace settings" });
+    const currency = within(form).getByLabelText("Base currency") as HTMLSelectElement;
+    expect(currency.disabled).toBe(true);
+    expect(currency.getAttribute("aria-describedby")).toBe("currency-locked");
+    expect(document.getElementById("currency-locked")?.textContent).toMatch(/base currency is locked/);
+    await user.selectOptions(within(form).getByLabelText("Settlements"), "recipient_confirmation");
+    await user.click(within(form).getByRole("button", { name: "Save settings" }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toEqual({ settlement_policy: "recipient_confirmation" });
+  });
+
+  it("sends nothing when nothing changed", async () => {
+    const calls = stubFetch({});
+    renderWith(workspace({ role: "admin" }));
+    const user = userEvent.setup();
+    await user.click(
+      within(screen.getByRole("form", { name: "Workspace settings" })).getByRole("button", { name: "Save settings" }),
+    );
+    await user.click(
+      within(screen.getByRole("form", { name: "Workspace details" })).getByRole("button", { name: "Save details" }),
+    );
+    expect(calls).toHaveLength(0);
+  });
+
   it("shows a read-only view to a member", () => {
-    renderWith(workspace({ role: "member", description: "Shared flat" }));
+    renderWith(workspace({ role: "member", description: "Shared flat", currency_locked: true }));
     expect(screen.queryByRole("form", { name: "Workspace settings" })).toBeNull();
+    expect(screen.queryByRole("form", { name: "Workspace details" })).toBeNull();
     expect(screen.getByText("Shared flat")).toBeTruthy();
+    expect(screen.getByText("(locked)")).toBeTruthy();
   });
 
   it("asks before an owner archives", async () => {

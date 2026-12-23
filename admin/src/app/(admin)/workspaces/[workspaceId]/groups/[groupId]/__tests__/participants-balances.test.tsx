@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
 import { group, GROUP_ID } from "@/lib/client/__tests__/group-fixture";
 import { GroupContext } from "@/lib/client/group";
-import type { Group, Participant, Workspace } from "@/lib/client/types";
+import type { DirectoryEntry, Group, Participant, Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
 
 import { Balances } from "../balances";
@@ -28,14 +28,15 @@ const PEOPLE: Participant[] = [
   { user_id: "u2", display_name: "Sana", role: "member", status: "active", joined_at: "2026-12-02T00:00:00Z" },
   { user_id: "u4", display_name: "Old", role: "member", status: "left", joined_at: "2026-12-02T00:00:00Z" },
 ];
-const MEMBERS = [
-  { id: "me", display_name: "Arslan", role: "owner", status: "active", joined_at: "2026-12-01T00:00:00Z" },
-  { id: "u2", display_name: "Sana", role: "member", status: "active", joined_at: "2026-12-01T00:00:00Z" },
-  { id: "u3", display_name: "Bilal", role: "member", status: "active", joined_at: "2026-12-01T00:00:00Z" },
+const MEMBERS: DirectoryEntry[] = [
+  { id: "me", display_name: "Arslan", role: "owner" },
+  { id: "u2", display_name: "Sana", role: "member" },
+  { id: "u3", display_name: "Bilal", role: "member" },
 ];
 
 const PARTICIPANTS = `GET ${BASE}/participants?limit=100`;
-const MEMBER_LIST = `GET /api/bff/workspaces/${WORKSPACE_ID}/members?limit=100`;
+const DIRECTORY = `/api/bff/workspaces/${WORKSPACE_ID}/directory`;
+const MEMBER_LIST = `GET ${DIRECTORY}?limit=100`;
 
 function wrap(children: ReactNode, g: Group = group(), oversight = false, ws: Workspace = workspace()) {
   return (
@@ -51,8 +52,8 @@ describe("participants", () => {
   it("adds a workspace member who isn't in the group yet", async () => {
     const onChanged = vi.fn();
     const calls = stubFetch({
-      [`GET ${BASE}/participants?limit=100`]: () => Response.json({ data: PEOPLE, next_cursor: null }),
-      [`GET /api/bff/workspaces/${WORKSPACE_ID}/members?limit=100`]: () => Response.json({ data: MEMBERS, next_cursor: null }),
+      [PARTICIPANTS]: () => Response.json({ data: PEOPLE, next_cursor: null }),
+      [MEMBER_LIST]: () => Response.json({ data: MEMBERS, next_cursor: null }),
       [`POST ${BASE}/participants`]: () => Response.json(PEOPLE[1], { status: 201 }),
     });
     render(wrap(<Participants onChanged={onChanged} />));
@@ -66,6 +67,36 @@ describe("participants", () => {
     await user.click(within(form).getByRole("button", { name: "Add" }));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(calls.find((c) => c.key === `POST ${BASE}/participants`)?.body).toEqual({ user_id: "u3" });
+  });
+
+  it("finds people by asking the directory by name", async () => {
+    const calls = stubFetch({
+      [PARTICIPANTS]: () => Response.json({ data: PEOPLE, next_cursor: null }),
+      [MEMBER_LIST]: () => Response.json({ data: MEMBERS, next_cursor: null }),
+      [`GET ${DIRECTORY}?q=zara&limit=100`]: () =>
+        Response.json({ data: [{ id: "u9", display_name: "Zara", role: "viewer" }, MEMBERS[1]], next_cursor: null }),
+      [`POST ${BASE}/participants`]: () => Response.json(PEOPLE[1], { status: 201 }),
+    });
+    render(wrap(<Participants onChanged={vi.fn()} />));
+    await screen.findByRole("form", { name: "Add participant" });
+    const user = userEvent.setup();
+    await user.type(screen.getByRole("searchbox", { name: "Find a member" }), "zara");
+    await user.click(screen.getByRole("button", { name: "Find" }));
+    const form = await screen.findByRole("form", { name: "Add participant" });
+    expect(within(form).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose a member", "Zara"]);
+    await user.selectOptions(within(form).getByRole("combobox"), "u9");
+    await user.click(within(form).getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(calls.find((c) => c.key === `POST ${BASE}/participants`)?.body).toEqual({ user_id: "u9" }));
+  });
+
+  it("says when everyone is already in the group", async () => {
+    stubFetch({
+      [PARTICIPANTS]: () => Response.json({ data: PEOPLE, next_cursor: null }),
+      [MEMBER_LIST]: () => Response.json({ data: MEMBERS.slice(0, 2), next_cursor: null }),
+    });
+    render(wrap(<Participants onChanged={vi.fn()} />));
+    expect(await screen.findByText("Everyone in the workspace is already in this group.")).toBeTruthy();
+    expect(screen.queryByRole("search")).toBeNull();
   });
 
   it("offers no changes through oversight", async () => {

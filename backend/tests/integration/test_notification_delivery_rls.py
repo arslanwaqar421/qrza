@@ -3,7 +3,6 @@ the notifications their own open transaction caused, and each user only their
 own devices."""
 
 import uuid
-from collections.abc import Sequence
 from dataclasses import dataclass
 
 import pytest
@@ -25,6 +24,7 @@ from .helpers import (
     post_expense,
     run,
 )
+from .helpers import OutboxQueue as Queue
 
 pytestmark = pytest.mark.integration
 
@@ -54,14 +54,6 @@ async def world(app_sessions: Sessions, seed: AsyncEngine) -> World:
     for who in (ali, sara):
         await add_participant(app_sessions, owner, ws, group, who)
     return World(ws, owner, admin, ali, sara, group)
-
-
-class Queue:
-    def __init__(self) -> None:
-        self.batches: list[list[tuple[uuid.UUID, uuid.UUID]]] = []
-
-    async def enqueue(self, deliveries: Sequence[tuple[uuid.UUID, uuid.UUID]]) -> None:
-        self.batches.append(list(deliveries))
 
 
 async def test_the_actor_sees_only_what_this_transaction_caused(
@@ -102,7 +94,7 @@ async def test_the_actor_sees_only_what_this_transaction_caused(
 async def test_the_hook_queues_what_a_commit_caused_and_nothing_else(
     app_engine: AsyncEngine, world: World
 ) -> None:
-    queue = Queue()
+    queue = await Queue().start()
     sessions = create_session_factory(app_engine, [DeliveryHook(queue)])
     team_draft = Draft(
         amount="300.00",

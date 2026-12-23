@@ -27,6 +27,8 @@ export interface BackendCall {
   idempotencyKey?: string;
   /** The browser's request, for headers the API should see (client IP, user agent). */
   from?: NextRequest;
+  /** Binds a Google sign-in's callback to the browser that started it (X-OAuth-Binding). */
+  oauthBinding?: string;
 }
 
 /** One call to the QRZA API. Never logs, and never follows redirects. */
@@ -36,6 +38,7 @@ export async function callBackend(call: BackendCall): Promise<Response> {
   if (call.body !== undefined) headers.set("Content-Type", call.contentType ?? "application/json");
   if (call.ifMatch) headers.set("If-Match", call.ifMatch);
   if (call.idempotencyKey) headers.set("Idempotency-Key", call.idempotencyKey);
+  if (call.oauthBinding) headers.set("X-OAuth-Binding", call.oauthBinding);
   const userAgent = call.from?.headers.get("user-agent");
   if (userAgent) headers.set("User-Agent", userAgent.slice(0, 512));
   const requestId = call.from?.headers.get("x-request-id");

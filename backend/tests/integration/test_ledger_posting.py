@@ -545,6 +545,82 @@ async def test_edit_after_a_settlement_is_refused(
     ]
 
 
+async def test_a_superseded_debt_never_carries_money(app_sessions: Sessions, team: Team) -> None:
+    """Edits look only at live debts (migration 0048) because nothing can settle,
+    write off or supersede a superseded debt."""
+    expense = await post(app_sessions, team, team.ali, dinner(team))
+    [debt] = await debts_of(app_sessions, team, expense)
+    async with acting(app_sessions, team, team.ali) as s:
+        await edit_expense(s, expense, 1, lunch(team))
+    assert {d.id: d.status for d in await debts_of(app_sessions, team, expense)}[debt.id] == (
+        "superseded"
+    )
+    with pytest.raises(DBAPIError, match="the debt is not open"):
+        await settle(app_sessions, team, team.bilal, debt, "1.00")
+    with pytest.raises(DBAPIError, match="the debt is closed"):
+        await run(
+            app_sessions,
+            "INSERT INTO debt_ledger_entries (workspace_id, debt_id, entry_type, amount,"
+            " outstanding_after, actor_user_id) VALUES (:ws, :d, 'write_off', 0, 0, :me)",
+            user=team.owner,
+            workspace=team.ws,
+            oversight=True,
+            ws=team.ws,
+            d=debt.id,
+            me=team.owner,
+        )
+    [moved] = await run(
+        app_sessions,
+        "SELECT count(*) AS n FROM settlements s JOIN debts d ON d.id = s.debt_id"
+        " WHERE d.status = 'superseded'",
+        user=team.ali,
+        workspace=team.ws,
+    )
+    assert moved.n == 0
+
+
+async def test_edit_cost_does_not_grow_with_history(
+    app_sessions: Sessions, seed: AsyncEngine, team: Team
+) -> None:
+    """Measured by the ledger locks one edit takes: as many for the 20th edit of a
+    12-person expense as for the first, not one more per superseded debt (#161)."""
+    people = [team.ali, team.sara, team.bilal]
+    for _ in range(9):
+        who = await make_user(app_sessions)
+        await add_member(seed, team.ws, team.owner, who, "member")
+        await add_participant(app_sessions, team.ali, team.ws, team.group, who)
+        people.append(who)
+    everyone = [Participant(p) for p in people]
+    expense = await post(
+        app_sessions, team, team.ali, draft("1200.00", {team.ali: "1200.00"}, everyone)
+    )
+    locks: list[int] = []
+    for revision in range(1, 21):
+        payer = people[revision % 2]  # Sara and Ali take turns
+        async with acting(app_sessions, team, team.ali) as s:
+            await edit_expense(s, expense, revision, draft("1200.00", {payer: "1200.00"}, everyone))
+            held = await s.scalar(
+                text(
+                    "SELECT count(*) FROM pg_locks"
+                    " WHERE locktype = 'advisory' AND pid = pg_backend_pid()"
+                )
+            )
+            locks.append(int(held or 0))
+    assert locks[-1] == locks[0]
+    debts = await debts_of(app_sessions, team, expense)
+    assert len(debts) == 21 * 11
+    assert len(live(debts)) == 11
+    async with acting(app_sessions, team, team.ali) as s:
+        await s.execute(text("SET LOCAL enable_seqscan = off"))
+        plan = await s.scalars(
+            text(
+                "EXPLAIN SELECT 1 FROM debts d WHERE d.expense_id = :e AND d.status <> 'superseded'"
+            ),
+            {"e": expense},
+        )
+        assert "ix_debts_expense_live" in "\n".join(plan)
+
+
 async def test_a_stale_revision_number_is_a_conflict(app_sessions: Sessions, team: Team) -> None:
     expense = await post(app_sessions, team, team.ali, lunch(team))
     async with acting(app_sessions, team, team.ali) as s:

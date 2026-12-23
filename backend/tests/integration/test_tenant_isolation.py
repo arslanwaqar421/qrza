@@ -170,6 +170,34 @@ DEFINER_EXECUTE = {
         "Email verification and password reset: the active user a live single-use token"
         " the caller holds belongs to, before any user is known; nothing else about it."
     ),
+    "app.auth_identity_owner": (
+        "Google sign-in: the user a linked identity of a provider and subject belongs to,"
+        " before any user is known; nothing else about it."
+    ),
+    "app.outbox_pending_recipients": (
+        "The outbox relay, before any user is known: which recipients have events ready,"
+        " ids only; their events are then claimed as them, under RLS."
+    ),
+    "app.cleanup_workspaces": (
+        "The clean-up job, before any workspace is in context: which workspaces have dead"
+        " rows to clean, ids only; each is then cleaned with it in context."
+    ),
+    "app.purge_read_notifications": (
+        "The clean-up job (owned by qrza_janitor): deletes up to 1000 notifications of the"
+        " current workspace read and over 90 days old; returns a count."
+    ),
+    "app.purge_abandoned_uploads": (
+        "The clean-up job (qrza_janitor): deletes up to 1000 files of the current workspace"
+        " still pending after their upload window; returns their object keys."
+    ),
+    "app.purge_expired_exports": (
+        "The clean-up job (qrza_janitor): deletes up to 1000 ready exports of the current"
+        " workspace past their expiry; returns their object keys."
+    ),
+    "app.purge_delivered_outbox": (
+        "The clean-up job (qrza_janitor): deletes up to 1000 outbox events of the current"
+        " workspace published over 7 days ago; returns a count."
+    ),
     "app.due_recurring_expenses": (
         "The scheduler, before any user is known: the id, workspace and creator of each"
         " active recurring expense due by today; read-only, no other column. Each one is"
@@ -178,6 +206,11 @@ DEFINER_EXECUTE = {
     "app.recurring_workspace_full": (
         "The recurring expense guard: whether the current workspace holds its most"
         " recurring expenses that have not ended; yes or no, nothing else."
+    ),
+    "app.ledger_mismatches": (
+        "The nightly reconciliation, with no user in context only: per kind of check,"
+        " how many debts or revisions disagree with their ledger entries or totals and"
+        " a sample of their ids; no amounts or other columns."
     ),
 }
 # Reports have no user and never sign anyone in.
@@ -207,6 +240,14 @@ NOT_FOR_REPORTS = {
     "app.auth_user_for_login",
     "app.auth_session_for_refresh",
     "app.auth_token_owner",
+    "app.auth_identity_owner",
+    "app.outbox_pending_recipients",
+    "app.cleanup_workspaces",
+    "app.ledger_mismatches",
+    "app.purge_read_notifications",
+    "app.purge_abandoned_uploads",
+    "app.purge_expired_exports",
+    "app.purge_delivered_outbox",
     "app.due_recurring_expenses",
     "app.recurring_workspace_full",
 }
@@ -240,6 +281,8 @@ OWNERSHIP = {
     "push_devices": Ownership("user_id = ANY(:users)", own="user_id = :me"),
     # A user's own accounts anywhere; another's only in a workspace where one owes them.
     "payment_accounts": Ownership("user_id = ANY(:users)", own="user_id = :me"),
+    # Work queued for a recipient, theirs alone whatever workspace it is about.
+    "outbox_events": Ownership("user_id = ANY(:users)", own="user_id = :me"),
 }
 
 
@@ -351,6 +394,33 @@ async def test_readonly_and_policy_roles_cannot_write(seed: AsyncEngine) -> None
     assert rows == []
 
 
+async def test_the_janitor_only_deletes_what_it_cleans(seed: AsyncEngine) -> None:
+    rows = await catalog(
+        seed,
+        "SELECT c.relname, has_table_privilege('qrza_janitor', c.oid, 'DELETE') AS deletes,"
+        " has_table_privilege('qrza_janitor', c.oid, 'INSERT, UPDATE, TRUNCATE, TRIGGER')"
+        " OR has_any_column_privilege('qrza_janitor', c.oid, 'INSERT, UPDATE, REFERENCES')"
+        " AS writes"
+        " FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+        " WHERE n.nspname = 'qrza' AND c.relkind IN ('r', 'p')",
+    )
+    assert {r.relname for r in rows if r.deletes} == JANITOR_DELETES
+    assert [r.relname for r in rows if r.writes] == []
+    [role] = await catalog(
+        seed,
+        "SELECT rolcanlogin, rolsuper, rolbypassrls,"
+        " array(SELECT m.roleid::regrole::text FROM pg_auth_members m"
+        "       WHERE m.member = r.oid) AS member_of,"
+        " array(SELECT m.member::regrole::text || ':' || m.inherit_option::text"
+        "       FROM pg_auth_members m WHERE m.roleid = r.oid) AS members"
+        " FROM pg_roles r WHERE rolname = 'qrza_janitor'",
+    )
+    # Nobody logs in as it or holds its privileges; the owner may only hand it functions.
+    assert (role.rolcanlogin, role.rolsuper, role.rolbypassrls) == (False, False, True)
+    assert role.member_of == []
+    assert role.members == ["qrza_owner:false"]
+
+
 @pytest.mark.parametrize("role", APP_ROLES)
 async def test_app_roles_read_only_public_user_columns(seed: AsyncEngine, role: str) -> None:
     rows = await catalog(
@@ -369,10 +439,23 @@ async def test_app_roles_cannot_bypass_rls(seed: AsyncEngine, role: str) -> None
         seed,
         "SELECT r.rolname FROM pg_roles r WHERE pg_has_role(:role, r.oid, 'MEMBER')"
         " AND (r.rolsuper OR r.rolbypassrls"
-        "      OR r.rolname IN ('qrza_owner', 'qrza_policy', 'qrza_migrator'))",
+        "      OR r.rolname IN ('qrza_owner', 'qrza_policy', 'qrza_janitor', 'qrza_migrator'))",
         role=role,
     )
     assert rows == []
+
+
+# The clean-up functions (migration 0046) belong to qrza_janitor, the one role that
+# deletes; every other SECURITY DEFINER function to qrza_policy, which only reads.
+JANITOR_FUNCTIONS = {
+    "app.purge_read_notifications(integer)",
+    "app.purge_abandoned_uploads(integer)",
+    "app.purge_expired_exports(integer)",
+    "app.purge_delivered_outbox(integer)",
+}
+
+# What qrza_janitor may delete, and its only write privilege anywhere.
+JANITOR_DELETES = {"notifications", "files", "report_exports", "outbox_events"}
 
 
 async def test_definer_functions_belong_to_the_policy_role(seed: AsyncEngine) -> None:
@@ -389,7 +472,8 @@ async def test_definer_functions_belong_to_the_policy_role(seed: AsyncEngine) ->
     assert rows, "expected SECURITY DEFINER helpers in schema app"
     for r in rows:
         assert r.nspname == "app", f"{r.fn} is a SECURITY DEFINER function outside app"
-        assert r.owner == "qrza_policy", f"{r.fn} is owned by {r.owner}"
+        expected = "qrza_janitor" if r.fn in JANITOR_FUNCTIONS else "qrza_policy"
+        assert r.owner == expected, f"{r.fn} is owned by {r.owner}"
         assert r.path is not None, f"{r.fn} does not pin its search_path"
         assert "public" not in r.path and "$user" not in r.path, f"{r.fn}: {r.path}"
 
@@ -587,6 +671,17 @@ async def build_tenant(sessions: Sessions, seed: AsyncEngine) -> Tenant:
     edited = await post_expense(sessions, team, owner, even_split(owner, ali, sara, "30.00"))
     second = replace(even_split(owner, ali, sara, "20.00"), expense_id=edited)
     edited_revision = await revise(sessions, team, owner, second)
+    # The app writes events only through app.notifications_caused (from a commit
+    # hook these sessions do not have), so the seed role writes one per user here.
+    async with seed.begin() as conn:
+        for who in (owner, ali):
+            await conn.execute(
+                text(
+                    "INSERT INTO qrza.outbox_events (user_id, workspace_id, event_type,"
+                    " aggregate_id) VALUES (:u, :ws, 'notification.created', gen_random_uuid())"
+                ),
+                {"u": who, "ws": ws},
+            )
     recurring = uuid.uuid4()
     async with tenant_session(sessions, TenantContext(user_id=owner, workspace_id=ws)) as s:
         await exec_sql(s, RECURRING.format(id=":id"), id=recurring, ws=ws, g=group, me=owner)
@@ -668,6 +763,7 @@ async def test_every_table_has_rows_for_each_tenant(
         "report_exports",
         "audit_events",
         "payment_accounts",
+        "outbox_events",
     }
     for t in world.values():
         async with seed.connect() as conn:
@@ -1045,6 +1141,15 @@ INSERTS = {
         " VALUES (:uid, :ws, 'security', 'Forged', 'Forged')",
         {"actor": DENIED, "workspace": DENIED, "parent": DENIED},
         lambda t: {"uid": t.ali},
+        control=DENIED,
+    ),
+    # Only the database writes events, for notifications the caller just caused
+    # (app.notifications_caused); never by hand, for anyone.
+    "outbox_events": InsertCase(
+        "INSERT INTO qrza.outbox_events (user_id, workspace_id, event_type, aggregate_id)"
+        " VALUES (:uid, :ws, 'notification.created', gen_random_uuid())",
+        {"actor": DENIED, "workspace": DENIED, "parent": DENIED},
+        lambda t: {"uid": t.owner},
         control=DENIED,
     ),
     "notification_preferences": InsertCase(

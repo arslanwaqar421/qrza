@@ -5,6 +5,8 @@ import {
   withAppLinks,
   withEasProject,
   withGoogleServices,
+  googleClientId,
+  withGoogleSignIn,
 } from "../app.config";
 import { resolveApiUrl } from "../src/config";
 
@@ -43,7 +45,7 @@ describe("app links", () => {
     expect(withAppLinks(base, null)).toEqual(base);
   });
 
-  it("claims the three mail paths on the host", () => {
+  it("claims the link paths on the host and keeps the host for invitation links", () => {
     const config = withAppLinks(base, linkHost("App.Example.com"));
     expect(config.ios?.associatedDomains).toEqual(["applinks:app.example.com"]);
     const filter = config.android?.intentFilters?.[0];
@@ -52,7 +54,9 @@ describe("app links", () => {
       { scheme: "https", host: "app.example.com", path: "/verify-email" },
       { scheme: "https", host: "app.example.com", path: "/reset-password" },
       { scheme: "https", host: "app.example.com", path: "/group-invite" },
+      { scheme: "https", host: "app.example.com", path: "/invite" },
     ]);
+    expect(config.extra?.appLinkHost).toBe("app.example.com");
   });
 
   it.each(["https://app.example.com", "app.example.com/x", "*.example.com", "localhost", "a b.com"])(
@@ -105,4 +109,36 @@ describe("google-services.json for Android push", () => {
   it.each(["/tmp/google-services.txt", "google-services.json\nx"])("refuses %p", (value) => {
     expect(() => googleServicesFile(value)).toThrow("QRZA_GOOGLE_SERVICES_FILE");
   });
+});
+
+describe("Google sign-in clients", () => {
+  const IOS = "123-ios.apps.googleusercontent.com";
+  const ANDROID = "123-android.apps.googleusercontent.com";
+  const base = { name: "QRZA", slug: "qrza", scheme: "qrza", extra: { a: 1 } };
+
+  it("is left out without client ids", () => {
+    expect(googleClientId(undefined, "X")).toBeNull();
+    expect(googleClientId(" ", "X")).toBeNull();
+    expect(withGoogleSignIn(base, { ios: null, android: null })).toEqual(base);
+  });
+
+  it("adds each client's reversed id as a scheme and the ids to extra", () => {
+    const config = withGoogleSignIn(base, {
+      ios: googleClientId(` ${IOS} `, "X"),
+      android: googleClientId(ANDROID, "X"),
+    });
+    expect(config.scheme).toEqual([
+      "qrza",
+      "com.googleusercontent.apps.123-ios",
+      "com.googleusercontent.apps.123-android",
+    ]);
+    expect(config.extra).toEqual({ a: 1, googleClientIds: { ios: IOS, android: ANDROID } });
+  });
+
+  it.each(["abc", "123-x.apps.example.com", "https://123-x.apps.googleusercontent.com"])(
+    "refuses %s",
+    (value) => {
+      expect(() => googleClientId(value, "QRZA_GOOGLE_IOS_CLIENT_ID")).toThrow("QRZA_GOOGLE_IOS_CLIENT_ID");
+    },
+  );
 });

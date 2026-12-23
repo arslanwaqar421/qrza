@@ -2,15 +2,49 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
-import { describeError, safeNextPath, signIn } from "@/lib/client/api";
+import { describeError, finishGoogleSignIn, safeNextPath, signIn } from "@/lib/client/api";
 
-export function SignInForm() {
+/** What the sign-in page says after a Google sign-in came back (`?google=`). */
+const GOOGLE_OUTCOMES: Record<string, string> = {
+  account_exists_link_required:
+    "An account with this email already exists. Sign in with your password. Linking Google to it comes later.",
+  email_not_verified: "Google hasn't verified this email address, so it can't be used to sign in.",
+  oauth_failed: "Signing in with Google didn't work. Try again.",
+  rate_limited: "Too many attempts. Wait a minute and try again.",
+  service_unavailable: "The service is busy. Try again shortly.",
+  api_unreachable: "The QRZA API can't be reached right now.",
+  unavailable: "Signing in with Google isn't available right now.",
+};
+
+export function SignInForm({ google = false }: { google?: boolean }) {
   const router = useRouter();
-  const next = safeNextPath(useSearchParams().get("next"));
-  const [error, setError] = useState<string | null>(null);
+  const params = useSearchParams();
+  const next = safeNextPath(params.get("next"));
+  const outcome = params.get("google");
+  const [error, setError] = useState<string | null>(() =>
+    outcome && Object.hasOwn(GOOGLE_OUTCOMES, outcome) ? GOOGLE_OUTCOMES[outcome] : null,
+  );
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    // Google's round trip signed in: this same-origin POST ends any session
+    // already open here and makes the new one this browser's.
+    if (outcome !== "signed_in") return;
+    let current = true;
+    finishGoogleSignIn().then(
+      () => {
+        if (current) router.replace(next);
+      },
+      () => {
+        if (current) setError(GOOGLE_OUTCOMES.oauth_failed);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [outcome, next, router]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -46,6 +80,14 @@ export function SignInForm() {
           {busy ? "Signing in…" : "Sign in"}
         </button>
       </form>
+      {google && (
+        <p>
+          {/* A full page load: the server sends the browser on to Google. */}
+          <a href={next === "/" ? "/api/session/google" : `/api/session/google?next=${encodeURIComponent(next)}`}>
+            Continue with Google
+          </a>
+        </p>
+      )}
       <p>
         <Link href="/forgot-password">Forgot your password?</Link>
       </p>

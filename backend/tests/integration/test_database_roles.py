@@ -38,6 +38,7 @@ async def test_roles_have_the_documented_attributes(app_engine: AsyncEngine) -> 
         ).all()
     assert {row.rolname: (row.rolcanlogin, row.rolsuper, row.rolbypassrls) for row in rows} == {
         "qrza_app": (True, False, False),
+        "qrza_janitor": (False, False, True),
         "qrza_migrator": (True, False, False),
         "qrza_owner": (False, False, False),
         "qrza_policy": (False, False, True),
@@ -101,10 +102,11 @@ async def test_public_cannot_execute_helper_functions(app_engine: AsyncEngine) -
     assert {row.role: row.public_execute for row in default_grants} == {
         "qrza_owner": False,
         "qrza_policy": False,
+        "qrza_janitor": False,
     }
 
 
-@pytest.mark.parametrize("role", ["qrza_owner", "qrza_policy"])
+@pytest.mark.parametrize("role", ["qrza_owner", "qrza_policy", "qrza_janitor"])
 async def test_app_role_cannot_become_a_privileged_role(
     app_sessions: async_sessionmaker[AsyncSession], role: str
 ) -> None:

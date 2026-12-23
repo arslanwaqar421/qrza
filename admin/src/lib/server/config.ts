@@ -51,3 +51,12 @@ export function isProduction(): boolean {
 export function forwardClientIp(): boolean {
   return process.env.QRZA_ADMIN_FORWARD_CLIENT_IP === "true";
 }
+
+/**
+ * Whether the sign-in page offers "Continue with Google" (QRZA_ADMIN_GOOGLE_SIGN_IN=true).
+ * Turn it on only once the API has Google's web client configured, with its
+ * redirect URI set to this admin's /api/session/google/callback.
+ */
+export function googleSignInEnabled(): boolean {
+  return process.env.QRZA_ADMIN_GOOGLE_SIGN_IN === "true";
+}

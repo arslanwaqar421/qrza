@@ -23,6 +23,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.db import db_constraint, db_message, sqlstate
+from qrza.core.ids import uuid7
 from qrza.core.money import Money, MoneyError
 from qrza.modules.debts.public import AllocationError, allocate_debts
 from qrza.modules.expenses.domain.drafts import (
@@ -72,7 +73,7 @@ async def post_expense(
     With ``idempotency``, the key and request hash are stored on the expense."""
     _check_text(draft.title, draft.description)
     rows = _ledger_rows(draft)
-    expense_id = uuid.uuid4()
+    expense_id = uuid7()
     revision = _revision(
         draft, workspace_id, expense_id, revision_no=1, kind="original", reason=None
     )
@@ -146,7 +147,7 @@ async def reverse_expense(
     async with translated():
         current = await _current(session, expense_id, expected_revision)
         revision = repo.RevisionRow(
-            revision_id=uuid.uuid4(),
+            revision_id=uuid7(),
             workspace_id=current.workspace_id,
             expense_id=expense_id,
             revision_no=current.revision_no + 1,
@@ -209,7 +210,7 @@ def _revision(
     reason: str | None,
 ) -> repo.RevisionRow:
     return repo.RevisionRow(
-        revision_id=uuid.uuid4(),
+        revision_id=uuid7(),
         workspace_id=workspace_id,
         expense_id=expense_id,
         revision_no=revision_no,

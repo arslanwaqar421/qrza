@@ -18,6 +18,8 @@ export interface Workspace {
   created_at: string;
   updated_at: string;
   role: WorkspaceRole;
+  /** True once the workspace has an expense: base_currency can no longer change. */
+  currency_locked: boolean;
 }
 
 /** A cursor-paged list (API spec 1.3): pass `next_cursor` back as `cursor` for the next page. */
@@ -32,6 +34,13 @@ export interface Member {
   role: WorkspaceRole;
   status: "active" | "left" | "removed";
   joined_at: string;
+}
+
+/** One person in the workspace's people picker (GET {ws}/directory): active members only. */
+export interface DirectoryEntry {
+  id: string;
+  display_name: string;
+  role: WorkspaceRole;
 }
 
 export type GrantableRole = Exclude<WorkspaceRole, "owner">;
@@ -52,6 +61,15 @@ export interface Invitation {
 export interface CreatedInvitation extends Invitation {
   /** Shown once, when the invitation is created. Never stored. */
   token: string;
+}
+
+/** What a workspace invitation's holder sees before joining (POST /invitations/preview). */
+export interface InvitationPreview {
+  workspace_name: string;
+  inviter_name: string;
+  role: GrantableRole;
+  kind: "email" | "link";
+  expires_at: string;
 }
 
 export interface TransferPerson {
@@ -277,6 +295,19 @@ export interface MyBalances {
   net: string;
   /** Signed per person: positive when they owe the current user. */
   people: { person: Person; net: string }[];
+}
+
+/** The home screen's totals for the current user (GET {ws}/dashboard). */
+export interface Dashboard {
+  currency: string;
+  /** Open now, netted per person; ``net`` is signed like MyBalances.net. */
+  outstanding: { owed_to_me: string; i_owe: string; net: string };
+  /** Payments to the current user waiting for their confirmation. */
+  pending_to_confirm: number;
+  /** The current user's payments waiting for the recipient. */
+  pending_awaiting: number;
+  /** Newest first, from the groups the current user takes part in. */
+  recent_activity: ActivityItem[];
 }
 
 /** Who did something; null display name once the caller can no longer see them. */

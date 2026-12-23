@@ -58,7 +58,7 @@ describe("group view", () => {
     });
     renderAs(workspace({ role: "owner" }));
     const link = await screen.findByRole("link", { name: "Turn oversight on in Settings" });
-    expect(link.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}`);
+    expect(link.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}/settings`);
   });
 
   it("shows Overview and Activity tabs that keep the oversight view", async () => {

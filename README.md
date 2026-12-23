@@ -79,12 +79,31 @@ defaults to `local`. Staging and production also need, among others:
   reverse proxy in front of RustFS should add `X-Content-Type-Options: nosniff`
   to every response, so browsers never guess a download's type. Clients
   upload under `uploads/` and the worker copies each file out of there before
-  checking it; the `report-worker` writes report exports under `exports/`.
+  checking it. A file whose type checks out is then scanned by ClamAV (the
+  `clamav` service, `QRZA_CLAMAV_HOST`). Staging and production refuse to
+  start any process (API, workers, beat) without `QRZA_CLAMAV_HOST`, because
+  the settings check is global, so set it everywhere even though only the
+  worker connects to it. Anything ClamAV finds quarantines the file. If
+  ClamAV does not answer, the check is retried
+  and the file stays unserved. A file that passes is re-encoded with Pillow,
+  which drops EXIF (GPS included) and all other metadata. The clean copy is what is served. Its
+  SHA-256 is stored in `files.sha256`, and a 512 px thumbnail is written under
+  `thumbs/`. The clean copy may be a little larger than the upload; its size is
+  what is recorded and counted, and a file that then puts the workspace over
+  its quota is quarantined. A check is stopped after 60 s (soft limit, the file is
+  quarantined) or 75 s (hard limit: the process is killed and the task is
+  requeued; from the third delivery of the same check the file is quarantined
+  unchecked). A check that dies
+  while decoding leaves a Redis mark, so the redelivered task quarantines the
+  file instead of decoding it again.
+  Deploy follow-up: run the `files` queue on a worker of its own, with a memory
+  limit, so a hostile image never shares a process with mail or delivery.
+  The `report-worker` writes report exports under `exports/`.
   `python -m qrza.cli bootstrap-storage` sets lifecycle rules that expire
   `uploads/` and `exports/` after a day (if the storage does not support
   lifecycle rules it logs a warning, and leftovers must be cleaned by hand).
-  Known follow-up: expired or never-completed upload rows in `qrza.files` are
-  not deleted yet; no maintenance job removes them.
+  The hourly clean-up job deletes upload rows whose window passed without a
+  completed upload, and expired exports, with their objects.
   Known limitation of report exports: PDFs use a built-in Latin-1 font
   (Courier) with nothing embedded, so Urdu and other non-Latin names print as
   `?` there. CSV exports keep full Unicode (UTF-8 with a byte order mark, so
@@ -109,6 +128,14 @@ defaults to `local`. Staging and production also need, among others:
   to `https://exp.host/--/api/v2/push/send` and must be https when deployed;
   `QRZA_EXPO_ACCESS_TOKEN` is optional, needed only if the Expo project
   requires access tokens for push.
+- Google sign-in (off when unset): `QRZA_GOOGLE_CLIENT_IDS`, the OAuth client
+  IDs (comma separated) whose ID tokens the apps may send. For the admin web's
+  code flow, `QRZA_GOOGLE_WEB_CLIENT_ID`, `QRZA_GOOGLE_WEB_CLIENT_SECRET` and
+  `QRZA_GOOGLE_WEB_REDIRECT_URI` (https when deployed), all three or none; the
+  admin's server passes the `X-OAuth-Binding` header from the start to the
+  callback (docs/decisions.md). The
+  API fetches Google's public keys from `https://www.googleapis.com` and
+  exchanges codes at `https://oauth2.googleapis.com`.
 
 Optional: `QRZA_PASSWORD_HASH_CONCURRENCY` (default 4 per process) and
 `QRZA_PASSWORD_HASH_WAIT_SECONDS` (default 5) bound password hashing; past the
@@ -125,6 +152,15 @@ Code lives in `backend/src/qrza`:
   the only file other modules may import.
 - `health/`: `GET /health` and `GET /health/ready`.
 - `worker.py`: the Celery app used by the `worker`, `report-worker` and `beat` containers.
+  Notification delivery goes through a transactional outbox (`core/outbox.py`,
+  table `outbox_events`): the event is written in the transaction that caused
+  it, and the `qrza.relay_outbox` task (nudged after the commit, at most once a
+  second, and run by `beat` every 5 seconds) queues the delivery.
+  The hourly `qrza.clean_up` task (`core/cleanup.py`, `scheduled` queue) works
+  through each workspace as the system. It deletes notifications read and over
+  30 days old, uploads still pending after their window, ready exports past
+  their expiry (with their objects), and outbox events published over 3 days
+  ago. It also marks pending invitations past their expiry `expired`.
 - `cli.py`: operational commands, for example `python -m qrza.cli bootstrap-storage`.
 
 Errors follow RFC 9457 Problem Details (`application/problem+json`) with a stable
@@ -149,10 +185,12 @@ QRZA_ENVIRONMENT=test QRZA_RUN_INTEGRATION=1 uv run pytest   # also integration 
 | `qrza_migrator` | Alembic | Logs in, then `SET ROLE qrza_owner` |
 | `qrza_app` | API and workers, through PgBouncer | `NOBYPASSRLS`; the API refuses to start as anything stronger |
 | `qrza_policy` | Owns the RLS helper functions (no login) | `BYPASSRLS`, read-only |
+| `qrza_janitor` | Owns the clean-up functions (no login) | `BYPASSRLS`; `DELETE` on four tables, nothing else |
 | `qrza_readonly` | Reports and ledger checks | `NOBYPASSRLS` |
 
 `python -m qrza.cli bootstrap-db` creates them with a superuser URL
-(`QRZA_DATABASE_ADMIN_URL`); run it once per environment. Code gets a database
+(`QRZA_DATABASE_ADMIN_URL`); run it once per environment, and again before
+migrating when a new role appears (migration 0046 needs `qrza_janitor`). Code gets a database
 session only through `qrza.core.db.tenant_session`, which writes `app.user_id`,
 `app.workspace_id`, `app.access_mode` and `app.oversight` with transaction-local
 `set_config`, so nothing leaks across PgBouncer's shared connections.
