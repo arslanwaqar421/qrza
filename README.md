@@ -86,7 +86,8 @@ defaults to `local`. Staging and production also need, among others:
   what is recorded and counted, and a file that then puts the workspace over
   its quota is quarantined. A check is stopped after 60 s (soft limit, the file is
   quarantined) or 75 s (hard limit: the process is killed and the task is
-  requeued). A check that dies
+  requeued; from the third delivery of the same check the file is quarantined
+  unchecked). A check that dies
   while decoding leaves a Redis mark, so the redelivered task quarantines the
   file instead of decoding it again.
   Deploy follow-up: run the `files` queue on a worker of its own, with a memory

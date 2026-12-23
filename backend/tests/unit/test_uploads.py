@@ -333,6 +333,45 @@ def test_a_copy_is_unconditional_and_reports_a_missing_source() -> None:
 # ---------------------------------------------------------------- worker task
 
 REQUEST = CheckRequest(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
+
+
+class FakeCounters:
+    """The Redis counters the check task keeps per delivery, in memory."""
+
+    def __init__(self) -> None:
+        self.counts: dict[str, int] = {}
+        self.ttls: dict[str, int] = {}
+        self._ops: list[tuple[str, str, int]] = []
+
+    def pipeline(self) -> "FakeCounters":
+        return self
+
+    def incr(self, key: str) -> None:
+        self._ops.append(("incr", key, 0))
+
+    def expire(self, key: str, seconds: int) -> None:
+        self._ops.append(("expire", key, seconds))
+
+    def execute(self) -> list[int | bool]:
+        results: list[int | bool] = []
+        for op, key, seconds in self._ops:
+            if op == "incr":
+                self.counts[key] = self.counts.get(key, 0) + 1
+                results.append(self.counts[key])
+            else:
+                self.ttls[key] = seconds
+                results.append(True)
+        self._ops = []
+        return results
+
+
+@pytest.fixture(autouse=True)
+def counters(monkeypatch: pytest.MonkeyPatch) -> FakeCounters:
+    fake = FakeCounters()
+    monkeypatch.setattr(worker, "_marks", lambda: fake)
+    return fake
+
+
 KWARGS = {
     "file_id": str(REQUEST.file_id),
     "user_id": str(REQUEST.user_id),
@@ -506,3 +545,63 @@ def test_a_check_killed_at_the_hard_limit_is_requeued_not_acked() -> None:
     task = celery_app.tasks["qrza.check_upload"]
     assert task.acks_late and task.reject_on_worker_lost
     assert task.acks_on_timeout is False
+
+
+def test_a_check_delivered_a_third_time_unretried_is_quarantined_without_work(
+    monkeypatch: pytest.MonkeyPatch, counters: FakeCounters
+) -> None:
+    checked: list[CheckRequest] = []
+    quarantined: list[CheckRequest] = []
+
+    async def check(request: CheckRequest) -> None:
+        checked.append(request)
+
+    async def quarantine(request: CheckRequest) -> None:
+        quarantined.append(request)
+
+    monkeypatch.setattr(worker, "_check", check)
+    monkeypatch.setattr(worker, "_quarantine", quarantine)
+    task = celery_app.tasks["qrza.check_upload"]
+    # Twice killed at the hard limit (requeued, same retries), then a third time.
+    for _ in range(3):
+        with capture_logs() as logs:
+            assert task.apply(kwargs=KWARGS).state == "SUCCESS"
+    assert len(checked) == 2
+    assert quarantined == [REQUEST]
+    assert [e["event"] for e in logs] == ["upload_check_kept_dying"]
+    key = f"qrza:file-check:delivery:{KWARGS['file_id']}:0"
+    assert counters.ttls[key] == 86400
+
+
+def test_a_retried_check_starts_a_new_count(
+    monkeypatch: pytest.MonkeyPatch, counters: FakeCounters
+) -> None:
+    checked: list[CheckRequest] = []
+
+    async def check(request: CheckRequest) -> None:
+        checked.append(request)
+
+    monkeypatch.setattr(worker, "_check", check)
+    counters.counts[f"qrza:file-check:delivery:{KWARGS['file_id']}:0"] = 5
+    task = celery_app.tasks["qrza.check_upload"]
+    assert task.apply(kwargs=KWARGS, retries=1).state == "SUCCESS"
+    assert checked == [REQUEST]
+
+
+def test_the_check_retries_when_the_delivery_count_cannot_be_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def down() -> None:
+        raise RedisConnectionError("down")
+
+    monkeypatch.setattr(worker, "_marks", down)
+    task = celery_app.tasks["qrza.check_upload"]
+    asked: list[dict[str, Any]] = []
+
+    def retry(**options: Any) -> Exception:
+        asked.append(options)
+        return Retry()
+
+    monkeypatch.setattr(task, "retry", retry)
+    task.apply(kwargs=KWARGS)
+    assert len(asked) == 1

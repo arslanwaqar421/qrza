@@ -376,6 +376,24 @@ class RedisDecodeAttempts:
         _marks().delete(_DECODE_PREFIX + str(file_id))
 
 
+# A check killed at the hard limit is requeued without a new ``retries`` value
+# (it may have been slow anywhere: copying, scanning, decoding). Deliveries are
+# counted per file and ``retries``; from the third of the same one, the file is
+# quarantined without doing any work again. ``self.retry()`` starts a new count.
+CHECK_MAX_DELIVERIES = 3
+_DELIVERY_PREFIX = "qrza:file-check:delivery:"
+
+
+def _delivery(file_id: str, retries: int) -> int:
+    """Which delivery of this check (file and retries) this is, from 1."""
+    key = f"{_DELIVERY_PREFIX}{file_id}:{retries}"
+    pipe = _marks().pipeline()
+    pipe.incr(key)
+    pipe.expire(key, DECODE_MARK_SECONDS)
+    count, _ = pipe.execute()
+    return int(count)
+
+
 async def _check(request: CheckRequest) -> None:
     engine = create_engine(settings)
     try:
@@ -423,6 +441,10 @@ def check_uploaded_file(
     request = CheckRequest(uuid.UUID(file_id), uuid.UUID(user_id), uuid.UUID(workspace_id))
     retries: int = self.request.retries
     try:
+        if _delivery(file_id, retries) >= CHECK_MAX_DELIVERIES:
+            log.error("upload_check_kept_dying", file_id=file_id, attempts=retries + 1)
+            asyncio.run(_quarantine(request))
+            return
         asyncio.run(_check(request))
     except SoftTimeLimitExceeded:
         log.error("upload_check_timed_out", file_id=file_id)
