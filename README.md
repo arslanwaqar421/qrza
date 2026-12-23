@@ -133,6 +133,10 @@ Code lives in `backend/src/qrza`:
   the only file other modules may import.
 - `health/`: `GET /health` and `GET /health/ready`.
 - `worker.py`: the Celery app used by the `worker`, `report-worker` and `beat` containers.
+  Notification delivery goes through a transactional outbox (`core/outbox.py`,
+  table `outbox_events`): the event is written in the transaction that caused
+  it, and the `qrza.relay_outbox` task (nudged after the commit, at most once a
+  second, and run by `beat` every 5 seconds) queues the delivery. Published events are kept for now.
 - `cli.py`: operational commands, for example `python -m qrza.cli bootstrap-storage`.
 
 Errors follow RFC 9457 Problem Details (`application/problem+json`) with a stable

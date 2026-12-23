@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from redis import Redis as SyncRedis
 from redis.asyncio import Redis
 
 from qrza.core.body_limit import BodySizeLimitMiddleware
@@ -92,8 +93,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 - 
         mailer: Mailer = CeleryMailer(producer) if settings.smtp_host else DisabledMailer()
         if settings.smtp_host is None:
             log.warning("email_disabled", hint="set QRZA_SMTP_HOST and QRZA_SMTP_FROM")
+        # The nudge runs in a worker thread, so its debounce mark uses a sync client.
+        nudge_marks = SyncRedis.from_url(settings.redis_url)
         delivery = (
-            DeliveryHook(CeleryDeliveryQueue(producer))
+            DeliveryHook(CeleryDeliveryQueue(producer, nudge_marks))
             if settings.smtp_host or settings.push_on
             else None
         )
@@ -115,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 - 
             yield
         finally:
             producer.close()
+            nudge_marks.close()
             await redis.aclose()
             await engine.dispose()
             log.info("shutdown")

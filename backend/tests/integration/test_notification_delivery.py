@@ -21,6 +21,7 @@ from qrza.core.push import PushMessage, PushTicket
 from qrza.main import create_app
 from qrza.modules.notifications.public import deliver
 
+from .helpers import OutboxQueue as Queue
 from .helpers import Sessions, run
 from .test_email_password_api import CapturingMailer
 from .test_expenses_api import body, post, trip
@@ -35,14 +36,6 @@ pytestmark = pytest.mark.integration
 __all__ = ["team"]  # fixtures used by name
 
 LINKS = AppLinks("https://app.qrza.example")
-
-
-class Queue:
-    def __init__(self) -> None:
-        self.queued: list[tuple[uuid.UUID, uuid.UUID]] = []
-
-    async def enqueue(self, deliveries: Sequence[tuple[uuid.UUID, uuid.UUID]]) -> None:
-        self.queued.extend(deliveries)
 
 
 @dataclass
@@ -68,8 +61,8 @@ class Mail:
 
 
 @pytest.fixture
-def queue() -> Queue:
-    return Queue()
+async def queue() -> Queue:
+    return await Queue().start()
 
 
 @pytest.fixture
