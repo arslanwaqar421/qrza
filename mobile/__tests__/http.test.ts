@@ -223,4 +223,10 @@ describe("messageFor", () => {
       "The email or password is incorrect.",
     );
   });
+
+  it("explains a breached password in the API's words", () => {
+    expect(messageFor(new ApiError(422, "password_breached", null))).toBe(
+      "This password has appeared in a data breach, so it isn't safe to use. Choose another.",
+    );
+  });
 });

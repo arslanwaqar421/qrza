@@ -24,6 +24,7 @@ from qrza.modules.auth.repo import accounts as accounts_repo
 from qrza.modules.auth.repo import sessions as sessions_repo
 from qrza.modules.auth.repo import tokens as tokens_repo
 from qrza.modules.auth.service import tokens
+from qrza.modules.auth.service.breached import BreachedPasswords
 from qrza.modules.auth.service.passwords import PasswordWork
 
 Sessions = async_sessionmaker[AsyncSession]
@@ -129,13 +130,22 @@ async def request_password_reset(
 
 
 async def reset_password(
-    sessions: Sessions, work: PasswordWork, *, token: str, new_password: str
+    sessions: Sessions,
+    work: PasswordWork,
+    breaches: BreachedPasswords,
+    *,
+    token: str,
+    new_password: str,
 ) -> None:
     """Redeem a reset token, set the new password, and sign the user out everywhere:
-    every session is revoked and every access token already issued stops working."""
+    every session is revoked and every access token already issued stops working.
+
+    A breached new password is refused before the token is redeemed, so the link
+    still works with another one."""
     token_hash = _hash(token)
     user_id = await _owner(sessions, token_hash, tokens_repo.PASSWORD_RESET)
-    # Only for a live token, so an invalid one costs no hashing.
+    # Only for a live token, so an invalid one costs no outbound lookup or hashing.
+    await breaches.check(new_password)
     password_hash = await work.hash(new_password)
     async with tenant_session(sessions, _context(user_id)) as session:
         if not await tokens_repo.redeem(session, token_hash, tokens_repo.PASSWORD_RESET):

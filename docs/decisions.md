@@ -39,3 +39,18 @@ Status: not yet written into the Database Design and API Specification docs.
   `POST {ws}/invitations` with `kind: link`, which still works.
 - `POST /invitations/reject` ends an email invitation for good. A link is
   shared, so rejecting it changes nothing for anyone else.
+
+## 2026-12-23: Breached-password check and outbound traffic
+
+- New passwords (sign-up, reset, change) are checked with the Pwned Passwords
+  range API, so the API now calls `api.pwnedpasswords.com` over HTTPS. This
+  extends the outbound allow-list in the System Architecture (section 8.3).
+  Only the first 5 characters of the password's SHA-1 are sent; the password
+  and its full hash never leave the API.
+- The check fails open: if the service can't be reached, the password is
+  accepted and the failure is logged. A firewall built from the architecture
+  doc's list alone would therefore turn the check off without any error, so
+  allow this host wherever the check should run.
+- For stricter setups, `QRZA_PWNED_PASSWORDS_URL` can point at an internal
+  mirror of the range files instead; `QRZA_BREACHED_PASSWORD_CHECK=false` turns
+  the check off.

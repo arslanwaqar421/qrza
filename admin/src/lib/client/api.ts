@@ -204,6 +204,7 @@ export function describeError(error: unknown): string {
     already_workspace_member: "You're already a member of this workspace, so you can be added to the group directly.",
     email_unavailable: "This email cannot be used to create an account.",
     invalid_current_password: "The current password is incorrect.",
+    password_breached: "This password has appeared in a data breach, so it isn't safe to use. Choose another.",
     oversight_disabled:
       "Oversight is off for this workspace, so you can only open groups you take part in. The workspace Owner can turn it on in Settings.",
     invalid_period: "The start date must be before the end date.",

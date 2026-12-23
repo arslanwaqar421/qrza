@@ -2,19 +2,24 @@
 
 import hashlib
 import io
+import threading
+import time
 import urllib.error
 import urllib.request
 from typing import Any
 
+import anyio
 import pytest
 from structlog.testing import capture_logs
 
 from qrza.modules.auth.domain.errors import BreachedPasswordError
 from qrza.modules.auth.service import breached
 from qrza.modules.auth.service.breached import (
+    MAX_LOOKUPS,
     MAX_RESPONSE_BYTES,
     NoBreachCheck,
     PwnedPasswordsRange,
+    _Claim,
     listed,
     sha1_parts,
 )
@@ -26,21 +31,23 @@ PREFIX, SUFFIX = DIGEST[:5], DIGEST[5:]
 
 
 class FakeOpener:
-    """Answers with ``answer``: bytes, or an exception to raise."""
+    """Answers with ``answer``: bytes, or an exception to raise; after ``delay`` seconds."""
 
-    def __init__(self, answer: Any) -> None:
+    def __init__(self, answer: Any, delay: float = 0.0) -> None:
         self.answer = answer
+        self.delay = delay
         self.requests: list[tuple[urllib.request.Request, float]] = []
 
     def open(self, request: urllib.request.Request, timeout: float) -> io.BytesIO:
         self.requests.append((request, timeout))
+        time.sleep(self.delay)
         if isinstance(self.answer, Exception):
             raise self.answer
         return io.BytesIO(self.answer)
 
 
-def install(monkeypatch: pytest.MonkeyPatch, answer: Any) -> FakeOpener:
-    opener = FakeOpener(answer)
+def install(monkeypatch: pytest.MonkeyPatch, answer: Any, delay: float = 0.0) -> FakeOpener:
+    opener = FakeOpener(answer, delay)
     monkeypatch.setattr(breached, "_OPENER", opener)
     return opener
 
@@ -116,6 +123,69 @@ async def test_it_fails_open_and_logs_nothing_about_the_password(
     text = repr(logs)
     for secret in (PASSWORD, DIGEST, PREFIX, SUFFIX):
         assert secret not in text
+
+
+async def test_with_every_lookup_slot_taken_it_fails_open_without_a_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opener = install(monkeypatch, range_answer(f"{SUFFIX}:42"))
+    checker = PwnedPasswordsRange(URL, max_lookups=1)
+    assert checker.slots.acquire(blocking=False)
+    with capture_logs() as logs:
+        await checker.check(PASSWORD)
+    assert opener.requests == []
+    assert [(e["event"], e["error"]) for e in logs] == [("breached_password_check_failed", "busy")]
+    assert PwnedPasswordsRange(URL).max_lookups == MAX_LOOKUPS
+
+
+async def test_a_lookup_past_its_deadline_fails_open_on_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The answer would refuse the password, but it comes too late.
+    opener = install(monkeypatch, range_answer(f"{SUFFIX}:42"), delay=0.8)
+    checker = PwnedPasswordsRange(URL, timeout=0.2, max_lookups=1)
+    started = time.monotonic()
+    with capture_logs() as logs:
+        await checker.check(PASSWORD)
+    assert time.monotonic() - started < 0.6
+    assert len(opener.requests) == 1
+    assert [(e["event"], e["error"]) for e in logs] == [
+        ("breached_password_check_failed", "deadline")
+    ]
+    assert repr(logs).count(PREFIX) == 0
+    # The abandoned lookup keeps its slot until its thread ends, then frees it.
+    with capture_logs() as busy:
+        await checker.check(PASSWORD)
+    assert [e["error"] for e in busy] == ["busy"]
+    assert len(opener.requests) == 1
+    freed = time.monotonic() + 3
+    while not checker.slots.acquire(blocking=False):
+        assert time.monotonic() < freed, "the abandoned lookup never freed its slot"
+        await anyio.sleep(0.05)
+
+
+async def test_finished_lookups_give_their_slot_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, range_answer(f"{SUFFIX}:0"))
+    checker = PwnedPasswordsRange(URL, max_lookups=1)
+    for _ in range(3):
+        await checker.check(PASSWORD)
+    install(monkeypatch, urllib.error.URLError("no route"))
+    await checker.check(PASSWORD)
+    assert checker.slots.acquire(blocking=False)
+
+
+def test_a_lookup_dropped_before_its_thread_starts_frees_its_slot_once() -> None:
+    slots = threading.BoundedSemaphore(1)
+    assert slots.acquire(blocking=False)
+    claim = _Claim(slots)
+    claim.drop()
+    assert not claim.start()
+    claim.drop()  # a second drop releases nothing (BoundedSemaphore would raise)
+    assert slots.acquire(blocking=False)
+    running = _Claim(slots)
+    assert running.start()
+    running.drop()  # the thread releases a running lookup's slot, not the request
+    assert not slots.acquire(blocking=False)
 
 
 async def test_without_the_check_every_password_passes() -> None:

@@ -377,17 +377,14 @@ async def reset_password(
     ip: ClientIp,
 ) -> Response:
     await enforce(_redis(request), [RateRule("reset:ip", ip, EMAIL_FLOW_PER_IP)])
-    # Before the token is used, so it still works with another password.
-    try:
-        await breaches.check(body.new_password)
-    except BreachedPasswordError:
-        raise _breached() from None
     try:
         await verification.reset_password(
-            sessions, work, token=body.token, new_password=body.new_password
+            sessions, work, breaches, token=body.token, new_password=body.new_password
         )
     except InvalidSingleUseTokenError:
         raise _invalid_token() from None
+    except BreachedPasswordError:
+        raise _breached() from None
     except PasswordHashingBusyError:
         raise _busy() from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)

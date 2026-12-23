@@ -14,17 +14,29 @@ The check is extra protection on top of the length rules, so it fails open: if
 the service can't be reached in time or answers oddly, the password is accepted
 and the failure is logged by status or error type only. Passwords, hashes and
 prefixes are never logged.
+
+Lookups run in threads of their own small pool, never anyio's shared one
+(Argon2 hashing for sign-in and every other blocking call use that), and only
+when one of ``MAX_LOOKUPS`` slots is free at once; otherwise the check is
+skipped. The whole lookup, DNS resolution included, has a deadline (urllib's
+timeout is per socket operation and does not cover DNS, so a slow-dripping
+answer or a slow resolver could outlast it). A lookup past its
+deadline is abandoned so the request returns on time, but its thread keeps its
+slot until it ends: anyio frees its own limiter token on cancellation, so the
+slots are a separate count, released by the thread itself. A stalled service
+therefore ties up at most ``MAX_LOOKUPS`` threads.
 """
 
 import hashlib
 import http.client
+import threading
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
-from anyio import to_thread
+from anyio import CapacityLimiter, move_on_after, to_thread
 
 from qrza.core.config import Settings
 from qrza.core.logging import get_logger
@@ -32,8 +44,11 @@ from qrza.modules.auth.domain.errors import BreachedPasswordError
 from qrza.modules.auth.service.passwords import normalise_password
 
 PREFIX_LENGTH = 5
-# Sign-up waits on this; a slow answer is treated as no answer.
+# Sign-up waits on this; a slow answer is treated as no answer. It bounds both
+# the whole lookup and each socket operation of it.
 TIMEOUT_SECONDS = 3.0
+# Lookups in flight at once, abandoned ones included.
+MAX_LOOKUPS = 4
 # A padded answer is 800 to 1,000 lines of 40 bytes or so.
 MAX_RESPONSE_BYTES = 256 * 1024
 
@@ -60,6 +75,29 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirects)
 
 
+@dataclass(slots=True)
+class _Claim:
+    """One lookup's slot, released exactly once: by its thread when the thread
+    ends, or by the request if the thread never started."""
+
+    slots: threading.BoundedSemaphore
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    state: str = "queued"  # then "running" (the thread releases) or "dropped"
+
+    def start(self) -> bool:
+        with self.lock:
+            if self.state == "dropped":
+                return False
+            self.state = "running"
+            return True
+
+    def drop(self) -> None:
+        with self.lock:
+            if self.state == "queued":
+                self.state = "dropped"
+                self.slots.release()
+
+
 def sha1_parts(password: str) -> tuple[str, str]:
     """The uppercase SHA-1 hex of the password, NFKC-normalised as it is when
     hashed for storage, split into (prefix, suffix). SHA-1 because the range API
@@ -82,6 +120,13 @@ def listed(answer: str, suffix: str) -> bool:
 class PwnedPasswordsRange:
     url: str
     timeout: float = TIMEOUT_SECONDS
+    max_lookups: int = MAX_LOOKUPS
+    slots: threading.BoundedSemaphore = field(init=False)
+    threads: CapacityLimiter = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "slots", threading.BoundedSemaphore(self.max_lookups))
+        object.__setattr__(self, "threads", CapacityLimiter(self.max_lookups))
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "PwnedPasswordsRange":
@@ -89,9 +134,29 @@ class PwnedPasswordsRange:
 
     async def check(self, password: str) -> None:
         prefix, suffix = sha1_parts(password)
-        answer = await to_thread.run_sync(self._range, prefix)
+        if not self.slots.acquire(blocking=False):
+            log.warning("breached_password_check_failed", error="busy")
+            return
+        claim = _Claim(self.slots)
+        answer: str | None = None
+        with move_on_after(self.timeout) as deadline:
+            answer = await to_thread.run_sync(
+                self._claimed_range, claim, prefix, abandon_on_cancel=True, limiter=self.threads
+            )
+        if deadline.cancelled_caught:
+            claim.drop()
+            log.warning("breached_password_check_failed", error="deadline")
+            return
         if answer is not None and listed(answer, suffix):
             raise BreachedPasswordError
+
+    def _claimed_range(self, claim: _Claim, prefix: str) -> str | None:
+        if not claim.start():
+            return None
+        try:
+            return self._range(prefix)
+        finally:
+            self.slots.release()
 
     def _range(self, prefix: str) -> str | None:
         """The range answer for ``prefix``, or None when there is none to go by."""

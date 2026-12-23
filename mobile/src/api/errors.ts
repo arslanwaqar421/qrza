@@ -122,6 +122,8 @@ const MESSAGES = new Map<string, string>(
     already_workspace_member:
       "You're already a member of this workspace. Ask a group manager to add you to the group.",
     invalid_current_password: "The current password is incorrect.",
+    password_breached:
+      "This password has appeared in a data breach, so it isn't safe to use. Choose another.",
     reveal_rate_limited:
       "You've seen too many full account numbers in the last hour. Try again later.",
     reauthentication_required: "Confirm your password to see the full number.",

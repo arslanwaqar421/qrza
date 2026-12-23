@@ -642,6 +642,22 @@ async def test_reset_refuses_a_breached_password_and_the_link_still_works(api: M
     assert breaches.checked[-2:] == [BREACHED, NEW_PASSWORD]
 
 
+async def test_reset_with_an_invalid_token_makes_no_breach_lookup(api: MailApi) -> None:
+    breaches = refuse(api)
+    # Well formed but unknown.
+    assert_token_invalid(await api.reset("x" * 43, BREACHED))
+    assert breaches.checked == []
+    # Already used.
+    email = new_email()
+    await api.register(email)
+    assert (await api.forgot(email)).status_code == 202
+    token = reset_token(api, email)
+    assert (await api.reset(token)).status_code == 204
+    breaches.checked.clear()
+    assert_token_invalid(await api.reset(token, BREACHED))
+    assert breaches.checked == []
+
+
 async def test_change_refuses_a_breached_password_and_keeps_the_old_one(api: MailApi) -> None:
     refuse(api)
     email = new_email()
