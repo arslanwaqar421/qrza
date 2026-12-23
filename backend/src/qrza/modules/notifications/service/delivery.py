@@ -6,9 +6,9 @@ that transaction commits and asks the database which notifications it caused
 (``app.notifications_caused``: only this transaction's, and only their ids and
 recipients), which also writes one ``notification.created`` outbox event per
 notification in that same transaction (migration 0045). Once it has committed,
-the hook nudges the outbox relay, which queues one ``qrza.deliver_notification``
-task per event with just the ids; Beat runs the relay every few seconds too, so
-a lost nudge only delays delivery.
+the hook nudges the outbox relay (at most once a second), which queues one
+``qrza.deliver_notification`` task per event with just the ids; Beat runs the
+relay every few seconds too, so a lost nudge only delays delivery.
 
 The worker runs ``deliver`` as the recipient: it reads the notification, their
 preferences, devices and, for email, their own profile, all through the same
@@ -32,12 +32,14 @@ from typing import Protocol
 
 from anyio import to_thread
 from celery import Celery
+from redis import Redis
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.db import AfterCommit, TenantContext, tenant_session
 from qrza.core.logging import get_logger
 from qrza.core.mail import AppLinks, EmailMessage, Mailer
-from qrza.core.outbox import RELAY_QUEUE, RELAY_TASK
+from qrza.core.outbox import RELAY_EVERY_SECONDS, RELAY_QUEUE, RELAY_TASK
 from qrza.core.push import DEVICE_NOT_REGISTERED, PushError, PushMessage, PushSender
 from qrza.modules.auth.public import get_own_profile
 from qrza.modules.notifications.domain.model import MAX_PUSH_DEVICES, enabled
@@ -54,28 +56,43 @@ DELIVERY_QUEUE = "notifications"
 QUIET_CATEGORIES = frozenset({"comment"})
 QUIET_SECONDS = 300
 
-Delivery = tuple[uuid.UUID, uuid.UUID]  # (notification, recipient)
+# Commits that wrote events within this many seconds of a nudge send no other:
+# the relay pass that nudge starts, or Beat's next one, takes their events too.
+NUDGE_QUIET_SECONDS = 1
+_NUDGE_MARK = "qrza:outbox:nudged"
 
 log = get_logger(__name__)
 
 
 class DeliveryQueue(Protocol):
-    async def enqueue(self, deliveries: Sequence[Delivery]) -> None:
-        """Told, after the commit, which deliveries the outbox now holds."""
+    async def enqueue(self) -> None:
+        """Told, after a commit, that the outbox holds new events."""
 
 
 class CeleryDeliveryQueue:
-    """Nudges the outbox relay; the events themselves are already committed."""
+    """Nudges the outbox relay; the events themselves are already committed.
 
-    def __init__(self, celery: Celery) -> None:
+    At most one nudge per ``NUDGE_QUIET_SECONDS`` (a Redis mark set with NX), so
+    a burst of commits queues one relay task, not one each. If Redis cannot be
+    asked, it nudges anyway. A nudge left unrun for ``RELAY_EVERY_SECONDS``
+    expires: by then Beat has queued a pass of its own.
+    """
+
+    def __init__(self, celery: Celery, marks: Redis) -> None:
         self._celery = celery
+        self._marks = marks
 
-    async def enqueue(self, deliveries: Sequence[Delivery]) -> None:
-        # Publishing talks to Redis, so it runs off the event loop.
+    async def enqueue(self) -> None:
+        # Redis and the broker are network calls, so they run off the event loop.
         await to_thread.run_sync(self._nudge)
 
     def _nudge(self) -> None:
-        self._celery.send_task(RELAY_TASK, queue=RELAY_QUEUE)
+        try:
+            if not self._marks.set(_NUDGE_MARK, "1", nx=True, ex=NUDGE_QUIET_SECONDS):
+                return
+        except (RedisError, OSError) as error:
+            log.warning("outbox_nudge_mark_failed", error=type(error).__name__)
+        self._celery.send_task(RELAY_TASK, queue=RELAY_QUEUE, expires=RELAY_EVERY_SECONDS)
 
 
 class DeliveryHook:
@@ -95,7 +112,7 @@ class DeliveryHook:
 
         async def enqueue() -> None:
             try:
-                await self.queue.enqueue(caused)
+                await self.queue.enqueue()
             except Exception as error:  # the events are committed: Beat's relay sends them
                 log.warning("outbox_nudge_failed", error=type(error).__name__, count=len(caused))
 

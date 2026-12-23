@@ -8,8 +8,9 @@ UPDATE SKIP LOCKED, so relays running at once never take the same row), hands
 each to ``publish`` and stamps it published, all in one transaction. A publish
 that fails counts an attempt and the rest of that recipient's batch waits,
 longer after each failure. An event can still be published twice (a crash
-after queueing it, before the commit), so a consumer calls ``first_delivery``
-before it works: only the first call for an event says yes.
+after queueing it, before the commit), so a consumer asks ``already_processed``
+before it works and calls ``mark_processed`` once the work is done: a crash
+in between leaves the event to the redelivered task.
 """
 
 import uuid
@@ -72,6 +73,10 @@ async def _relay_recipient(sessions: Sessions, user_id: uuid.UUID, publish: Publ
             try:
                 await publish(event)
             except Exception as error:  # the broker: the rest waits for a later pass
+                # Stop at the first failure rather than try the others: a broker
+                # that is down fails every publish alike, each after its own
+                # timeout. The recipient's other events wait with it, at most
+                # RETRY_MAX_SECONDS.
                 failed = error
                 break
             published.append(event.id)
@@ -118,15 +123,27 @@ async def relay(sessions: Sessions, publish: Publish) -> int:
     return total
 
 
-async def first_delivery(sessions: Sessions, event_id: int, user_id: uuid.UUID) -> bool:
-    """Stamp the event processed, as its recipient: True the first time only."""
+async def already_processed(sessions: Sessions, event_id: int, user_id: uuid.UUID) -> bool:
+    """Whether the event was processed, as its recipient (False for anyone else)."""
     async with tenant_session(sessions, TenantContext(user_id=user_id)) as session:
-        stamped = await session.execute(
+        found = await session.scalar(
             text(
-                "UPDATE outbox_events SET processed_at = now()"
-                " WHERE id = :id AND user_id = app.current_user_id() AND processed_at IS NULL"
-                " RETURNING id"
+                "SELECT processed_at IS NOT NULL FROM outbox_events"
+                " WHERE id = :id AND user_id = app.current_user_id()"
             ),
             {"id": event_id},
         )
-        return stamped.first() is not None
+        return bool(found)
+
+
+async def mark_processed(sessions: Sessions, event_id: int, user_id: uuid.UUID) -> None:
+    """Stamp the event processed, as its recipient, once its work is done; a
+    second call (or anyone else's) changes nothing."""
+    async with tenant_session(sessions, TenantContext(user_id=user_id)) as session:
+        await session.execute(
+            text(
+                "UPDATE outbox_events SET processed_at = now()"
+                " WHERE id = :id AND user_id = app.current_user_id() AND processed_at IS NULL"
+            ),
+            {"id": event_id},
+        )

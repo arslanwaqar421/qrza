@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 from celery.exceptions import Retry
+from redis.exceptions import ConnectionError as RedisConnectionError
 from structlog.testing import capture_logs
 
 from qrza import worker
@@ -128,5 +129,100 @@ async def test_the_commit_hook_only_nudges_the_relay() -> None:
         def send_task(self, name: str, **options: Any) -> None:
             sent.append((name, options))
 
-    await CeleryDeliveryQueue(Producer()).enqueue([(NOTE, USER)])  # type: ignore[arg-type]
-    assert sent == [("qrza.relay_outbox", {"queue": "critical"})]
+    marks = Marks()
+    queue = CeleryDeliveryQueue(Producer(), marks)  # type: ignore[arg-type]
+    await queue.enqueue()
+    await queue.enqueue()  # within the quiet second: no second nudge
+    assert sent == [("qrza.relay_outbox", {"queue": "critical", "expires": 5})]
+    assert marks.set_with == [("qrza:outbox:nudged", True, 1)] * 2
+
+    marks.down = True  # Redis cannot be asked: nudge anyway
+    await queue.enqueue()
+    assert len(sent) == 2
+
+
+class Marks:
+    """A Redis stand-in for SET NX EX; ``down`` makes it raise."""
+
+    def __init__(self) -> None:
+        self.keys: set[str] = set()
+        self.set_with: list[tuple[str, bool, int]] = []
+        self.down = False
+
+    def set(self, key: str, value: str, *, nx: bool, ex: int) -> bool:
+        if self.down:
+            raise RedisConnectionError("down")
+        self.set_with.append((key, nx, ex))
+        if key in self.keys:
+            return False
+        self.keys.add(key)
+        return True
+
+
+def test_beat_and_nudges_expire_after_one_relay_interval() -> None:
+    assert celery_app.conf.beat_schedule["outbox-relay"]["options"] == {
+        "queue": "critical",
+        "expires": 5,
+    }
+
+
+class Outbox:
+    """The outbox's processed stamp, kept in memory."""
+
+    def __init__(self) -> None:
+        self.processed: set[int] = set()
+        self.delivered = 0
+        self.crash: BaseException | None = None
+
+    async def already_processed(self, sessions: Any, event_id: int, user_id: uuid.UUID) -> bool:
+        return event_id in self.processed
+
+    async def mark_processed(self, sessions: Any, event_id: int, user_id: uuid.UUID) -> None:
+        self.processed.add(event_id)
+
+    async def deliver(self, *args: Any, **options: Any) -> None:
+        if self.crash is not None:
+            raise self.crash
+        self.delivered += 1
+
+
+class Engine:
+    async def dispose(self) -> None:
+        pass
+
+
+@pytest.fixture
+def outbox(monkeypatch: pytest.MonkeyPatch) -> Outbox:
+    found = Outbox()
+    monkeypatch.setattr(worker, "already_processed", found.already_processed)
+    monkeypatch.setattr(worker, "mark_processed", found.mark_processed)
+    monkeypatch.setattr(worker, "deliver", found.deliver)
+    monkeypatch.setattr(worker, "create_engine", lambda settings: Engine())
+    monkeypatch.setattr(worker, "create_session_factory", lambda engine: None)
+    return found
+
+
+async def test_a_task_redelivered_after_a_crash_still_delivers(outbox: Outbox) -> None:
+    outbox.crash = SystemExit()  # the worker dies midway
+    with pytest.raises(SystemExit):
+        await worker._deliver(NOTE, USER, 7, email=True)
+    assert outbox.processed == set()
+
+    outbox.crash = None  # redelivered (acks_late)
+    await worker._deliver(NOTE, USER, 7, email=True)
+    assert (outbox.delivered, outbox.processed) == (1, {7})
+
+    # Published twice: the second delivery does nothing.
+    await worker._deliver(NOTE, USER, 7, email=True)
+    assert outbox.delivered == 1
+
+
+async def test_the_event_is_stamped_before_a_push_retry(outbox: Outbox) -> None:
+    outbox.crash = PushTransientError("HTTP 503")  # the mail is queued by now
+    with pytest.raises(PushTransientError):
+        await worker._deliver(NOTE, USER, 7, email=True)
+    assert outbox.processed == {7}
+    # The retry pushes again; it neither checks nor stamps the event.
+    outbox.crash = None
+    await worker._deliver(NOTE, USER, 7, email=False)
+    assert outbox.delivered == 1

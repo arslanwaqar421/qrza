@@ -62,3 +62,30 @@ Status: not yet written into the Database Design and API Specification docs.
 - Every failure to trust Google's answer (token, nonce, state or code) gets the
   same 401 `oauth_failed`. A new account needs an email Google verified (403
   `email_not_verified` otherwise) and starts with that email verified.
+
+## 2026-12-23: Transactional outbox
+
+How `qrza.outbox_events` (migration 0045) departs from DB design 6.6 and the
+SAD's retry rule, and why:
+
+- No `payload` column. Every event names its aggregate (`aggregate_id`) and
+  the consumer reads the current row as the recipient, under row-level
+  security. No notification text or personal data is copied into a second
+  table, and a worker never acts on a stale copy.
+- The row carries `user_id` (the recipient). RLS needs an owner, and
+  qrza_policy may not write. So the relay claims and stamps each recipient's
+  rows as that user, and only they can see or change them. `workspace_id` is
+  kept as well.
+- The row carries `available_at` (when it may be tried again after a failed
+  publish) and `processed_at`. The consumer reads `processed_at` before it
+  works and stamps it once the work is done. So a second publish of the same
+  event does nothing, and a worker that dies midway still leaves the event
+  for its redelivered task.
+- One partial index, `(user_id, id) WHERE published_at IS NULL`, instead of
+  an index over the whole table. The relay only ever looks for unpublished
+  rows, per recipient and in order, and that index stays small.
+- The relay retries without limit, waiting `2^attempts` seconds between
+  tries, up to 300 s. The SAD says "5 tries from 10 s". A failed publish means
+  the broker is unreachable, and the event is committed work that must not be
+  dropped. The task the relay queues still has its own bounded retries (push
+  and mail: 5 tries).

@@ -20,8 +20,9 @@ back and never lost for one that committed. The only event for now is
   ready, ids only, then claims each one's rows as them with FOR UPDATE SKIP
   LOCKED, queues the work and stamps ``published_at``. A failed publish counts an
   attempt and waits (``available_at``) before the next.
-- The consumer stamps ``processed_at`` once, as the recipient, before it works:
-  a second delivery of the same event finds it stamped and does nothing.
+- The consumer reads ``processed_at`` as the recipient before it works, and
+  stamps it once the work is done: a second delivery of the same event finds it
+  stamped and does nothing, and a worker that died midway left it unstamped.
 - ``guard_outbox_write`` (runs as the caller) makes every column server-owned on
   insert; afterwards only the delivery columns change, ``published_at`` and
   ``processed_at`` once each (to now()), and ``attempts`` never goes down.

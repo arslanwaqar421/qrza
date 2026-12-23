@@ -45,10 +45,11 @@ from qrza.core.outbox import (
     RELAY_QUEUE,
     RELAY_TASK,
     OutboxEvent,
-    first_delivery,
+    already_processed,
+    mark_processed,
     relay,
 )
-from qrza.core.push import ExpoPushClient, PushTransientError
+from qrza.core.push import ExpoPushClient, PushError, PushTransientError
 from qrza.core.storage import S3ObjectStorage, StorageError
 from qrza.modules.attachments.public import CHECK_QUEUE, CHECK_TASK, CheckRequest, check_upload
 from qrza.modules.notifications.public import (
@@ -109,7 +110,8 @@ celery_app.conf.update(
         "outbox-relay": {
             "task": RELAY_TASK,
             "schedule": RELAY_EVERY_SECONDS,
-            "options": {"queue": RELAY_QUEUE},
+            # Unrun by the next pass, it is dropped: a backlog never piles up.
+            "options": {"queue": RELAY_QUEUE, "expires": RELAY_EVERY_SECONDS},
         },
         "recurring-expenses": {
             "task": RUN_TASK,
@@ -248,20 +250,32 @@ async def _deliver(
     engine = create_engine(settings)
     try:
         sessions = create_session_factory(engine)
-        # A second delivery of the same event (the relay published it twice) does
-        # nothing; a retry of this task is not a second delivery.
-        if event_id is not None and email and not await first_delivery(sessions, event_id, user_id):
+        # The first attempt for an outbox event: skip it if an earlier delivery of
+        # the same event (the relay published it twice) already did the work.
+        # It is only read here and stamped once the work is done, so a worker
+        # that dies midway leaves it for the redelivered task. Two deliveries
+        # running at once may both send; that is the outbox's at-least-once.
+        first = event_id if email else None
+        if first is not None and await already_processed(sessions, first, user_id):
             log.info("outbox_event_already_processed", event_id=event_id)
             return
-        await deliver(
-            sessions,
-            notification_id,
-            user_id,
-            push=ExpoPushClient.from_settings(settings) if settings.push_on else None,
-            mailer=CeleryMailer(celery_app) if settings.smtp_host else None,
-            links=AppLinks(settings.app_base_url),
-            email=email,
-        )
+        try:
+            await deliver(
+                sessions,
+                notification_id,
+                user_id,
+                push=ExpoPushClient.from_settings(settings) if settings.push_on else None,
+                mailer=CeleryMailer(celery_app) if settings.smtp_host else None,
+                links=AppLinks(settings.app_base_url),
+                email=email,
+            )
+        except PushError:
+            # The mail is queued by now; a retry only pushes again.
+            if first is not None:
+                await mark_processed(sessions, first, user_id)
+            raise
+        if first is not None:
+            await mark_processed(sessions, first, user_id)
     finally:
         await engine.dispose()
 
@@ -458,7 +472,7 @@ def _recurring_sessions(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]
     # out as they do from the API.
     on = settings.smtp_host or settings.push_on
     return create_session_factory(
-        engine, [DeliveryHook(CeleryDeliveryQueue(celery_app))] if on else []
+        engine, [DeliveryHook(CeleryDeliveryQueue(celery_app, _marks()))] if on else []
     )
 
 

@@ -3,7 +3,6 @@ written in the transaction that caused them, the relay publishes each once, and
 a consumer processes each once."""
 
 import uuid
-from collections.abc import Sequence
 from dataclasses import dataclass
 
 import pytest
@@ -12,9 +11,10 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from qrza.core.db import TenantContext, create_session_factory, tenant_session
-from qrza.core.outbox import OutboxEvent, first_delivery, relay
+from qrza.core.outbox import OutboxEvent, already_processed, mark_processed, relay
 from qrza.modules.notifications.public import DeliveryHook
 
+from .helpers import OutboxQueue as Queue
 from .helpers import Sessions, add_member, make_user, make_workspace, run
 
 pytestmark = pytest.mark.integration
@@ -32,14 +32,6 @@ class World:
     ws: uuid.UUID
     owner: uuid.UUID
     ali: uuid.UUID
-
-
-class Queue:
-    def __init__(self) -> None:
-        self.batches: list[list[tuple[uuid.UUID, uuid.UUID]]] = []
-
-    async def enqueue(self, deliveries: Sequence[tuple[uuid.UUID, uuid.UUID]]) -> None:
-        self.batches.append(list(deliveries))
 
 
 class Broker:
@@ -67,8 +59,8 @@ async def world(app_sessions: Sessions, seed: AsyncEngine) -> World:
 
 
 @pytest.fixture
-def queue() -> Queue:
-    return Queue()
+async def queue() -> Queue:
+    return await Queue().start()
 
 
 @pytest.fixture
@@ -158,11 +150,16 @@ async def test_a_consumer_processes_an_event_once_and_only_its_recipient_can(
     await demote(sessions, world)
     [event] = await events(seed, world.ali)
     event_id = int(str(event[0]))
-    assert await first_delivery(app_sessions, event_id, world.owner) is False
-    assert await first_delivery(app_sessions, event_id, world.ali) is True
-    assert await first_delivery(app_sessions, event_id, world.ali) is False
+    assert await already_processed(app_sessions, event_id, world.ali) is False
+    await mark_processed(app_sessions, event_id, world.owner)  # not theirs: nothing
+    assert await already_processed(app_sessions, event_id, world.ali) is False
+    assert await already_processed(app_sessions, event_id, world.owner) is False
+    await mark_processed(app_sessions, event_id, world.ali)
     [after] = await events(seed, world.ali)
     assert after[5] is not None  # processed_at
+    await mark_processed(app_sessions, event_id, world.ali)  # a second time: unchanged
+    assert await events(seed, world.ali) == [after]
+    assert await already_processed(app_sessions, event_id, world.ali) is True
 
 
 @pytest.mark.parametrize(
