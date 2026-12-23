@@ -89,3 +89,17 @@ SAD's retry rule, and why:
   the broker is unreachable, and the event is committed work that must not be
   dropped. The task the relay queues still has its own bounded retries (push
   and mail: 5 tries).
+
+## 2026-12-23: Clean-up jobs
+
+- Retention, which no spec fixes: notifications are deleted once read and over
+  90 days old, and unread ones are kept. Outbox events are deleted 7 days after
+  they were published.
+- Expired exports and abandoned uploads are deleted with their objects, not
+  marked `expired`.
+- Invitations past their expiry are marked `expired`, never deleted, so the
+  audit trail keeps them.
+- `qrza_app` still never deletes. Deleting is done only by four SECURITY
+  DEFINER functions owned by the new `qrza_janitor` role (NOLOGIN, BYPASSRLS,
+  DELETE on those four tables only). Each one encodes its own rule and works
+  only in the workspace in context.

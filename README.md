@@ -83,8 +83,8 @@ defaults to `local`. Staging and production also need, among others:
   `python -m qrza.cli bootstrap-storage` sets lifecycle rules that expire
   `uploads/` and `exports/` after a day (if the storage does not support
   lifecycle rules it logs a warning, and leftovers must be cleaned by hand).
-  Known follow-up: expired or never-completed upload rows in `qrza.files` are
-  not deleted yet; no maintenance job removes them.
+  The hourly clean-up job deletes upload rows whose window passed without a
+  completed upload, and expired exports, with their objects.
   Known limitation of report exports: PDFs use a built-in Latin-1 font
   (Courier) with nothing embedded, so Urdu and other non-Latin names print as
   `?` there. CSV exports keep full Unicode (UTF-8 with a byte order mark, so
@@ -136,7 +136,12 @@ Code lives in `backend/src/qrza`:
   Notification delivery goes through a transactional outbox (`core/outbox.py`,
   table `outbox_events`): the event is written in the transaction that caused
   it, and the `qrza.relay_outbox` task (nudged after the commit, at most once a
-  second, and run by `beat` every 5 seconds) queues the delivery. Published events are kept for now.
+  second, and run by `beat` every 5 seconds) queues the delivery.
+  The hourly `qrza.clean_up` task (`core/cleanup.py`, `scheduled` queue) works
+  through each workspace as the system. It deletes notifications read and over
+  90 days old, uploads still pending after their window, ready exports past
+  their expiry (with their objects), and outbox events published over 7 days
+  ago. It also marks pending invitations past their expiry `expired`.
 - `cli.py`: operational commands, for example `python -m qrza.cli bootstrap-storage`.
 
 Errors follow RFC 9457 Problem Details (`application/problem+json`) with a stable
@@ -161,10 +166,12 @@ QRZA_ENVIRONMENT=test QRZA_RUN_INTEGRATION=1 uv run pytest   # also integration 
 | `qrza_migrator` | Alembic | Logs in, then `SET ROLE qrza_owner` |
 | `qrza_app` | API and workers, through PgBouncer | `NOBYPASSRLS`; the API refuses to start as anything stronger |
 | `qrza_policy` | Owns the RLS helper functions (no login) | `BYPASSRLS`, read-only |
+| `qrza_janitor` | Owns the clean-up functions (no login) | `BYPASSRLS`; `DELETE` on four tables, nothing else |
 | `qrza_readonly` | Reports and ledger checks | `NOBYPASSRLS` |
 
 `python -m qrza.cli bootstrap-db` creates them with a superuser URL
-(`QRZA_DATABASE_ADMIN_URL`); run it once per environment. Code gets a database
+(`QRZA_DATABASE_ADMIN_URL`); run it once per environment, and again before
+migrating when a new role appears (migration 0046 needs `qrza_janitor`). Code gets a database
 session only through `qrza.core.db.tenant_session`, which writes `app.user_id`,
 `app.workspace_id`, `app.access_mode` and `app.oversight` with transaction-local
 `set_config`, so nothing leaks across PgBouncer's shared connections.

@@ -11,6 +11,7 @@ import asyncio
 import secrets
 import smtplib
 import uuid
+from dataclasses import asdict
 from functools import cache
 from typing import Any
 
@@ -22,6 +23,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from qrza.core.cleanup import CLEANUP_EVERY_SECONDS, CLEANUP_QUEUE, CLEANUP_TASK, clean_up
 from qrza.core.config import get_settings
 from qrza.core.db import (
     UnsafeDatabaseRoleError,
@@ -105,6 +107,7 @@ celery_app.conf.update(
         OCCURRENCE_TASK: {"queue": RECURRING_QUEUE},
         BUILD_TASK: {"queue": EXPORT_QUEUE},
         RELAY_TASK: {"queue": RELAY_QUEUE},
+        CLEANUP_TASK: {"queue": CLEANUP_QUEUE},
     },
     beat_schedule={
         "outbox-relay": {
@@ -117,6 +120,12 @@ celery_app.conf.update(
             "task": RUN_TASK,
             "schedule": RUN_EVERY_SECONDS,
             "options": {"queue": RECURRING_QUEUE},
+        },
+        "clean-up": {
+            "task": CLEANUP_TASK,
+            "schedule": CLEANUP_EVERY_SECONDS,
+            # A pass not started before the next one is due is dropped.
+            "options": {"queue": CLEANUP_QUEUE, "expires": CLEANUP_EVERY_SECONDS},
         },
     },
 )
@@ -592,6 +601,24 @@ def create_recurring_occurrence(
             **hidden,
         ) from None
     _clear_queued(job.recurring_id)
+
+
+async def _clean_up() -> dict[str, int]:
+    engine = create_engine(settings)
+    try:
+        swept = await clean_up(
+            create_session_factory(engine), S3ObjectStorage.from_settings(settings)
+        )
+    finally:
+        await engine.dispose()
+    return asdict(swept)
+
+
+@celery_app.task(name=CLEANUP_TASK, ignore_result=True)
+def clean_up_old_data() -> None:
+    """Remove old notifications, abandoned uploads, expired exports and delivered
+    outbox events, and mark expired invitations (run by Beat, hourly)."""
+    log.info("cleanup_done", **asyncio.run(_clean_up()))
 
 
 # Celery's CLI looks for ``app`` or ``celery`` on the module given with -A.

@@ -10,6 +10,8 @@ Roles:
                  disable RLS on its tables), so only the one-off migrate job may have it.
   qrza_app       LOGIN, NOBYPASSRLS. The API and the workers.
   qrza_policy    NOLOGIN, BYPASSRLS. Owns the RLS helper functions only.
+  qrza_janitor   NOLOGIN, BYPASSRLS. Owns the clean-up functions only (migration 0046),
+                 the one role that deletes rows, and only rows they match.
   qrza_readonly  LOGIN, NOBYPASSRLS. Reporting and the nightly ledger checks.
 """
 
@@ -31,6 +33,9 @@ BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'qrza_policy') THEN
         CREATE ROLE qrza_policy NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;
     END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'qrza_janitor') THEN
+        CREATE ROLE qrza_janitor NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;
+    END IF;
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'qrza_migrator') THEN
         CREATE ROLE qrza_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
     END IF;
@@ -48,6 +53,7 @@ $$;
 _ROLE_ATTRIBUTES = (
     "ALTER ROLE qrza_owner NOLOGIN NOSUPERUSER NOBYPASSRLS",
     "ALTER ROLE qrza_policy NOLOGIN NOSUPERUSER BYPASSRLS",
+    "ALTER ROLE qrza_janitor NOLOGIN NOSUPERUSER BYPASSRLS",
     "ALTER ROLE qrza_migrator LOGIN NOSUPERUSER NOBYPASSRLS",
     "ALTER ROLE qrza_app LOGIN NOSUPERUSER NOBYPASSRLS",
     "ALTER ROLE qrza_readonly LOGIN NOSUPERUSER NOBYPASSRLS",
@@ -57,9 +63,11 @@ _ROLE_ATTRIBUTES = (
     # qrza_policy) but does not hold its privileges implicitly. On PostgreSQL 16 this
     # also updates a grant an earlier bootstrap made with INHERIT TRUE.
     "GRANT qrza_policy TO qrza_owner WITH INHERIT FALSE",
+    "GRANT qrza_janitor TO qrza_owner WITH INHERIT FALSE",
     # Functions the owner or the policy role create are not executable by PUBLIC.
     "ALTER DEFAULT PRIVILEGES FOR ROLE qrza_owner REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC",
     "ALTER DEFAULT PRIVILEGES FOR ROLE qrza_policy REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC",
+    "ALTER DEFAULT PRIVILEGES FOR ROLE qrza_janitor REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC",
 )
 
 LOGIN_ROLES = ("qrza_app", "qrza_migrator", "qrza_readonly")
@@ -134,7 +142,8 @@ async def bootstrap_database(settings: Settings) -> BootstrapResult:
                 await conn.execute(f"ALTER SCHEMA {schema} OWNER TO qrza_owner")
                 await conn.execute(f"REVOKE ALL ON SCHEMA {schema} FROM PUBLIC")
                 await conn.execute(
-                    f"GRANT USAGE ON SCHEMA {schema} TO qrza_app, qrza_policy, qrza_readonly"
+                    f"GRANT USAGE ON SCHEMA {schema}"
+                    " TO qrza_app, qrza_policy, qrza_janitor, qrza_readonly"
                 )
 
             for role in LOGIN_ROLES:
@@ -147,5 +156,12 @@ async def bootstrap_database(settings: Settings) -> BootstrapResult:
 
     return BootstrapResult(
         database=database,
-        roles=("qrza_owner", "qrza_migrator", "qrza_app", "qrza_policy", "qrza_readonly"),
+        roles=(
+            "qrza_owner",
+            "qrza_migrator",
+            "qrza_app",
+            "qrza_policy",
+            "qrza_janitor",
+            "qrza_readonly",
+        ),
     )

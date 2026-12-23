@@ -226,3 +226,12 @@ async def test_the_event_is_stamped_before_a_push_retry(outbox: Outbox) -> None:
     outbox.crash = None
     await worker._deliver(NOTE, USER, 7, email=False)
     assert outbox.delivered == 1
+
+
+def test_beat_runs_the_clean_up_hourly_on_the_scheduled_queue() -> None:
+    entry = celery_app.conf.beat_schedule["clean-up"]
+    assert entry["task"] == "qrza.clean_up"
+    assert entry["schedule"] == 3600
+    assert entry["options"] == {"queue": "scheduled", "expires": 3600}
+    assert celery_app.conf.task_routes["qrza.clean_up"] == {"queue": "scheduled"}
+    assert "qrza.clean_up" in celery_app.tasks
