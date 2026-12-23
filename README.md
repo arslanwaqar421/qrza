@@ -145,9 +145,9 @@ request body; anything bigger gets 413 before it is parsed.
 Code lives in `backend/src/qrza`:
 
 - `core/`: the shared kernel (settings, database, error model, logging, request IDs, storage).
-- `modules/`: the 14 domain modules from the architecture doc (`auth`, `users`,
-  `tenancy`, `membership`, `rbac`, `groups`, `expenses`, `debts`, `settlements`,
-  `payment_accounts`, `notifications`, `attachments`, `audit`, `reporting`).
+- `modules/`: the 16 domain modules (`auth`, `users`, `tenancy`, `membership`,
+  `rbac`, `groups`, `expenses`, `debts`, `settlements`, `payment_accounts`,
+  `notifications`, `attachments`, `comments`, `recurring`, `audit`, `reporting`).
   Each has `api/`, `service/`, `domain/` and `repo/` layers and a `public.py`,
   the only file other modules may import.
 - `health/`: `GET /health` and `GET /health/ready`.

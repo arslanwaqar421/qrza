@@ -24,3 +24,6 @@ node_modules/
 .vscode/*
 !.vscode/extensions.json
 .DS_Store
+
+# Claude Code agent worktrees
+.claude/worktrees/
