@@ -139,12 +139,16 @@ class PwnedPasswordsRange:
             return
         claim = _Claim(self.slots)
         answer: str | None = None
-        with move_on_after(self.timeout) as deadline:
-            answer = await to_thread.run_sync(
-                self._claimed_range, claim, prefix, abandon_on_cancel=True, limiter=self.threads
-            )
-        if deadline.cancelled_caught:
+        try:
+            with move_on_after(self.timeout) as deadline:
+                answer = await to_thread.run_sync(
+                    self._claimed_range, claim, prefix, abandon_on_cancel=True, limiter=self.threads
+                )
+        finally:
+            # Frees the slot if the thread never started (the deadline, or the
+            # request cancelled from outside); a started thread frees its own.
             claim.drop()
+        if deadline.cancelled_caught:
             log.warning("breached_password_check_failed", error="deadline")
             return
         if answer is not None and listed(answer, suffix):

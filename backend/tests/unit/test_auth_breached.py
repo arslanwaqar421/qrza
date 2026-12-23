@@ -164,6 +164,22 @@ async def test_a_lookup_past_its_deadline_fails_open_on_time(
         await anyio.sleep(0.05)
 
 
+async def test_a_check_cancelled_from_outside_before_its_thread_starts_frees_its_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opener = install(monkeypatch, range_answer(f"{SUFFIX}:42"))
+    checker = PwnedPasswordsRange(URL, max_lookups=1)
+    # With the thread pool full, the lookup stays queued until it is cancelled.
+    holder = object()
+    await checker.threads.acquire_on_behalf_of(holder)
+    with anyio.move_on_after(0.1) as outer:
+        await checker.check(PASSWORD)
+    assert outer.cancelled_caught
+    checker.threads.release_on_behalf_of(holder)
+    assert opener.requests == []
+    assert checker.slots.acquire(blocking=False)
+
+
 async def test_finished_lookups_give_their_slot_back(monkeypatch: pytest.MonkeyPatch) -> None:
     install(monkeypatch, range_answer(f"{SUFFIX}:0"))
     checker = PwnedPasswordsRange(URL, max_lookups=1)
