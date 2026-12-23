@@ -87,6 +87,13 @@ def test_ints_and_bools_do_not_stand_for_each_other() -> None:
             read_cursor(encoded(values), shape)
 
 
+def test_an_int_outside_bigint_is_a_400() -> None:
+    for value in (2**63, -(2**63) - 1, 10**30):
+        with pytest.raises(ApiError):
+            read_cursor(encoded([value]), (int,))
+    assert read_cursor(encoded([2**63 - 1]), (int,)) == (2**63 - 1,)
+
+
 def test_a_cursor_page_points_past_its_last_row() -> None:
     rows = [(3, "c"), (2, "b"), (1, "a")]
     page, following = cursor_page(rows, 2, lambda r: r)

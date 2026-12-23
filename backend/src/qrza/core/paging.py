@@ -45,10 +45,16 @@ def write_cursor(key: tuple[KeyValue, ...]) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
+_BIGINT_MIN, _BIGINT_MAX = -(2**63), 2**63 - 1
+
+
 def _read_value(kind: type[KeyValue], value: object) -> KeyValue:
     # bool before int: bool is an int in Python, and neither may stand for the other.
     if kind is bool or kind is int:
         if type(value) is not kind:
+            raise ValueError
+        # Keys are bigint columns: a value Postgres can't hold would be a 500.
+        if kind is int and not _BIGINT_MIN <= value <= _BIGINT_MAX:
             raise ValueError
         return value
     if not isinstance(value, str) or len(value) > _CURSOR_TEXT_MAX:
