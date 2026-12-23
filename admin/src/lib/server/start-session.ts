@@ -10,11 +10,7 @@ import { callAsUser } from "./session";
  * (/auth/login or /auth/register). The tokens go into httpOnly cookies; the
  * browser gets only the user.
  */
-export async function startSession(
-  request: NextRequest,
-  path: string,
-  body: string,
-): Promise<NextResponse> {
+export async function startSession(request: NextRequest, path: string, body: string): Promise<NextResponse> {
   let upstream: Response;
   try {
     upstream = await callBackend({ method: "POST", path, body, from: request });
@@ -27,23 +23,17 @@ export async function startSession(
   const signedIn = await readSignIn(upstream);
   if (!signedIn) return problem(502, "bad_upstream_response");
   await revokeCurrent(request);
-  const response = NextResponse.json(
-    { user: signedIn.user },
-    { headers: API_HEADERS },
-  );
+  const response = NextResponse.json({ user: signedIn.user }, { headers: API_HEADERS });
   setTokens(response, signedIn.pair);
   return response;
 }
 
 /** The token pair and user of a successful sign-in answer, or null when malformed. */
-export async function readSignIn(
-  upstream: Response,
-): Promise<{ pair: TokenPair; user: object } | null> {
+export async function readSignIn(upstream: Response): Promise<{ pair: TokenPair; user: object } | null> {
   const signedIn: unknown = await upstream.json().catch(() => null);
   const pair = parseTokenPair(signedIn);
   const user = (signedIn as { user?: unknown } | null)?.user;
-  if (!pair || typeof user !== "object" || user === null || Array.isArray(user))
-    return null;
+  if (!pair || typeof user !== "object" || user === null || Array.isArray(user)) return null;
   return { pair, user };
 }
 
@@ -67,18 +57,14 @@ export async function revokeCurrent(request: NextRequest): Promise<void> {
  * The JSON object in a small request body with exactly these string fields, or
  * null. Only the named fields are ever passed on to the API.
  */
-export function stringFields<K extends string>(
-  raw: string,
-  names: readonly K[],
-): Record<K, string> | null {
+export function stringFields<K extends string>(raw: string, names: readonly K[]): Record<K, string> | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
     return null;
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-    return null;
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
   const record = parsed as Record<string, unknown>;
   const out = {} as Record<K, string>;
   for (const name of names) {

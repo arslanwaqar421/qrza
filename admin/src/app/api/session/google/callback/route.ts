@@ -1,15 +1,15 @@
 import type { NextRequest, NextResponse } from "next/server";
 
 import { callBackend } from "@/lib/server/backend";
-import { setTokens } from "@/lib/server/cookies";
 import {
   backToSignIn,
   clearOAuthCookies,
   oauthToken,
   readOAuthCookies,
   sameToken,
+  setPendingTokens,
 } from "@/lib/server/google";
-import { readSignIn, revokeCurrent } from "@/lib/server/start-session";
+import { readSignIn } from "@/lib/server/start-session";
 
 const CODE_MAX = 2048;
 /** API refusals the sign-in page explains; anything else is oauth_failed. */
@@ -23,9 +23,9 @@ const EXPLAINED = new Set([
 
 /**
  * Where Google sends the browser back. Signs in only when the state matches
- * this browser's cookie, with the binding passed back to the API; the session
- * cookies are set as for a password sign-in. The temporary cookies are always
- * cleared, and the browser goes back to the sign-in page, which moves on.
+ * this browser's cookie, with the binding passed back to the API. The new
+ * tokens wait in the pending cookie for the sign-in page to finish (see
+ * lib/server/google). The state and binding cookies are always cleared.
  */
 export async function GET(request: NextRequest): Promise<NextResponse> {
   const params = request.nextUrl.searchParams;
@@ -38,13 +38,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   if (params.get("error") === "access_denied") return finish("cancelled");
   const state = oauthToken(params.get("state"));
   const code = params.get("code");
-  if (
-    !state ||
-    !code ||
-    code.length > CODE_MAX ||
-    !saved.state ||
-    !saved.binding
-  ) {
+  if (!state || !code || code.length > CODE_MAX || !saved.state || !saved.binding) {
     return finish("oauth_failed");
   }
   if (!sameToken(state, saved.state)) return finish("oauth_failed");
@@ -64,16 +58,12 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   if (!upstream.ok) {
     const body: unknown = await upstream.json().catch(() => null);
     const refused = (body as { code?: unknown } | null)?.code;
-    return finish(
-      typeof refused === "string" && EXPLAINED.has(refused)
-        ? refused
-        : "oauth_failed",
-    );
+    return finish(typeof refused === "string" && EXPLAINED.has(refused) ? refused : "oauth_failed");
   }
   const signedIn = await readSignIn(upstream);
   if (!signedIn) return finish("oauth_failed");
-  await revokeCurrent(request);
+  // Not yet the session's: see lib/server/google.
   const response = finish("signed_in");
-  setTokens(response, signedIn.pair);
+  setPendingTokens(response, signedIn.pair);
   return response;
 }

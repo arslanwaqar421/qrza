@@ -1,13 +1,7 @@
 import type { NextRequest, NextResponse } from "next/server";
 
 import { callBackend } from "@/lib/server/backend";
-import {
-  backToSignIn,
-  GOOGLE_AUTHORIZE_ORIGIN,
-  oauthToken,
-  redirect,
-  setOAuthCookies,
-} from "@/lib/server/google";
+import { backToSignIn, GOOGLE_AUTHORIZE_ORIGIN, oauthToken, redirect, setOAuthCookies } from "@/lib/server/google";
 
 /**
  * Start a Google sign-in: ask the API where to send the browser, keep the

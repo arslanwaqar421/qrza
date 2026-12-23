@@ -29,30 +29,19 @@ async function fillAndSubmit() {
 describe("SignInForm", () => {
   it("signs in and goes to the safe next page", async () => {
     search = "next=%2Fworkspaces";
-    const fetchMock = vi.fn(async () =>
-      Response.json({ user: { id: "u1", display_name: "Ayesha" } }),
-    );
+    const fetchMock = vi.fn(async () => Response.json({ user: { id: "u1", display_name: "Ayesha" } }));
     vi.stubGlobal("fetch", fetchMock);
     render(<SignInForm />);
     await fillAndSubmit();
     expect(replace).toHaveBeenCalledWith("/workspaces");
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [
-      string,
-      RequestInit,
-    ];
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("/api/session/login");
-    expect(JSON.parse(String(init.body))).toEqual({
-      email: "ayesha@example.pk",
-      password: "correct horse",
-    });
+    expect(JSON.parse(String(init.body))).toEqual({ email: "ayesha@example.pk", password: "correct horse" });
   });
 
   it("ignores an off-site next address", async () => {
     search = "next=https%3A%2F%2Fevil.test";
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Response.json({ user: {} })),
-    );
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ user: {} })));
     render(<SignInForm />);
     await fillAndSubmit();
     expect(replace).toHaveBeenCalledWith("/");
@@ -61,15 +50,11 @@ describe("SignInForm", () => {
   it("shows a plain message when the password is wrong", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () =>
-        Response.json({ code: "invalid_credentials" }, { status: 401 }),
-      ),
+      vi.fn(async () => Response.json({ code: "invalid_credentials" }, { status: 401 })),
     );
     render(<SignInForm />);
     await fillAndSubmit();
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "The email or password is incorrect.",
-    );
+    expect((await screen.findByRole("alert")).textContent).toBe("The email or password is incorrect.");
     expect(replace).not.toHaveBeenCalled();
   });
 });
@@ -78,16 +63,10 @@ describe("SignInForm links", () => {
   it("links to forgot password and to sign-up with the same next page", () => {
     search = "next=%2Fgroup-invite";
     render(<SignInForm />);
-    expect(
-      screen
-        .getByRole("link", { name: "Forgot your password?" })
-        .getAttribute("href"),
-    ).toBe("/forgot-password");
-    expect(
-      screen
-        .getByRole("link", { name: "Create an account" })
-        .getAttribute("href"),
-    ).toBe("/sign-up?next=%2Fgroup-invite");
+    expect(screen.getByRole("link", { name: "Forgot your password?" }).getAttribute("href")).toBe("/forgot-password");
+    expect(screen.getByRole("link", { name: "Create an account" }).getAttribute("href")).toBe(
+      "/sign-up?next=%2Fgroup-invite",
+    );
   });
 });
 
@@ -133,14 +112,32 @@ describe("SignInForm with Google", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("moves on with a page load once signed in with Google", () => {
-    const location = vi.spyOn(window, "location", "get").mockReturnValue({
-      ...window.location,
-      replace: vi.fn(),
-    } as Location);
+  it("finishes a Google sign-in with a same-origin POST, then moves on", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
     search = "google=signed_in&next=%2Fworkspaces";
     render(<SignInForm google />);
-    expect(window.location.replace).toHaveBeenCalledWith("/workspaces");
-    location.mockRestore();
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith("/workspaces"));
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(url).toBe("/api/session/google/finish");
+    expect(init.method).toBe("POST");
+  });
+
+  it("says so when finishing the Google sign-in fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({ code: "oauth_failed" }, { status: 401 }),
+      ),
+    );
+    search = "google=signed_in";
+    render(<SignInForm google />);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Signing in with Google didn't work. Try again.",
+    );
+    expect(replace).not.toHaveBeenCalled();
   });
 });

@@ -115,6 +115,12 @@ export async function signIn(email: string, password: string): Promise<Account> 
   return ((await response.json()) as { user: Account }).user;
 }
 
+/** Finish a Google sign-in the admin server has waiting. Throws ApiError (oauth_failed, ...). */
+export async function finishGoogleSignIn(): Promise<void> {
+  const response = await send("/api/session/google/finish", "POST");
+  if (!response.ok) throw await toError(response);
+}
+
 /** Sign out. Throws ApiError when the admin server did not end the session. */
 export async function signOut(): Promise<void> {
   const response = await send("/api/session/logout", "POST");
