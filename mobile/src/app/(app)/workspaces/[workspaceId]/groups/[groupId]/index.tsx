@@ -26,7 +26,7 @@ import {
   type Participant,
   removeParticipant,
 } from "../../../../../../api/participants";
-import type { Page } from "../../../../../../api/paging";
+import type { CursorPage } from "../../../../../../api/paging";
 import {
   listSettlementsPage,
   METHOD_LABELS,
@@ -345,7 +345,11 @@ export default function GroupHome() {
 }
 
 /** Items of later pages, kept with the first page they follow. */
-type MorePages = { first: Page<ExpenseSummary>; items: ExpenseSummary[]; next: number | null };
+type MorePages = {
+  first: CursorPage<ExpenseSummary>;
+  items: ExpenseSummary[];
+  next: string | null;
+};
 
 /**
  * The group's expenses, newest first, a page at a time. They load on their own,
@@ -371,7 +375,7 @@ function GroupExpenses({
   const load = useCallback(
     (signal: AbortSignal) => {
       const limit = loaded.current.key === key ? loaded.current.count : EXPENSE_PAGE_LIMIT;
-      return listGroupExpenses(workspaceId, groupId, signal, 0, limit);
+      return listGroupExpenses(workspaceId, groupId, signal, null, limit);
     },
     [workspaceId, groupId, key],
   );
@@ -396,11 +400,11 @@ function GroupExpenses({
   const first = query.data;
   // Pages loaded after an earlier first page are dropped when it reloads.
   const extra = first && more?.first === first ? more : null;
-  const next = extra ? extra.next : (first?.next_offset ?? null);
+  const next = extra ? extra.next : (first?.next_cursor ?? null);
   const items: ExpenseSummary[] = [];
   const seen = new Set<string>();
-  // An expense added meanwhile shifts the pages, so one can show up twice.
-  for (const expense of [...(first?.items ?? []), ...(extra?.items ?? [])]) {
+  // Never show one twice, whatever the pages hold.
+  for (const expense of [...(first?.data ?? []), ...(extra?.items ?? [])]) {
     if (seen.has(expense.id)) continue;
     seen.add(expense.id);
     items.push(expense);
@@ -408,20 +412,23 @@ function GroupExpenses({
 
   async function loadMore() {
     if (inFlight.current || !first || next === null) return;
-    const offset = next;
+    const cursor = next;
     const controller = new AbortController();
     moreRequest.current = controller;
     inFlight.current = true;
     setLoadingMore(true);
     setMoreError(null);
     try {
-      const page = await listGroupExpenses(workspaceId, groupId, controller.signal, offset);
+      const page = await listGroupExpenses(workspaceId, groupId, controller.signal, cursor);
       if (controller.signal.aborted) return;
       loaded.current = {
         key,
-        count: Math.min(EXPENSE_PAGE_MAX, Math.max(EXPENSE_PAGE_LIMIT, offset + page.items.length)),
+        count: Math.min(
+          EXPENSE_PAGE_MAX,
+          Math.max(EXPENSE_PAGE_LIMIT, items.length + page.data.length),
+        ),
       };
-      setMore({ first, items: [...(extra?.items ?? []), ...page.items], next: page.next_offset });
+      setMore({ first, items: [...(extra?.items ?? []), ...page.data], next: page.next_cursor });
     } catch (error) {
       if (controller.signal.aborted || error instanceof AbortedError) return;
       const message = messageFor(error);

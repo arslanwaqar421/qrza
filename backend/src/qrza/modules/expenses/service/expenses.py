@@ -17,7 +17,7 @@ from sqlalchemy.exc import DBAPIError
 
 from qrza.core.db import db_constraint
 from qrza.core.money import Money, MoneyError, currency_exponent, scaled_integer
-from qrza.core.paging import split_page
+from qrza.core.paging import cursor_page, read_cursor
 from qrza.modules.attachments.public import expense_attachments
 from qrza.modules.debts.public import AllocationError, Debt, allocate_debts
 from qrza.modules.expenses.domain.drafts import ExpenseDraft
@@ -121,20 +121,22 @@ async def list_expenses(
     scope: WorkspaceScope,
     filters: ExpenseFilter,
     limit: int,
-    offset: int,
+    cursor: str | None = None,
     *,
     oversight: bool = False,
-) -> tuple[list[ExpenseSummary], int | None]:
-    """A page of expenses the caller can see, newest expense date first.
+) -> tuple[list[ExpenseSummary], str | None]:
+    """A page of expenses the caller can see, newest expense date first, and
+    the next page's cursor. A cursor this list did not give out is a 400.
 
     With a group filter, a group the caller cannot see is a 404 (raised by the
     groups module), not an empty page.
     """
+    after = read_cursor(cursor, reads.LIST_KEY)
     async with oversight_reading(scope, oversight, group_id=filters.group_id):
         if filters.group_id is not None:
             await visible_group(scope, filters.group_id)
-        rows = await reads.list_expenses(scope.session, asdict(filters), limit, offset)
-    page, following = split_page(rows, limit, offset)
+        rows = await reads.list_expenses(scope.session, asdict(filters), limit, after)
+    page, following = cursor_page(rows, limit, reads.list_key)
     return [_summary(r) for r in page], following
 
 

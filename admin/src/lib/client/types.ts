@@ -25,6 +25,12 @@ export interface Page<T> {
   next_offset: number | null;
 }
 
+/** A cursor-paged list (API spec 1.3): pass `next_cursor` back as `cursor` for the next page. */
+export interface CursorPage<T> {
+  data: T[];
+  next_cursor: string | null;
+}
+
 export interface Member {
   id: string;
   display_name: string;

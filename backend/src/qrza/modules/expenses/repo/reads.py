@@ -18,6 +18,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
+
 
 @dataclass(frozen=True, slots=True)
 class SummaryRow:
@@ -145,7 +147,15 @@ _FILTERS = {
     "date_to": " AND e.expense_date <= :date_to",
     "status": " AND e.status = :status",
 }
+_SORT = ("e.expense_date", "e.created_at", "e.id")
 _ORDER = " ORDER BY e.expense_date DESC, e.created_at DESC, e.id DESC"
+#: The cursor key of ``list_expenses``, in ``_SORT`` order.
+LIST_KEY: KeyShape = (date, datetime, uuid.UUID)
+
+
+def list_key(row: SummaryRow) -> tuple[date, datetime, uuid.UUID]:
+    # The shown revision's date is the expense's: a reversal keeps the date.
+    return (row.expense_date, row.created_at, row.id)
 
 
 def _summary(row: Any) -> SummaryRow:
@@ -174,21 +184,28 @@ def _summary(row: Any) -> SummaryRow:
 
 
 async def list_expenses(
-    session: AsyncSession, filters: Mapping[str, Any], limit: int, offset: int
+    session: AsyncSession,
+    filters: Mapping[str, Any],
+    limit: int,
+    after: tuple[KeyValue, ...] | None = None,
 ) -> list[SummaryRow]:
-    """Up to ``limit + 1`` expenses, newest expense date first.
+    """Up to ``limit + 1`` expenses, newest expense date first, after the
+    ``LIST_KEY`` key ``after`` when given.
 
     ``filters`` maps names in ``_FILTERS`` to values; None or False means not filtered.
     """
     sql = _SUMMARY
-    params: dict[str, Any] = {"limit": limit + 1, "offset": offset}
+    params: dict[str, Any] = {"limit": limit + 1}
+    if after is not None:
+        sql += " AND " + after_key(_SORT, descending=True)
+        params.update(after_params(after))
     for name, value in filters.items():
         if value is None or value is False:
             continue
         sql += _FILTERS[name]
         if name != "involving_me":
             params[name] = value
-    sql += _ORDER + " LIMIT :limit OFFSET :offset"
+    sql += _ORDER + " LIMIT :limit"
     rows = await session.execute(text(sql), params)
     return [_summary(r) for r in rows]
 

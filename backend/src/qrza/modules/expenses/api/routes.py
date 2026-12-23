@@ -42,7 +42,7 @@ from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
 from qrza.core.money import Money, MoneyError
-from qrza.core.paging import Limit, Offset
+from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.attachments.public import attachment_response
 from qrza.modules.expenses.api.schemas import (
@@ -383,8 +383,8 @@ async def list_expenses(
     *,
     scope: WorkspaceSession,
     response: Response,
-    limit: Limit = 50,
-    offset: Offset = 0,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
     oversight: Oversight = False,
     group_id: uuid.UUID | None = None,
     category_id: uuid.UUID | None = None,
@@ -405,12 +405,12 @@ async def list_expenses(
     )
     try:
         found, following = await expenses.list_expenses(
-            scope, filters, limit, offset, oversight=oversight
+            scope, filters, limit, cursor, oversight=oversight
         )
     except (ExpenseError, GroupsError) as error:
         raise api_error(error) from None
     response.headers["Cache-Control"] = _NO_STORE
-    return ExpenseListResponse(items=[_summary(e) for e in found], next_offset=following)
+    return ExpenseListResponse(data=[_summary(e) for e in found], next_cursor=following)
 
 
 @router.get("/groups/{group_id}/expenses", response_model=ExpenseListResponse)
@@ -419,18 +419,18 @@ async def list_group_expenses(
     group_id: uuid.UUID,
     scope: GroupSession,
     response: Response,
-    limit: Limit = 50,
-    offset: Offset = 0,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
     oversight: Oversight = False,
 ) -> ExpenseListResponse:
     try:
         found, following = await expenses.list_expenses(
-            scope, ExpenseFilter(group_id=group_id), limit, offset, oversight=oversight
+            scope, ExpenseFilter(group_id=group_id), limit, cursor, oversight=oversight
         )
     except (ExpenseError, GroupsError) as error:
         raise api_error(error) from None
     response.headers["Cache-Control"] = _NO_STORE
-    return ExpenseListResponse(items=[_summary(e) for e in found], next_offset=following)
+    return ExpenseListResponse(data=[_summary(e) for e in found], next_cursor=following)
 
 
 @router.get("/expenses/{expense_id}", response_model=ExpenseResponse)

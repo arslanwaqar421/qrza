@@ -2,6 +2,8 @@ import { session } from "../auth/session";
 import { TooManyItemsError } from "./errors";
 
 export type Page<T> = { items: T[]; next_offset: number | null };
+/** A cursor-paged list (API spec 1.3): pass `next_cursor` back as `cursor` for the next page. */
+export type CursorPage<T> = { data: T[]; next_cursor: string | null };
 
 /** The API's largest page. */
 const PAGE_LIMIT = 200;

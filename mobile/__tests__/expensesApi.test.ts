@@ -23,9 +23,9 @@ afterEach(() => mockAuthorized.mockReset());
 
 describe("expenses API", () => {
   it("asks for one page of a group's expenses, with encoded ids", async () => {
-    mockAuthorized.mockResolvedValue({ items: [], next_offset: 50 });
+    mockAuthorized.mockResolvedValue({ data: [], next_cursor: "c1" });
     const page = await listGroupExpenses("w/1", "g?1");
-    expect(page).toEqual({ items: [], next_offset: 50 });
+    expect(page).toEqual({ data: [], next_cursor: "c1" });
     expect(mockAuthorized).toHaveBeenCalledWith("/workspaces/w%2F1/groups/g%3F1/expenses", {
       query: { limit: EXPENSE_PAGE_LIMIT },
       signal: undefined,
@@ -33,12 +33,12 @@ describe("expenses API", () => {
     expect(EXPENSE_PAGE_LIMIT).toBe(50);
   });
 
-  it("asks for a later page by offset", async () => {
-    mockAuthorized.mockResolvedValue({ items: [], next_offset: null });
+  it("asks for a later page by the cursor the last one gave", async () => {
+    mockAuthorized.mockResolvedValue({ data: [], next_cursor: null });
     const controller = new AbortController();
-    await listGroupExpenses("w1", "g1", controller.signal, 50);
+    await listGroupExpenses("w1", "g1", controller.signal, "c1");
     expect(mockAuthorized).toHaveBeenCalledWith("/workspaces/w1/groups/g1/expenses", {
-      query: { limit: 50, offset: 50 },
+      query: { limit: 50, cursor: "c1" },
       signal: controller.signal,
     });
   });
@@ -57,18 +57,18 @@ describe("expenses API", () => {
   });
 
   it("asks for more rows at once, up to the API's largest page", async () => {
-    mockAuthorized.mockResolvedValue({ items: [], next_offset: null });
-    await listGroupExpenses("w1", "g1", undefined, 0, 120);
+    mockAuthorized.mockResolvedValue({ data: [], next_cursor: null });
+    await listGroupExpenses("w1", "g1", undefined, null, 80);
     expect(mockAuthorized).toHaveBeenLastCalledWith("/workspaces/w1/groups/g1/expenses", {
-      query: { limit: 120 },
+      query: { limit: 80 },
       signal: undefined,
     });
-    await listGroupExpenses("w1", "g1", undefined, 0, 500);
+    await listGroupExpenses("w1", "g1", undefined, null, 500);
     expect(mockAuthorized).toHaveBeenLastCalledWith("/workspaces/w1/groups/g1/expenses", {
       query: { limit: EXPENSE_PAGE_MAX },
       signal: undefined,
     });
-    expect(EXPENSE_PAGE_MAX).toBe(200);
+    expect(EXPENSE_PAGE_MAX).toBe(100);
   });
 
   it.each([0, -1, 1.5, Number.NaN, 2 ** 53, "3"])(

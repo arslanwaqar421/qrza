@@ -108,7 +108,7 @@ async def test_due_occurrences_post_as_the_creator_and_only_once(
     expenses = await api.ok(
         "GET", f"{team.path}/groups/{await group_of(seed, job)}/expenses", team.other
     )
-    assert [e["title"] for e in expenses["items"]] == ["Groceries"]
+    assert [e["title"] for e in expenses["data"]] == ["Groceries"]
 
 
 async def group_of(seed: AsyncEngine, job: Job) -> str:

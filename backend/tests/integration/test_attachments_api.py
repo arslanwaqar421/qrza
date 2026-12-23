@@ -114,7 +114,7 @@ async def test_a_receipt_is_attached_listed_and_downloadable_by_the_group(
         assert await url_status(api, team, who, file_id) == 404
     # The list keeps its shape: no attachments there.
     page = await api.ok("GET", f"{team.path}/expenses", team.other)
-    assert "attachments" not in page["items"][0]
+    assert "attachments" not in page["data"][0]
 
 
 async def test_detaching_takes_the_file_away_from_everyone_but_its_uploader(

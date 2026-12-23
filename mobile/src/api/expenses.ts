@@ -3,7 +3,7 @@
 import { session } from "../auth/session";
 import { segment } from "./http";
 import type { Group } from "./groups";
-import type { Page } from "./paging";
+import type { CursorPage } from "./paging";
 import type { Participant } from "./participants";
 import type { Role, Workspace } from "./workspaces";
 
@@ -81,31 +81,32 @@ export type Revision = {
 export const REASON_MAX = 500;
 /** One page of a group's expenses; "Load more" asks for the next. */
 export const EXPENSE_PAGE_LIMIT = 50;
-/** The API's largest page (`PAGE_MAX`). */
-export const EXPENSE_PAGE_MAX = 200;
+/** The API's largest page (`CURSOR_PAGE_MAX`). */
+export const EXPENSE_PAGE_MAX = 100;
 
 const workspacePath = (workspaceId: string) => `/workspaces/${segment(workspaceId)}`;
 const expensePath = (workspaceId: string, expenseId: string) =>
   `${workspacePath(workspaceId)}/expenses/${segment(expenseId)}`;
 
 /**
- * One page of a group's expenses, newest expense date first. `limit` is
- * kept between 1 and the API's largest page.
+ * One page of a group's expenses, newest expense date first: the first page,
+ * or the one after `cursor` (a page's `next_cursor`). `limit` is kept between
+ * 1 and the API's largest page.
  */
 export function listGroupExpenses(
   workspaceId: string,
   groupId: string,
   signal?: AbortSignal,
-  offset = 0,
+  cursor: string | null = null,
   limit = EXPENSE_PAGE_LIMIT,
-): Promise<Page<ExpenseSummary>> {
+): Promise<CursorPage<ExpenseSummary>> {
   const size = Number.isFinite(limit)
     ? Math.min(EXPENSE_PAGE_MAX, Math.max(1, Math.floor(limit)))
     : EXPENSE_PAGE_LIMIT;
-  return session.authorized<Page<ExpenseSummary>>(
+  return session.authorized<CursorPage<ExpenseSummary>>(
     `${workspacePath(workspaceId)}/groups/${segment(groupId)}/expenses`,
     {
-      query: offset ? { limit: size, offset } : { limit: size },
+      query: cursor ? { limit: size, cursor } : { limit: size },
       signal,
     },
   );

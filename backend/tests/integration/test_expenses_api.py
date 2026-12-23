@@ -74,12 +74,12 @@ async def test_a_member_records_an_expense_and_everyone_in_the_group_sees_it(
     seen = await api.ok("GET", f"{team.path}/expenses/{expense['id']}", team.other)
     assert seen["my_net"] == "-150.00"
     listed = await api.ok("GET", f"{team.path}/groups/{group}/expenses", team.owner)
-    assert [e["id"] for e in listed["items"]] == [expense["id"]]
-    assert listed["items"][0]["my_share"] == "0.00"
+    assert [e["id"] for e in listed["data"]] == [expense["id"]]
+    assert listed["data"][0]["my_share"] == "0.00"
     mine = await api.ok("GET", f"{team.path}/expenses", team.other, involving_me="true")
-    assert [e["id"] for e in mine["items"]] == [expense["id"]]
+    assert [e["id"] for e in mine["data"]] == [expense["id"]]
     paid = await api.ok("GET", f"{team.path}/expenses", team.owner, paid_by=str(team.owner.id))
-    assert paid["items"] == []
+    assert paid["data"] == []
 
 
 async def test_people_outside_the_group_or_workspace_cannot_see_or_add_expenses(
@@ -91,7 +91,7 @@ async def test_people_outside_the_group_or_workspace_cannot_see_or_add_expenses(
 
     # The admin is in the workspace but not the group; without oversight it is hidden.
     assert codes(await api.call("GET", path, team.admin))[0][0] == 404
-    assert (await api.ok("GET", f"{team.path}/expenses", team.admin))["items"] == []
+    assert (await api.ok("GET", f"{team.path}/expenses", team.admin))["data"] == []
     overseen = await api.ok("GET", path, team.admin, oversight="true")
     assert overseen["id"] == expense["id"]
     assert codes(await api.call("GET", path, team.member, oversight="true")) == [(403, "forbidden")]
@@ -187,7 +187,7 @@ async def test_reversing_clears_the_debts_and_freezes_the_expense(api: Api, team
     )
     assert codes(again) == [(409, "expense_reversed")]
     active = await api.ok("GET", f"{team.path}/expenses", team.owner, status="active")
-    assert active["items"] == []
+    assert active["data"] == []
 
 
 async def test_writes_are_rate_limited_per_user(
@@ -253,12 +253,25 @@ async def test_the_list_is_paged_newest_first(api: Api, team: Team, seed: AsyncE
         dated["expense_date"] = (datetime.now(UTC).date() - timedelta(days=day)).isoformat()
         ids.append((day, (await post(api, team, group, team.owner, dated)).json()["id"]))
     first = await api.ok("GET", f"{team.path}/expenses", team.owner, limit=2)
-    second = await api.ok("GET", f"{team.path}/expenses", team.owner, limit=2, offset=2)
+    cursor = first["next_cursor"]
+    second = await api.ok("GET", f"{team.path}/expenses", team.owner, limit=2, cursor=cursor)
     newest = [i for _, i in sorted(ids)]
-    assert [e["id"] for e in first["items"]] == newest[:2]
-    assert first["next_offset"] == 2
-    assert [e["id"] for e in second["items"]] == newest[2:]
-    assert second["next_offset"] is None
+    assert [e["id"] for e in first["data"]] == newest[:2]
+    assert [e["id"] for e in second["data"]] == newest[2:]
+    assert second["next_cursor"] is None
+    # The same cursor pages the group's own list, and the default page holds all three.
+    in_group = await api.ok(
+        "GET", f"{team.path}/groups/{group}/expenses", team.owner, limit=2, cursor=cursor
+    )
+    assert [e["id"] for e in in_group["data"]] == newest[2:]
+    every = await api.ok("GET", f"{team.path}/expenses", team.owner)
+    assert [e["id"] for e in every["data"]] == newest
+    # A cursor this list did not give out is a 400; a limit past 100 is a 422.
+    for bad in ("x", cursor + "x", "W10", "a" * 600, "eyJhIjoxfQ"):
+        response = await api.call("GET", f"{team.path}/expenses", team.owner, cursor=bad)
+        assert codes(response) == [(400, "invalid_cursor")], bad
+    response = await api.call("GET", f"{team.path}/expenses", team.owner, limit=101)
+    assert response.status_code == 422
     async with seed.connect() as conn:
         count = await conn.scalar(
             text("SELECT count(*) FROM expenses WHERE group_id = :g"), {"g": uuid.UUID(group)}
@@ -370,7 +383,7 @@ async def test_a_reversed_expense_shows_what_it_was_but_nobody_owes(api: Api, te
         assert len(shown["splits"]) == 2
         assert shown["debts"] == []
         assert (shown["my_share"], shown["my_net"]) == ("0.00", "0.00")
-    [item] = (await api.ok("GET", f"{team.path}/groups/{group}/expenses", team.other))["items"]
+    [item] = (await api.ok("GET", f"{team.path}/groups/{group}/expenses", team.other))["data"]
     assert (item["status"], item["amount"]["amount"]) == ("reversed", "300.00")
     assert (item["my_share"], item["my_net"]) == ("0.00", "0.00")
 
@@ -438,7 +451,7 @@ async def test_the_same_key_replays_and_another_body_or_group_is_refused(
     assert replay.json()["id"] == first.json()["id"]
     assert replay.json()["debts"] == first.json()["debts"]
     listed = await api.ok("GET", f"{team.path}/groups/{group}/expenses", team.member)
-    assert [e["id"] for e in listed["items"]] == [first.json()["id"]]
+    assert [e["id"] for e in listed["data"]] == [first.json()["id"]]
 
     # A replay answers with the expense as it stands now.
     path = f"{team.path}/expenses/{first.json()['id']}"
@@ -459,7 +472,7 @@ async def test_the_same_key_replays_and_another_body_or_group_is_refused(
     elsewhere = await keyed(api, team, second_group, team.member, json, key=key)
     assert codes(elsewhere) == [(409, "idempotency_key_reused")]
     assert (await api.ok("GET", f"{team.path}/groups/{second_group}/expenses", team.member))[
-        "items"
+        "data"
     ] == []
     # Keys are per user: another person's same key is their own.
     theirs = await keyed(api, team, group, team.other, body(team.other, team.other), key=key)
@@ -534,7 +547,7 @@ async def test_racing_requests_with_one_key_record_one_expense(
     assert len({r.json()["id"] for r in queued}) == 1
     assert sorted(r.headers.get("idempotent-replayed", "") for r in queued) == ["", "true", "true"]
     listed = await api.ok("GET", f"{team.path}/groups/{group}/expenses", team.member)
-    assert len(listed["items"]) == 2
+    assert len(listed["data"]) == 2
 
 
 async def test_a_key_used_in_a_group_you_left_is_still_taken(api: Api, team: Team) -> None:

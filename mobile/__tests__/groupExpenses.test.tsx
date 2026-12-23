@@ -148,7 +148,8 @@ const revisions: Revision[] = [
 type Setup = {
   role?: Role;
   expense?: Expense;
-  pages?: Record<number, { items: ExpenseSummary[]; next_offset: number | null }>;
+  /** Pages of the group's expenses, by the cursor that asks for each ("" for the first). */
+  pages?: Record<string, { data: ExpenseSummary[]; next_cursor: string | null }>;
   extra?: Handler;
 };
 
@@ -182,8 +183,8 @@ function serve({ role = "member", expense = detail(), pages, extra }: Setup = {}
       }
       if (path === "/workspaces/w1/groups/g1/balances") return { currency: "PKR", items: [] };
       if (path === "/workspaces/w1/groups/g1/expenses") {
-        const offset = Number(options.query?.offset ?? 0);
-        return pages?.[offset] ?? { items: [], next_offset: null };
+        const cursor = String(options.query?.cursor ?? "");
+        return pages?.[cursor] ?? { data: [], next_cursor: null };
       }
       if (path === "/workspaces/w1/expenses/e1") return current;
       if (path === "/workspaces/w1/expenses/e1/history") return { items: history };
@@ -212,14 +213,14 @@ describe("a group's expenses", () => {
   it("lists expenses with where each leaves me", async () => {
     serve({
       pages: {
-        0: {
-          items: [
+        "": {
+          data: [
             summary("e1", { title: "Dinner" }),
             summary("e2", { title: "Jeep", my_net: "-500.00" }),
             summary("e3", { title: "Hotel", my_share: "0.00", my_net: "0.00" }),
             summary("e4", { title: "Fuel", status: "reversed" }),
           ],
-          next_offset: null,
+          next_cursor: null,
         },
       },
     });
@@ -238,13 +239,13 @@ describe("a group's expenses", () => {
     expect(await screen.findByText("No expenses in this group yet.")).toBeTruthy();
   });
 
-  it("loads more by offset, without showing an expense twice", async () => {
+  it("loads more by cursor, without showing an expense twice", async () => {
     serve({
       pages: {
-        0: { items: [summary("e1", { title: "Dinner" })], next_offset: 50 },
-        50: {
-          items: [summary("e1", { title: "Dinner" }), summary("e2", { title: "Jeep" })],
-          next_offset: null,
+        "": { data: [summary("e1", { title: "Dinner" })], next_cursor: "c1" },
+        c1: {
+          data: [summary("e1", { title: "Dinner" }), summary("e2", { title: "Jeep" })],
+          next_cursor: null,
         },
       },
     });
@@ -254,24 +255,26 @@ describe("a group's expenses", () => {
     expect(screen.getAllByText("Dinner")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
     expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/groups/g1/expenses", {
-      query: { limit: 50, offset: 50 },
+      query: { limit: 50, cursor: "c1" },
       signal: expect.any(AbortSignal),
     });
   });
 
   it("keeps pages loaded with Load more when coming back to the group", async () => {
+    // A full first page: Dinner and 49 more.
+    const firstPage = [
+      summary("e1", { title: "Dinner" }),
+      ...Array.from({ length: 49 }, (_, i) => summary(`t${i}`, { title: `Tea ${i}` })),
+    ];
     serve({
       pages: {
-        0: { items: [summary("e1", { title: "Dinner" })], next_offset: 50 },
-        50: { items: [summary("e2", { title: "Jeep" })], next_offset: null },
+        "": { data: firstPage, next_cursor: "c1" },
+        c1: { data: [summary("e2", { title: "Jeep" })], next_cursor: null },
       },
       extra: (path, options) => {
         // One bigger first page, as asked for when coming back.
         if (path.endsWith("/groups/g1/expenses") && Number(options.query?.limit) > 50) {
-          return {
-            items: [summary("e1", { title: "Dinner" }), summary("e2", { title: "Jeep" })],
-            next_offset: null,
-          };
+          return { data: [...firstPage, summary("e2", { title: "Jeep" })], next_cursor: null };
         }
         return undefined;
       },
@@ -289,7 +292,7 @@ describe("a group's expenses", () => {
         (call) => call[0] === "/workspaces/w1/groups/g1/expenses",
       );
     await waitFor(() => expect(listCalls()).toHaveLength(1));
-    // Both pages again, in one request: 50 rows skipped plus the one after them.
+    // Both pages again, in one request: the 50 rows of the first page and the one after them.
     expect(listCalls()[0][1]).toEqual({ query: { limit: 51 }, signal: expect.anything() });
     expect(await screen.findByText("Jeep")).toBeTruthy();
     expect(screen.getAllByText("Dinner")).toHaveLength(1);
@@ -299,9 +302,9 @@ describe("a group's expenses", () => {
   it("cancels a Load more still running when the group is left", async () => {
     let signal: AbortSignal | undefined;
     serve({
-      pages: { 0: { items: [summary("e1", { title: "Dinner" })], next_offset: 50 } },
+      pages: { "": { data: [summary("e1", { title: "Dinner" })], next_cursor: "c1" } },
       extra: (path, options) => {
-        if (path.endsWith("/groups/g1/expenses") && options.query?.offset === 50) {
+        if (path.endsWith("/groups/g1/expenses") && options.query?.cursor === "c1") {
           signal = options.signal;
           return new Promise(() => {});
         }
@@ -323,7 +326,7 @@ describe("a group's expenses", () => {
   it("keeps the group shown when expenses fail to load", async () => {
     let fail = true;
     serve({
-      pages: { 0: { items: [summary("e1", { title: "Dinner" })], next_offset: null } },
+      pages: { "": { data: [summary("e1", { title: "Dinner" })], next_cursor: null } },
       extra: (path) => {
         if (path.endsWith("/expenses") && fail) {
           throw new ApiError(503, "service_unavailable", "server words");
@@ -341,7 +344,7 @@ describe("a group's expenses", () => {
   });
 
   it("opens an expense when tapped", async () => {
-    serve({ pages: { 0: { items: [summary("e1", { title: "Dinner" })], next_offset: null } } });
+    serve({ pages: { "": { data: [summary("e1", { title: "Dinner" })], next_cursor: null } } });
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
     await fireEvent.press(await screen.findByRole("button", { name: /Dinner/ }));
     await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/expenses/e1"));
