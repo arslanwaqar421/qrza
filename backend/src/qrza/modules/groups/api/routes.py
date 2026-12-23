@@ -40,7 +40,7 @@ from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
 from qrza.core.money import Money
-from qrza.core.paging import Limit, Offset
+from qrza.core.paging import CURSOR_PAGE_DEFAULT, Limit, Offset, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.audit.public import ActivityListResponse, activity_page
 from qrza.modules.groups.api.dependencies import GroupSession
@@ -256,13 +256,13 @@ async def group_activity(
     group_id: uuid.UUID,
     scope: GroupSession,
     response: Response,
-    limit: Limit = 50,
-    offset: Offset = 0,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
     oversight: Oversight = False,
 ) -> ActivityListResponse:
     try:
         found, following = await groups.activity(
-            scope, group_id, Page(limit, offset), oversight=oversight
+            scope, group_id, limit, cursor, oversight=oversight
         )
     except GroupsError as error:
         raise _api_error(error) from None

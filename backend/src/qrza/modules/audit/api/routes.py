@@ -21,7 +21,7 @@ from fastapi import APIRouter, Query, Response
 from pydantic import AwareDatetime
 
 from qrza.core.errors import ApiError
-from qrza.core.paging import Limit, Offset
+from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.modules.audit.api.schemas import (
     ActivityListResponse,
     ActivityResponse,
@@ -66,8 +66,8 @@ def activity_item(event: AuditEvent) -> ActivityResponse:
     )
 
 
-def activity_page(found: list[AuditEvent], following: int | None) -> ActivityListResponse:
-    return ActivityListResponse(items=[activity_item(e) for e in found], next_offset=following)
+def activity_page(found: list[AuditEvent], following: str | None) -> ActivityListResponse:
+    return ActivityListResponse(data=[activity_item(e) for e in found], next_cursor=following)
 
 
 def _event(event: AuditEvent) -> AuditEventResponse:
@@ -92,8 +92,8 @@ async def list_audit_events(
     group_id: uuid.UUID | None = None,
     since: Since = None,
     until: Until = None,
-    limit: Limit = 50,
-    offset: Offset = 0,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
 ) -> AuditEventListResponse:
     if since is not None and until is not None and since >= until:
         raise ApiError(422, "invalid_period", "'from' must be before 'to'.")
@@ -107,8 +107,8 @@ async def list_audit_events(
         until=until,
     )
     try:
-        page, following = await events.audit_log(scope, found, limit, offset)
+        page, following = await events.audit_log(scope, found, limit, cursor)
     except AuditError as error:
         raise ApiError(error.status, error.code, error.message) from None
     response.headers["Cache-Control"] = NO_STORE
-    return AuditEventListResponse(items=[_event(e) for e in page], next_offset=following)
+    return AuditEventListResponse(data=[_event(e) for e in page], next_cursor=following)

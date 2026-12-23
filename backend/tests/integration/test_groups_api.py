@@ -343,7 +343,7 @@ async def test_managers_restore_an_archived_group_and_others_cannot(api: Api, te
     renamed = await api.ok("PATCH", base, team.member, {"name": "Back again"})
     assert renamed["name"] == "Back again"
     activity = await api.ok("GET", f"{base}/activity", team.other)
-    assert "group.restored" in [a["action"] for a in activity["items"]]
+    assert "group.restored" in [a["action"] for a in activity["data"]]
     listed = await api.ok("GET", f"{team.path}/groups", team.other)
     assert {g["id"]: g["status"] for g in listed["items"]}[group] == "active"
 

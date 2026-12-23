@@ -1044,7 +1044,7 @@ async def test_rejecting_an_email_invitation_ends_it_and_a_link_stays_usable(
     assert again.status_code == 404
     assert (await preview(api, email["token"])).status_code == 404
     events = (await api.call("GET", f"/workspaces/{team.ws}/audit-events", team.owner)).json()
-    assert "invitation.rejected" in [e["action"] for e in events["items"]]
+    assert "invitation.rejected" in [e["action"] for e in events["data"]]
 
     # A shared link is declined by one person only: it still works for others.
     link = (await api.invite(team.ws, team.owner, max_uses=1)).json()

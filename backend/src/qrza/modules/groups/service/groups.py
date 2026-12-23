@@ -53,13 +53,18 @@ async def get_group(
 
 
 async def activity(
-    scope: WorkspaceScope, group_id: uuid.UUID, page: Page, *, oversight: bool = False
-) -> tuple[list[AuditEvent], int | None]:
-    """The group's timeline (expenses, edits, settlements, people), newest first;
-    404 unless the caller can see the group."""
+    scope: WorkspaceScope,
+    group_id: uuid.UUID,
+    limit: int,
+    cursor: str | None = None,
+    *,
+    oversight: bool = False,
+) -> tuple[list[AuditEvent], str | None]:
+    """The group's timeline (expenses, edits, settlements, people), newest first,
+    and the next page's cursor; 404 unless the caller can see the group."""
     async with reading(scope, oversight, group_id=group_id):
         await visible(scope, group_id)
-        return await group_activity(scope, group_id, page.limit, page.offset)
+        return await group_activity(scope, group_id, limit, cursor)
 
 
 async def create_group(scope: WorkspaceScope, new: NewGroup) -> Group:

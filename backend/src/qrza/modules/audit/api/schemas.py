@@ -25,8 +25,8 @@ class ActivityResponse(BaseModel):
 
 
 class ActivityListResponse(BaseModel):
-    items: list[ActivityResponse]
-    next_offset: int | None
+    data: list[ActivityResponse]
+    next_cursor: str | None
 
 
 class AuditEventResponse(ActivityResponse):
@@ -40,5 +40,5 @@ class AuditEventResponse(ActivityResponse):
 
 
 class AuditEventListResponse(BaseModel):
-    items: list[AuditEventResponse]
-    next_offset: int | None
+    data: list[AuditEventResponse]
+    next_cursor: str | None

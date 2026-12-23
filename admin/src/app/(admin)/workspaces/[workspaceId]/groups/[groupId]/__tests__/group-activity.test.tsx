@@ -34,12 +34,12 @@ function renderWith(ws: Workspace = workspace({ role: "member" }), oversight = f
 describe("group activity", () => {
   it("lists the timeline with who did what and pages to older entries", async () => {
     const calls = stubFetch({
-      [`GET ${URL_BASE}?limit=50&offset=0`]: () =>
+      [`GET ${URL_BASE}?limit=50`]: () =>
         Response.json({
-          items: [item("a", "Dinner was added", { id: "u1", display_name: "Ayesha" }), item("b", "Bilal left", { id: "u2", display_name: null })],
-          next_offset: 50,
+          data: [item("a", "Dinner was added", { id: "u1", display_name: "Ayesha" }), item("b", "Bilal left", { id: "u2", display_name: null })],
+          next_cursor: "c1",
         }),
-      [`GET ${URL_BASE}?limit=50&offset=50`]: () => Response.json({ items: [item("c", "Group created")], next_offset: null }),
+      [`GET ${URL_BASE}?limit=50&cursor=c1`]: () => Response.json({ data: [item("c", "Group created")], next_cursor: null }),
     });
     renderWith();
     expect(await screen.findByText("Dinner was added")).toBeTruthy();
@@ -51,12 +51,12 @@ describe("group activity", () => {
     expect(screen.getByText(/QRZA ·/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Older" }) as HTMLButtonElement).disabled).toBe(true);
     await user.click(screen.getByRole("button", { name: "Newer" }));
-    await waitFor(() => expect(calls.filter((c) => c.key.endsWith("offset=0"))).toHaveLength(2));
+    await waitFor(() => expect(calls.filter((c) => c.key.endsWith("limit=50"))).toHaveLength(2));
   });
 
   it("reads through oversight when the group is viewed that way", async () => {
     const calls = stubFetch({
-      [`GET ${URL_BASE}?oversight=true&limit=50&offset=0`]: () => Response.json({ items: [], next_offset: null }),
+      [`GET ${URL_BASE}?oversight=true&limit=50`]: () => Response.json({ data: [], next_cursor: null }),
     });
     renderWith(workspace({ role: "admin" }), true);
     expect(await screen.findByText("Nothing has happened in this group yet.")).toBeTruthy();
@@ -65,7 +65,7 @@ describe("group activity", () => {
 
   it("explains when oversight has been turned off", async () => {
     stubFetch({
-      [`GET ${URL_BASE}?oversight=true&limit=50&offset=0`]: () =>
+      [`GET ${URL_BASE}?oversight=true&limit=50`]: () =>
         Response.json({ code: "oversight_disabled" }, { status: 403 }),
     });
     renderWith(workspace({ role: "admin" }), true);

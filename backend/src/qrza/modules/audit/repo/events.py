@@ -15,12 +15,17 @@ from typing import Any
 from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
+
 _COLUMNS = (
     "SELECT e.id, e.group_id, e.actor_user_id, e.actor_type, u.display_name AS actor_name,"
-    " e.action, e.entity_type, e.entity_id, e.summary, e.before, e.after, e.created_at"
+    " e.action, e.entity_type, e.entity_id, e.summary, e.before, e.after, e.created_at, e.seq"
     " FROM audit_events e LEFT JOIN users u ON u.id = e.actor_user_id"
 )
-_ORDER = " ORDER BY e.created_at DESC, e.seq DESC LIMIT :limit OFFSET :offset"
+_SORT = ("e.created_at", "e.seq")
+_ORDER = " ORDER BY e.created_at DESC, e.seq DESC LIMIT :limit"
+#: The cursor key of ``list_events``, in ``_SORT`` order.
+LIST_KEY: KeyShape = (datetime, int)
 
 _FILTERS = {
     "actor_id": "e.actor_user_id = :actor_id",
@@ -47,6 +52,12 @@ class EventRow:
     before: dict[str, Any] | None
     after: dict[str, Any] | None
     created_at: datetime
+    #: The order events were written in; it breaks ties in time.
+    seq: int
+
+
+def list_key(row: EventRow) -> tuple[datetime, int]:
+    return (row.created_at, row.seq)
 
 
 def _event(row: Row[Any]) -> EventRow:
@@ -63,17 +74,25 @@ def _event(row: Row[Any]) -> EventRow:
         before=row.before,
         after=row.after,
         created_at=row.created_at,
+        seq=row.seq,
     )
 
 
 async def list_events(
-    session: AsyncSession, filters: Mapping[str, Any], limit: int, offset: int
+    session: AsyncSession,
+    filters: Mapping[str, Any],
+    limit: int,
+    after: tuple[KeyValue, ...] | None = None,
 ) -> list[EventRow]:
-    """Newest first, ``limit`` rows from ``offset``, of the current workspace;
-    ``filters`` keys are those of ``_FILTERS``, a None value is no filter, and
-    ``open_groups_only`` keeps the events of groups the caller can open."""
-    params: dict[str, Any] = {"limit": limit, "offset": offset}
+    """Newest first, ``limit`` rows after the ``LIST_KEY`` key ``after`` (from the
+    newest without it), of the current workspace; ``filters`` keys are those of
+    ``_FILTERS``, a None value is no filter, and ``open_groups_only`` keeps the
+    events of groups the caller can open."""
+    params: dict[str, Any] = {"limit": limit}
     where = ["e.workspace_id = app.current_workspace()"]
+    if after is not None:
+        where.append(after_key(_SORT, descending=True))
+        params.update(after_params(after))
     if filters.get("open_groups_only"):
         # Groups row-level security lets the caller open, which leaves out the
         # oversight reads of other groups that Owners and Admins also see.

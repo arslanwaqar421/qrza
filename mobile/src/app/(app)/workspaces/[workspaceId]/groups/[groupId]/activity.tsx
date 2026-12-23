@@ -4,7 +4,7 @@ import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
 
 import { type ActivityItem, actorName, listGroupActivity } from "../../../../../../api/activity";
 import { AbortedError, messageFor } from "../../../../../../api/errors";
-import type { Page } from "../../../../../../api/paging";
+import type { CursorPage } from "../../../../../../api/paging";
 import { useSession } from "../../../../../../auth/useSession";
 import { formatMoment } from "../../../../../../data/dates";
 import { useQuery } from "../../../../../../data/useQuery";
@@ -15,7 +15,7 @@ import { Screen } from "../../../../../../ui/Screen";
 import { colors, space } from "../../../../../../ui/theme";
 
 /** Older pages, kept with the first page they follow. */
-type Older = { first: Page<ActivityItem>; items: ActivityItem[]; next: number | null };
+type Older = { first: CursorPage<ActivityItem>; items: ActivityItem[]; next: string | null };
 
 /**
  * The group's timeline, newest first: expenses and edits, payments, write-offs,
@@ -29,7 +29,7 @@ export default function GroupActivity() {
     groupId: string;
   }>();
   const load = useCallback(
-    (signal: AbortSignal) => listGroupActivity(workspaceId, groupId, 0, signal),
+    (signal: AbortSignal) => listGroupActivity(workspaceId, groupId, null, signal),
     [workspaceId, groupId],
   );
   const query = useQuery(load);
@@ -53,11 +53,11 @@ export default function GroupActivity() {
   const first = query.data;
   // Older pages loaded after an earlier first page are dropped when it reloads.
   const extra = first && older?.first === first ? older : null;
-  const next = extra ? extra.next : (first?.next_offset ?? null);
+  const next = extra ? extra.next : (first?.next_cursor ?? null);
   const items: ActivityItem[] = [];
   const seen = new Set<string>();
-  // Something new meanwhile shifts the pages, so an entry can show up twice.
-  for (const item of [...(first?.items ?? []), ...(extra?.items ?? [])]) {
+  // Never show one twice, whatever the pages hold.
+  for (const item of [...(first?.data ?? []), ...(extra?.items ?? [])]) {
     if (seen.has(item.id)) continue;
     seen.add(item.id);
     items.push(item);
@@ -73,7 +73,7 @@ export default function GroupActivity() {
     try {
       const page = await listGroupActivity(workspaceId, groupId, next, controller.signal);
       if (controller.signal.aborted) return;
-      setOlder({ first, items: [...(extra?.items ?? []), ...page.items], next: page.next_offset });
+      setOlder({ first, items: [...(extra?.items ?? []), ...page.data], next: page.next_cursor });
     } catch (error) {
       if (controller.signal.aborted || error instanceof AbortedError) return;
       const message = messageFor(error);

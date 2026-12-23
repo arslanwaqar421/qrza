@@ -19,19 +19,19 @@ describe("audit helpers", () => {
   });
 
   it("builds the query from valid filters only", () => {
-    expect(auditQuery(NO_FILTERS, 0)).toBe("limit=50&offset=0");
+    expect(auditQuery(NO_FILTERS, null)).toBe("limit=50");
     const query = new URLSearchParams(
-      auditQuery({ actor_id: ID, action: "expense.edited", group_id: ID, from: "2026-12-01", to: "2026-12-18" }, 50),
+      auditQuery({ actor_id: ID, action: "expense.edited", group_id: ID, from: "2026-12-01", to: "2026-12-18" }, "c1"),
     );
     expect(query.get("actor_id")).toBe(ID);
     expect(query.get("action")).toBe("expense.edited");
     expect(query.get("group_id")).toBe(ID);
     expect(query.get("from")).toBe(new Date(2026, 11, 1).toISOString());
     expect(query.get("to")).toBe(new Date(2026, 11, 19).toISOString());
-    expect(query.get("offset")).toBe("50");
+    expect(query.get("cursor")).toBe("c1");
     const junk = new URLSearchParams(
-      auditQuery({ actor_id: "x&y", action: "DROP TABLE", group_id: "../", from: "x", to: "y" }, 0),
+      auditQuery({ actor_id: "x&y", action: "DROP TABLE", group_id: "../", from: "x", to: "y" }, null),
     );
-    expect([...junk.keys()]).toEqual(["limit", "offset"]);
+    expect([...junk.keys()]).toEqual(["limit"]);
   });
 });

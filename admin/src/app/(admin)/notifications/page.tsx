@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { ErrorText } from "@/components/error-text";
-import { Pager } from "@/components/pager";
+import { OffsetPager } from "@/components/pager";
 import { api } from "@/lib/client/api";
 import { localDateTime } from "@/lib/client/audit";
 import {
@@ -139,7 +139,7 @@ export default function NotificationsPage() {
             })}
           </ol>
         ))}
-      <Pager
+      <OffsetPager
         offset={offset}
         pageSize={NOTIFICATION_PAGE_SIZE}
         nextOffset={load.state === "ready" ? load.data.next_offset : null}

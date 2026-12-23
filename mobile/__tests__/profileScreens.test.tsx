@@ -320,15 +320,15 @@ describe("group activity", () => {
   it("shows who did what, newest first, and pages to older entries", async () => {
     mockApi.handler = (path, options) => {
       if (path === "/workspaces/w1/groups/g1/activity") {
-        if (options.query?.offset === 50) {
-          return { items: [item("c", "Group created", null)], next_offset: null };
+        if (options.query?.cursor === "c1") {
+          return { data: [item("c", "Group created", null)], next_cursor: null };
         }
         return {
-          items: [
+          data: [
             item("a", "Dinner was added", { id: "u1", display_name: "Ayesha" }),
             item("b", "Bilal left the group", { id: "u2", display_name: null }),
           ],
-          next_offset: 50,
+          next_cursor: "c1",
         };
       }
       throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
@@ -345,7 +345,7 @@ describe("group activity", () => {
 
   it("explains an empty group", async () => {
     mockApi.handler = (path) => {
-      if (path === "/workspaces/w1/groups/g1/activity") return { items: [], next_offset: null };
+      if (path === "/workspaces/w1/groups/g1/activity") return { data: [], next_cursor: null };
       throw new Error(`unexpected ${path}`);
     };
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/activity" });

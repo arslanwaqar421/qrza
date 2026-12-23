@@ -14,7 +14,7 @@ afterEach(cleanup);
 
 const BASE = `/api/bff/workspaces/${WORKSPACE_ID}`;
 const ACTOR = "11111111-2222-4333-8444-555555555555";
-const FIRST = `GET ${BASE}/audit-events?limit=50&offset=0`;
+const FIRST = `GET ${BASE}/audit-events?limit=50`;
 const PEOPLE = {
   [`GET ${BASE}/members?limit=200`]: () =>
     Response.json({
@@ -63,7 +63,7 @@ describe("audit log page", () => {
       ...PEOPLE,
       [FIRST]: () =>
         Response.json({
-          items: [
+          data: [
             event(),
             event({
               id: "e2",
@@ -76,7 +76,7 @@ describe("audit log page", () => {
             }),
             event({ id: "e3", actor: { id: "x", display_name: null }, summary: "Someone left" }),
           ],
-          next_offset: null,
+          next_cursor: null,
         }),
     });
     renderAs(workspace({ role: "admin" }));
@@ -91,14 +91,14 @@ describe("audit log page", () => {
   it("filters by person, action and dates and starts again from the newest", async () => {
     const calls = stubFetch({
       ...PEOPLE,
-      [FIRST]: () => Response.json({ items: [event()], next_offset: 50 }),
-      [`GET ${BASE}/audit-events?limit=50&offset=50`]: () => Response.json({ items: [event({ id: "old" })], next_offset: null }),
+      [FIRST]: () => Response.json({ data: [event()], next_cursor: "c1" }),
+      [`GET ${BASE}/audit-events?limit=50&cursor=c1`]: () => Response.json({ data: [event({ id: "old" })], next_cursor: null }),
     });
     renderAs(workspace({ role: "owner" }));
     await screen.findByText("Ayesha made Bilal an Admin");
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Older" }));
-    await waitFor(() => expect(calls.some((c) => c.key.endsWith("offset=50"))).toBe(true));
+    await waitFor(() => expect(calls.some((c) => c.key.endsWith("cursor=c1"))).toBe(true));
     await screen.findByRole("option", { name: "Ayesha" });
     await user.selectOptions(screen.getByLabelText("Who"), ACTOR);
     await user.selectOptions(screen.getByLabelText("What"), "member.role_changed");
@@ -111,11 +111,11 @@ describe("audit log page", () => {
     expect(query.get("action")).toBe("member.role_changed");
     expect(query.get("from")).toBe(new Date(2026, 11, 1).toISOString());
     expect(query.get("to")).toBe(new Date(2026, 11, 19).toISOString());
-    expect(query.get("offset")).toBe("0");
+    expect(query.get("cursor")).toBeNull();
   });
 
   it("refuses an end date before the start date without asking the API", async () => {
-    const calls = stubFetch({ ...PEOPLE, [FIRST]: () => Response.json({ items: [], next_offset: null }) });
+    const calls = stubFetch({ ...PEOPLE, [FIRST]: () => Response.json({ data: [], next_cursor: null }) });
     renderAs(workspace({ role: "admin" }));
     await screen.findByText("No events match.");
     const user = userEvent.setup();
