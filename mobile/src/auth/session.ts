@@ -195,6 +195,30 @@ export class Session {
     await this.begin(response);
   }
 
+  /** A single-use nonce for a provider sign-in (`POST /auth/oauth/nonce`). */
+  async oauthNonce(): Promise<string> {
+    const response = await this.http<{ nonce?: unknown }>("/auth/oauth/nonce", {
+      method: "POST",
+    });
+    if (typeof response?.nonce !== "string" || !response.nonce) {
+      throw new ApiError(200, "bad_response", null);
+    }
+    return response.nonce;
+  }
+
+  /**
+   * Sign in with a Google ID token that carries `nonce` (`POST
+   * /auth/oauth/google`). A new account (201) and an existing one (200) are
+   * signed in alike.
+   */
+  async signInWithGoogle(idToken: string, nonce: string): Promise<void> {
+    const response = await this.http<SignInResponse>("/auth/oauth/google", {
+      method: "POST",
+      body: { id_token: idToken, nonce },
+    });
+    await this.begin(response);
+  }
+
   /**
    * Sign in again with the password, for reads that need a recent sign-in
    * (revealing a payment account number). The person stays signed in: the new

@@ -2,6 +2,7 @@ import { act, fireEvent, renderRouter, screen, waitFor } from "expo-router/testi
 import { AccessibilityInfo, Alert, type AlertButton } from "react-native";
 
 import { ApiError, NetworkError } from "../src/api/errors";
+import { GoogleSignInError } from "../src/auth/google";
 import type { SessionState } from "../src/auth/session";
 
 // A stand-in for the app's one session, driven by each test.
@@ -33,6 +34,13 @@ const mockSession = (() => {
 })();
 
 jest.mock("../src/auth/session", () => ({ session: mockSession }));
+
+const mockGoogle = { clientId: null as string | null, signIn: jest.fn() };
+jest.mock("../src/auth/google", () => ({
+  GoogleSignInError: class GoogleSignInError extends Error {},
+  googleClientId: () => mockGoogle.clientId,
+  signInWithGoogle: () => mockGoogle.signIn(),
+}));
 
 const user = {
   id: "u1",
@@ -135,6 +143,55 @@ describe("sign in", () => {
     await waitFor(() =>
       expect(mockSession.signIn).toHaveBeenCalledWith("ayesha@example.com", "correct horse battery"),
     );
+  });
+
+  describe("with Google", () => {
+    const GOOGLE = "Continue with Google";
+
+    beforeEach(() => {
+      mockGoogle.clientId = "123-abc.apps.googleusercontent.com";
+      mockGoogle.signIn.mockReset();
+    });
+
+    afterEach(() => {
+      mockGoogle.clientId = null;
+    });
+
+    it("is not offered without a client id for this build", async () => {
+      mockGoogle.clientId = null;
+      await renderRouter("src/app", { initialUrl: "/sign-in" });
+      expect(screen.queryByRole("button", { name: GOOGLE })).toBeNull();
+    });
+
+    it("signs in, and says nothing when Google's page is closed", async () => {
+      mockGoogle.signIn.mockResolvedValueOnce("cancelled").mockResolvedValueOnce("signedIn");
+      await renderRouter("src/app", { initialUrl: "/sign-in" });
+      await fireEvent.press(screen.getByRole("button", { name: GOOGLE }));
+      await waitFor(() => expect(mockGoogle.signIn).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole("alert")).toBeNull();
+      await fireEvent.press(screen.getByRole("button", { name: GOOGLE }));
+      await waitFor(() => expect(mockGoogle.signIn).toHaveBeenCalledTimes(2));
+    });
+
+    it.each([
+      [
+        new ApiError(409, "account_exists_link_required", "server words"),
+        "An account with this email already exists. Sign in with your password. Linking Google to it comes later.",
+      ],
+      [
+        new ApiError(403, "email_not_verified", "server words"),
+        "Google hasn't verified this email address, so it can't be used to sign in. Verify it with Google, or sign in with your password.",
+      ],
+      [new ApiError(401, "oauth_failed", "server words"), "Signing in with Google didn't work. Try again."],
+      [new ApiError(503, "service_unavailable", null), "QRZA is busy right now. Try again shortly."],
+      [new GoogleSignInError(), "Signing in with Google didn't work. Try again."],
+    ])("explains %s in plain words", async (error, message) => {
+      mockGoogle.signIn.mockRejectedValueOnce(error);
+      await renderRouter("src/app", { initialUrl: "/sign-in" });
+      await fireEvent.press(screen.getByRole("button", { name: GOOGLE }));
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(screen.queryByText("server words")).toBeNull();
+    });
   });
 
   it("shows a plain message when the password is wrong", async () => {

@@ -97,6 +97,27 @@ describe("Session", () => {
     expect(store.value).toBe("refresh-1");
   });
 
+  it("signs in with Google: a nonce first, then the ID token with it", async () => {
+    const { session, store, calls } = setup(({ path }) => {
+      if (path === "/auth/oauth/nonce") return { nonce: "n".repeat(43), expires_at: "x" };
+      if (path === "/auth/oauth/google") return { ...tokens(1), user };
+      throw new Error(`unexpected ${path}`);
+    });
+    const nonce = await session.oauthNonce();
+    await session.signInWithGoogle("id.token.jwt", nonce);
+    expect(calls.map((c) => [c.path, c.options.method, c.options.body])).toEqual([
+      ["/auth/oauth/nonce", "POST", undefined],
+      ["/auth/oauth/google", "POST", { id_token: "id.token.jwt", nonce: "n".repeat(43) }],
+    ]);
+    expect(session.getState()).toEqual({ status: "signedIn", user });
+    expect(store.value).toBe("refresh-1");
+  });
+
+  it("refuses a nonce answer without a nonce", async () => {
+    const { session } = setup(() => ({}));
+    await expect(session.oauthNonce()).rejects.toMatchObject({ code: "bad_response" });
+  });
+
   it("sends the access token on authorized requests", async () => {
     const { session, calls } = setup(({ path }) => {
       if (path === "/auth/login") return { ...tokens(1), user };

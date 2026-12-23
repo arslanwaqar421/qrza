@@ -93,6 +93,13 @@ describe("PendingLinks", () => {
 });
 
 describe("redirectSystemPath", () => {
+  it.each([
+    "com.googleusercontent.apps.123-abc:/oauthredirect?code=secret-code&state=s",
+    "/oauthredirect?code=secret-code&state=s",
+  ])("keeps Google's redirect (and its code) out of the routes: %s", (path) => {
+    expect(redirectSystemPath({ path, initial: false })).toBe("/sign-in");
+  });
+
   afterEach(() => {
     pendingLinks.clear("verify-email");
     pendingLinks.clear("group-invite");
