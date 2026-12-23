@@ -24,6 +24,11 @@ THUMBNAIL_PIXELS = 512
 # Pillow holds 4 bytes a pixel, and at most two full bitmaps live at once (the
 # decoded image and its transposed or converted copy): ~200 MB at this limit.
 MAX_PIXELS = 25_000_000
+# A progressive JPEG has about ten scans; each costs a pass over the whole image,
+# so a file with many more (a known way to make decoding slow) is refused unread.
+MAX_JPEG_SCANS = 100
+_JPEG_SOS = b"\xff\xda"
+
 # Lossy formats are tried at these qualities, best first, until the clean copy
 # fits in what the upload declared (what the quota counted for it).
 QUALITIES = (90, 80, 70)
@@ -89,7 +94,7 @@ def _decode(data: bytes, fmt: str) -> Image.Image | None:
 
 def clean_image(data: bytes, content_type: str, max_bytes: int) -> CleanImage | None:
     fmt = _FORMATS.get(content_type)
-    if fmt is None:
+    if fmt is None or (fmt == "JPEG" and data.count(_JPEG_SOS) > MAX_JPEG_SCANS):
         return None
     # Fails closed: a file Pillow cannot handle, for any reason (a truncated
     # stream, malformed EXIF, a decompression bomb), is refused, never served.

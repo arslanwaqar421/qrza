@@ -82,7 +82,13 @@ defaults to `local`. Staging and production also need, among others:
   checking it. A file that passes is re-encoded with Pillow, which drops EXIF
   (GPS included) and all other metadata. The clean copy is what is served. Its
   SHA-256 is stored in `files.sha256`, and a 512 px thumbnail is written under
-  `thumbs/`. The `report-worker` writes report exports under `exports/`.
+  `thumbs/`. A check is stopped after 60 s (soft limit, the file is
+  quarantined) or 75 s (hard limit, the process is killed). A check that dies
+  while decoding leaves a Redis mark, so the redelivered task quarantines the
+  file instead of decoding it again.
+  Deploy follow-up: run the `files` queue on a worker of its own, with a memory
+  limit, so a hostile image never shares a process with mail or delivery.
+  The `report-worker` writes report exports under `exports/`.
   `python -m qrza.cli bootstrap-storage` sets lifecycle rules that expire
   `uploads/` and `exports/` after a day (if the storage does not support
   lifecycle rules it logs a warning, and leftovers must be cleaned by hand).

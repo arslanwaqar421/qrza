@@ -337,6 +337,7 @@ CHECK_SOFT_TIME_LIMIT = 60
 CHECK_TIME_LIMIT = 75
 CHECK_RETRYABLE: tuple[type[BaseException], ...] = (
     StorageError,
+    RedisError,  # the decode mark: no decode without it
     OperationalError,
     InterfaceError,
     OSError,
@@ -360,11 +361,29 @@ def _reason(error: BaseException) -> str:
     return str(error) if isinstance(error, StorageError) else type(error).__name__
 
 
+# Set while a check decodes a file's image (see DecodeAttempts); a day outlives
+# any redelivery.
+DECODE_MARK_SECONDS = 86400
+_DECODE_PREFIX = "qrza:file-check:decoding:"
+
+
+class RedisDecodeAttempts:
+    def begin(self, file_id: uuid.UUID) -> bool:
+        key = _DECODE_PREFIX + str(file_id)
+        return bool(_marks().set(key, "1", nx=True, ex=DECODE_MARK_SECONDS))
+
+    def end(self, file_id: uuid.UUID) -> None:
+        _marks().delete(_DECODE_PREFIX + str(file_id))
+
+
 async def _check(request: CheckRequest) -> None:
     engine = create_engine(settings)
     try:
         await check_upload(
-            create_session_factory(engine), S3ObjectStorage.from_settings(settings), request
+            create_session_factory(engine),
+            S3ObjectStorage.from_settings(settings),
+            request,
+            attempts=RedisDecodeAttempts(),
         )
     finally:
         await engine.dispose()

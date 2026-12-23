@@ -135,11 +135,30 @@ class Queue:
 class Fakes:
     storage: FakeStorage
     queue: Queue
+    attempts: "FakeAttempts"
+
+
+@dataclass
+class FakeAttempts:
+    """The decode marks, in memory."""
+
+    marked: set[uuid.UUID] = field(default_factory=set)
+    begun: list[uuid.UUID] = field(default_factory=list)
+
+    def begin(self, file_id: uuid.UUID) -> bool:
+        self.begun.append(file_id)
+        if file_id in self.marked:
+            return False
+        self.marked.add(file_id)
+        return True
+
+    def end(self, file_id: uuid.UUID) -> None:
+        self.marked.discard(file_id)
 
 
 @pytest.fixture
 def fakes(api: Api) -> Fakes:
-    found = Fakes(FakeStorage(), Queue())
+    found = Fakes(FakeStorage(), Queue(), FakeAttempts())
     api.app.state.file_storage = found.storage
     api.app.state.upload_checks = found.queue
     return found
@@ -225,7 +244,9 @@ async def test_an_upload_is_requested_completed_checked_and_downloaded(
     assert fakes.queue.queued == [request]
     assert codes(await api.call("GET", url, team.member)) == [(409, "file_not_ready")]
 
-    assert await check_upload(app_sessions, fakes.storage, request) == "ready"
+    assert (
+        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) == "ready"
+    )
     assert await status(app_sessions, request) == ("ready", clean_size(fakes, request))
     # The checked version moved to the file's own key; the upload key is gone.
     assert set(fakes.storage.objects) == {
@@ -305,7 +326,7 @@ async def test_other_members_cannot_complete_or_download_someone_elses_file(
     assert fakes.queue.queued == []
     response = await complete(api, team, team.member, upload["file_id"])
     assert response.status_code == 202
-    await check_upload(app_sessions, fakes.storage, fakes.queue.queued[0])
+    await check_upload(app_sessions, fakes.storage, fakes.queue.queued[0], attempts=fakes.attempts)
     for who in (team.other, team.owner, team.viewer):
         response = await api.call("GET", f"{team.path}/files/{upload['file_id']}/url", who)
         assert codes(response) == [(404, "file_not_found")]
@@ -317,7 +338,7 @@ async def test_a_file_is_not_found_through_another_workspace(
     api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
 ) -> None:
     request = await uploaded(api, team, fakes, team.member)
-    await check_upload(app_sessions, fakes.storage, request)
+    await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts)
     other = (await api.ok("POST", "/workspaces", team.member, {"name": "Mine"}))["id"]
     base = f"/workspaces/{other}"
     for method, path in (
@@ -348,8 +369,10 @@ async def test_completing_again_requeues_until_the_check_ran(
     again = await complete(api, team, team.member, str(request.file_id))
     assert again.status_code == 202
     assert fakes.queue.queued == [request, request]
-    assert await check_upload(app_sessions, fakes.storage, request) == "ready"
-    assert await check_upload(app_sessions, fakes.storage, request) is None
+    assert (
+        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) == "ready"
+    )
+    assert await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) is None
     late = await complete(api, team, team.member, str(request.file_id))
     assert codes(late) == [(409, "file_already_checked")]
 
@@ -410,7 +433,9 @@ async def test_good_images_become_ready(
     api: Api, team: Team, fakes: Fakes, app_sessions: Sessions, content_type: str
 ) -> None:
     request = await uploaded(api, team, fakes, team.member, content_type)
-    assert await check_upload(app_sessions, fakes.storage, request) == "ready"
+    assert (
+        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) == "ready"
+    )
     assert await status(app_sessions, request) == ("ready", clean_size(fakes, request))
     key = f"ws/{team.ws}/{request.file_id}"
     final = fakes.storage.objects[key]
@@ -456,7 +481,10 @@ async def test_files_that_are_not_what_they_claim_are_quarantined(
     request = await uploaded(
         api, team, fakes, team.member, content_type, data=data, stored_type=stored_type
     )
-    assert await check_upload(app_sessions, fakes.storage, request) == "quarantined"
+    assert (
+        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts)
+        == "quarantined"
+    )
     assert await status(app_sessions, request) == ("quarantined", len(data))
     assert fakes.storage.objects == {}
     url = f"{team.path}/files/{request.file_id}/url"
@@ -469,12 +497,18 @@ async def test_a_larger_or_missing_object_is_quarantined(
     larger = await uploaded(api, team, fakes, team.member)
     key = f"uploads/ws/{team.ws}/{larger.file_id}"
     fakes.storage.put(key, PNG + b"\x00", "image/png")
-    assert await check_upload(app_sessions, fakes.storage, larger) == "quarantined"
+    assert (
+        await check_upload(app_sessions, fakes.storage, larger, attempts=fakes.attempts)
+        == "quarantined"
+    )
     assert key not in fakes.storage.objects
 
     missing = await uploaded(api, team, fakes, team.member)
     fakes.storage.objects.clear()
-    assert await check_upload(app_sessions, fakes.storage, missing) == "quarantined"
+    assert (
+        await check_upload(app_sessions, fakes.storage, missing, attempts=fakes.attempts)
+        == "quarantined"
+    )
     assert await status(app_sessions, missing) == ("quarantined", None)
 
 
@@ -484,10 +518,12 @@ async def test_storage_errors_leave_the_file_uploaded_for_a_retry(
     request = await uploaded(api, team, fakes, team.member)
     fakes.storage.failing = True
     with pytest.raises(StorageError):
-        await check_upload(app_sessions, fakes.storage, request)
+        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts)
     assert await status(app_sessions, request) == ("uploaded", None)
     fakes.storage.failing = False
-    assert await check_upload(app_sessions, fakes.storage, request) == "ready"
+    assert (
+        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) == "ready"
+    )
 
 
 async def test_bytes_replaced_after_the_copy_are_never_checked_or_served(
@@ -495,7 +531,9 @@ async def test_bytes_replaced_after_the_copy_are_never_checked_or_served(
 ) -> None:
     request = await uploaded(api, team, fakes, team.member)
     fakes.storage.replace_after_copy = b"<html>not an image</html>"
-    assert await check_upload(app_sessions, fakes.storage, request) == "ready"
+    assert (
+        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) == "ready"
+    )
     assert await status(app_sessions, request) == ("ready", clean_size(fakes, request))
     # What was checked and is served is (a clean copy of) the copy; the replaced
     # upload is gone.
@@ -515,7 +553,7 @@ async def test_a_member_made_viewer_can_neither_complete_nor_be_checked(
     response = await complete(api, team, team.member, upload["file_id"])
     assert codes(response) == [(404, "file_not_found")]
 
-    assert await check_upload(app_sessions, fakes.storage, checked) is None
+    assert await check_upload(app_sessions, fakes.storage, checked, attempts=fakes.attempts) is None
     assert await status(app_sessions, checked) == ("uploaded", None)
     assert f"ws/{team.ws}/{checked.file_id}" not in fakes.storage.objects
     assert f"uploads/ws/{team.ws}/{checked.file_id}" not in fakes.storage.objects
@@ -530,7 +568,7 @@ async def test_a_removed_uploader_has_the_upload_left_unchecked(
     assert removed.status_code == 204, removed.text
     # They can no longer read the file row, so nothing is copied or recorded; the
     # posted bytes are never served and expire under the bucket's lifecycle rule.
-    assert await check_upload(app_sessions, fakes.storage, request) is None
+    assert await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) is None
     async with seed.connect() as conn:
         found = await conn.execute(
             text("SELECT status FROM qrza.files WHERE id = :id"), {"id": request.file_id}
@@ -548,7 +586,9 @@ async def test_a_check_for_another_user_or_workspace_does_nothing(
         CheckRequest(request.file_id, team.other.id, request.workspace_id),
         CheckRequest(request.file_id, request.user_id, uuid.uuid4()),
     ):
-        assert await check_upload(app_sessions, fakes.storage, forged) is None
+        assert (
+            await check_upload(app_sessions, fakes.storage, forged, attempts=fakes.attempts) is None
+        )
     assert await status(app_sessions, request) == ("uploaded", None)
 
 
@@ -579,7 +619,9 @@ async def test_a_workspace_holds_at_most_its_storage_quota(
     # Two uploaders share the quota: one file each is counted while it is pending...
     pending = await request_upload(api, team, team.member, ask())
     checked = await uploaded(api, team, fakes, team.other)
-    assert await check_upload(app_sessions, fakes.storage, checked) == "ready"
+    assert (
+        await check_upload(app_sessions, fakes.storage, checked, attempts=fakes.attempts) == "ready"
+    )
     # ...and the last one that fits exactly is still accepted.
     last = await request_upload(api, team, team.member, ask())
     for who in (team.member, team.other, team.owner):
@@ -599,7 +641,10 @@ async def test_a_workspace_holds_at_most_its_storage_quota(
     )
     # (a WEBP sent as a PNG: wrong signature, and small enough to fit)
     bad = await uploaded(api, team, fakes, team.member, data=WEBP, stored_type="image/png")
-    assert await check_upload(app_sessions, fakes.storage, bad) == "quarantined"
+    assert (
+        await check_upload(app_sessions, fakes.storage, bad, attempts=fakes.attempts)
+        == "quarantined"
+    )
     await request_upload(api, team, team.member, ask())
 
 
@@ -623,7 +668,10 @@ async def test_an_upload_that_does_not_fit_is_never_copied(
     request = await uploaded(api, team, fakes, team.member)
     data, stored_type = posted
     fakes.storage.put(f"uploads/ws/{team.ws}/{request.file_id}", data, stored_type)
-    assert await check_upload(app_sessions, fakes.storage, request) == "quarantined"
+    assert (
+        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts)
+        == "quarantined"
+    )
     assert fakes.storage.copies == []
     assert fakes.storage.objects == {}
     assert await status(app_sessions, request) == ("quarantined", len(data))
@@ -642,11 +690,14 @@ async def test_bytes_posted_between_the_read_and_the_copy_are_not_copied(
 
     fakes.storage.after_head = repost
     with pytest.raises(StorageError, match="PreconditionFailed"):
-        await check_upload(app_sessions, fakes.storage, request)
+        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts)
     assert fakes.storage.copies == []
     assert await status(app_sessions, request) == ("uploaded", None)
     # The retry reads what is there now, and refuses it.
-    assert await check_upload(app_sessions, fakes.storage, request) == "quarantined"
+    assert (
+        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts)
+        == "quarantined"
+    )
     assert fakes.storage.objects == {}
 
 
@@ -664,11 +715,15 @@ async def test_two_checks_of_one_file_run_one_after_the_other(
         assert release.wait(10)
 
     fakes.storage.after_copy = hold
-    first = asyncio.create_task(check_upload(app_sessions, fakes.storage, request))
+    first = asyncio.create_task(
+        check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts)
+    )
     assert await to_thread.run_sync(copied.wait, 10)
     # A second check of the same file (a retry, or a re-queued one) starts now,
     # and the uploader posts other bytes while the window is still open.
-    second = asyncio.create_task(check_upload(app_sessions, fakes.storage, request))
+    second = asyncio.create_task(
+        check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts)
+    )
     await asyncio.sleep(0.5)
     assert not second.done()
     fakes.storage.put(source, b"<html>not an image</html>", "image/png")
@@ -686,7 +741,10 @@ async def test_a_clean_copy_larger_than_declared_is_quarantined(
 ) -> None:
     request = await uploaded(api, team, fakes, team.member)
     monkeypatch.setattr(uploads, "MAX_FILE_BYTES", 100)  # nothing re-encodes that small
-    assert await check_upload(app_sessions, fakes.storage, request) == "quarantined"
+    assert (
+        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts)
+        == "quarantined"
+    )
     assert fakes.storage.objects == {}
 
 
@@ -700,7 +758,7 @@ async def test_a_failure_after_the_copy_leaves_no_copy_behind(
 
     monkeypatch.setattr(fakes.storage, "put", failing)
     with pytest.raises(StorageError):
-        await check_upload(app_sessions, fakes.storage, request)
+        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts)
     # Only the upload is left, for the retry; the file is still unserved.
     assert set(fakes.storage.objects) == {f"uploads/ws/{team.ws}/{request.file_id}"}
     assert await status(app_sessions, request) == ("uploaded", None)
@@ -714,3 +772,31 @@ async def test_a_check_given_up_quarantines_the_file(
     assert await status(app_sessions, request) == ("quarantined", None)
     assert fakes.storage.objects == {}
     assert await quarantine_upload(app_sessions, fakes.storage, request) is False
+
+
+async def test_a_check_redelivered_after_dying_mid_decode_quarantines_without_decoding(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = await uploaded(api, team, fakes, team.member)
+    fakes.attempts.marked.add(request.file_id)  # the last check was killed decoding
+
+    def never(*_: object) -> None:
+        raise AssertionError("decoded again")
+
+    monkeypatch.setattr(uploads, "clean_image", never)
+    with capture_logs() as logs:
+        outcome = await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts)
+    assert outcome == "quarantined"
+    assert fakes.storage.objects == {}
+    assert "upload_check_died_decoding" in [e["event"] for e in logs]
+
+
+async def test_a_finished_decode_clears_its_mark(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
+) -> None:
+    request = await uploaded(api, team, fakes, team.member)
+    assert (
+        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) == "ready"
+    )
+    assert fakes.attempts.begun == [request.file_id]
+    assert fakes.attempts.marked == set()

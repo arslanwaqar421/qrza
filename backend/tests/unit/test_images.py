@@ -8,7 +8,12 @@ import pytest
 from PIL import Image, ImageOps
 
 from qrza.modules.attachments.domain.files import MAX_FILE_BYTES as MAX
-from qrza.modules.attachments.domain.images import MAX_PIXELS, clean_image, thumbnail_key
+from qrza.modules.attachments.domain.images import (
+    MAX_JPEG_SCANS,
+    MAX_PIXELS,
+    clean_image,
+    thumbnail_key,
+)
 
 from ..images import FORMATS, SECRET, image_bytes, opened
 
@@ -99,3 +104,12 @@ def test_a_clean_copy_that_will_not_fit_is_made_smaller_or_refused() -> None:
     assert clean_image(original, "image/jpeg", 100) is None
     png = image_bytes("image/png")
     assert clean_image(png, "image/png", 100) is None  # lossless: no smaller try
+
+
+def test_a_jpeg_with_too_many_scans_is_refused_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    def never(*_: object, **__: object) -> None:
+        raise AssertionError("decoded")
+
+    monkeypatch.setattr(Image, "open", never)
+    data = image_bytes("image/jpeg")
+    assert clean_image(data + b"\xff\xda" * (MAX_JPEG_SCANS + 1), "image/jpeg", MAX) is None

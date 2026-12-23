@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from botocore.exceptions import ClientError
 from celery.exceptions import Retry, SoftTimeLimitExceeded
+from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, ProgrammingError
 from structlog.testing import capture_logs
 
@@ -470,3 +471,32 @@ def test_a_check_that_runs_out_of_time_quarantines_the_file_without_a_retry(
     assert [r.file_id for r in quarantined] == [uuid.UUID(KWARGS["file_id"])]
     assert asked == []
     assert [e["event"] for e in logs] == ["upload_check_timed_out"]
+
+
+def test_the_decode_mark_is_set_once_and_cleared(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Marks:
+        def __init__(self) -> None:
+            self.keys: dict[str, int] = {}
+
+        def set(self, key: str, value: str, *, nx: bool, ex: int) -> bool:
+            if nx and key in self.keys:
+                return False
+            self.keys[key] = ex
+            return True
+
+        def delete(self, key: str) -> None:
+            self.keys.pop(key, None)
+
+    marks = Marks()
+    monkeypatch.setattr(worker, "_marks", lambda: marks)
+    attempts = worker.RedisDecodeAttempts()
+    file_id = uuid.uuid4()
+    assert attempts.begin(file_id) is True
+    assert marks.keys == {f"qrza:file-check:decoding:{file_id}": 86400}
+    assert attempts.begin(file_id) is False  # a check died decoding it
+    attempts.end(file_id)
+    assert marks.keys == {}
+
+
+def test_the_check_retries_when_the_decode_mark_cannot_be_set() -> None:
+    assert worker._check_retryable(RedisConnectionError("down"))

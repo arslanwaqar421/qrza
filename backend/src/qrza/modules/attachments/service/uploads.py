@@ -65,7 +65,7 @@ from qrza.modules.attachments.domain.files import (
     upload_key,
     verdict,
 )
-from qrza.modules.attachments.domain.images import clean_image, thumbnail_key
+from qrza.modules.attachments.domain.images import CleanImage, clean_image, thumbnail_key
 from qrza.modules.attachments.repo import files as repo
 from qrza.modules.groups.public import oversight_reading
 from qrza.modules.tenancy.public import WorkspaceScope
@@ -101,6 +101,21 @@ class CheckRequest:
     file_id: uuid.UUID
     user_id: uuid.UUID
     workspace_id: uuid.UUID
+
+
+class DecodeAttempts(Protocol):
+    """Marks a file whose image is being decoded, outside the check's transaction.
+
+    A decode that never ends (a crafted image) is stopped only by the worker's
+    hard time limit, which kills the process; the task is then delivered again.
+    The mark survives that, so the next check finds it and quarantines the file
+    without decoding it again."""
+
+    def begin(self, file_id: uuid.UUID) -> bool:
+        """Mark the file; False if it was marked already (a check died decoding it)."""
+
+    def end(self, file_id: uuid.UUID) -> None:
+        """The decode finished, either way."""
 
 
 class CheckQueue(Protocol):
@@ -212,7 +227,11 @@ async def _off_loop[T](call: Callable[[], T]) -> T:
 
 
 async def check_upload(
-    sessions: Sessions, storage: ObjectStorage, request: CheckRequest
+    sessions: Sessions,
+    storage: ObjectStorage,
+    request: CheckRequest,
+    *,
+    attempts: DecodeAttempts,
 ) -> str | None:
     """The worker's check of one uploaded file, as its uploader. Returns the new
     status, or None when there was nothing to check (not found, or not
@@ -229,7 +248,7 @@ async def check_upload(
         if row is None or row.status != "uploaded":
             return None
         allowed = await repo.caller_role(session) in _UPLOADERS
-        facts, sha256 = await _inspect(storage, row, allowed=allowed)
+        facts, sha256 = await _inspect(storage, attempts, row, allowed=allowed)
         ready = sha256 is not None
         moved = await repo.mark_checked(
             session, row.id, sha256=sha256, actual_size=_recorded(facts.size)
@@ -276,7 +295,7 @@ def _recorded(size: int | None) -> int | None:
 
 
 async def _inspect(
-    storage: ObjectStorage, row: repo.FileRow, *, allowed: bool
+    storage: ObjectStorage, attempts: DecodeAttempts, row: repo.FileRow, *, allowed: bool
 ) -> tuple[StoredFacts, bytes | None]:
     """Look at the uploaded object and decide. Unless the uploader may still
     upload, nothing is read. The posted object's size and type are read first,
@@ -322,7 +341,7 @@ async def _inspect(
             # The clean copy counts against the quota: it may not exceed what was
             # declared (never over 10 MB).
             limit = min(row.size_bytes, MAX_FILE_BYTES)
-            clean = await _off_loop(lambda: clean_image(data, row.content_type, limit))
+            clean = await _decode_once(attempts, row, data, limit)
         if clean is None:
             await _refuse(storage, source, target)
             return facts, None
@@ -336,6 +355,21 @@ async def _inspect(
             await _off_loop(lambda: storage.delete(thumbnail_key(target)))
         raise
     return replace(facts, size=len(clean.data)), clean.sha256
+
+
+async def _decode_once(
+    attempts: DecodeAttempts, row: repo.FileRow, data: bytes, limit: int
+) -> CleanImage | None:
+    """``clean_image``, unless an earlier check died decoding this file: then
+    None (quarantine), without decoding it again. The mark is cleared only once
+    the decode returned, so a check stopped midway (time limit, lost worker)
+    leaves it set."""
+    if not await _off_loop(lambda: attempts.begin(row.id)):
+        log.error("upload_check_died_decoding", file_id=str(row.id))
+        return None
+    clean = await _off_loop(lambda: clean_image(data, row.content_type, limit))
+    await _off_loop(lambda: attempts.end(row.id))
+    return clean
 
 
 async def _refuse(storage: ObjectStorage, source: str, target: str) -> None:
