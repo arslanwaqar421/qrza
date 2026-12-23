@@ -22,12 +22,11 @@ function cookies(response: Response): string[] {
   return response.headers.getSetCookie();
 }
 
-/** True when both temporary cookies are cleared. */
+/** True when the three temporary cookies are cleared. */
 function clearsOAuth(response: Response): boolean {
   const set = cookies(response);
-  return (
-    set.some((c) => /^qrza_oauth_state=;/.test(c) && /Max-Age=0/.test(c)) &&
-    set.some((c) => /^qrza_oauth_binding=;/.test(c) && /Max-Age=0/.test(c))
+  return ["state", "binding", "next"].every((name) =>
+    set.some((c) => c.startsWith(`qrza_oauth_${name}=;`) && /Max-Age=0/.test(c)),
   );
 }
 
@@ -56,6 +55,26 @@ describe("GET /api/session/google", () => {
       expect(cookie).toMatch(/SameSite=lax/i);
       expect(cookie).toMatch(/Max-Age=600/);
     }
+  });
+
+  it("keeps a safe ?next= in its own short-lived cookie, and drops an unsafe one", async () => {
+    mockApi(() => authorize(GOOGLE));
+    const kept = cookies(await start(request("/api/session/google?next=%2Finvite")));
+    const next = kept.find((c) => c.startsWith("qrza_oauth_next="));
+    expect(decodeURIComponent(next?.split(";")[0] ?? "")).toBe("qrza_oauth_next=/invite");
+    expect(next).toMatch(/HttpOnly/i);
+    expect(next).toMatch(/SameSite=lax/i);
+    expect(next).toMatch(/Max-Age=600/);
+    const dropped = cookies(await start(request("/api/session/google?next=%2F%2Fevil.example")));
+    expect(decodeURIComponent(dropped.find((c) => c.startsWith("qrza_oauth_next="))?.split(";")[0] ?? "")).toBe(
+      "qrza_oauth_next=/",
+    );
+  });
+
+  it("goes back to sign-in with ?next= kept when it cannot start", async () => {
+    mockApi(() => json(429, { code: "rate_limited" }));
+    const response = await start(request("/api/session/google?next=%2Finvite"));
+    expect(response.headers.get("location")).toBe("/sign-in?google=rate_limited&next=%2Finvite");
   });
 
   it.each([
@@ -94,6 +113,13 @@ describe("GET /api/session/google/callback", () => {
     expect(pending).toMatch(/Max-Age=120/);
     expect(clearsOAuth(response)).toBe(true);
     expect(response.headers.get("location")).not.toContain("access-2");
+  });
+
+  it("sends the browser back with the ?next= it started with", async () => {
+    mockApi(() => json(201, { ...PAIR, user: USER }));
+    const response = await back("the-code", STATE, { ...OAUTH_COOKIES, qrza_oauth_next: "/invite" });
+    expect(response.headers.get("location")).toBe("/sign-in?google=signed_in&next=%2Finvite");
+    expect(clearsOAuth(response)).toBe(true);
   });
 
   it.each([

@@ -83,7 +83,9 @@ export function SignInForm({ google = false }: { google?: boolean }) {
       {google && (
         <p>
           {/* A full page load: the server sends the browser on to Google. */}
-          <a href="/api/session/google">Continue with Google</a>
+          <a href={next === "/" ? "/api/session/google" : `/api/session/google?next=${encodeURIComponent(next)}`}>
+            Continue with Google
+          </a>
         </p>
       )}
       <p>

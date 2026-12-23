@@ -25,13 +25,13 @@ const EXPLAINED = new Set([
  * Where Google sends the browser back. Signs in only when the state matches
  * this browser's cookie, with the binding passed back to the API. The new
  * tokens wait in the pending cookie for the sign-in page to finish (see
- * lib/server/google). The state and binding cookies are always cleared.
+ * lib/server/google). The state, binding and next cookies are always cleared.
  */
 export async function GET(request: NextRequest): Promise<NextResponse> {
   const params = request.nextUrl.searchParams;
   const saved = readOAuthCookies(request);
   const finish = (outcome: string) => {
-    const response = backToSignIn(outcome);
+    const response = backToSignIn(outcome, saved.next);
     clearOAuthCookies(response);
     return response;
   };
@@ -62,7 +62,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   }
   const signedIn = await readSignIn(upstream);
   if (!signedIn) return finish("oauth_failed");
-  // Not yet the session's: see lib/server/google.
+  // Not yet the session's: see lib/server/google. If the sign-in page never
+  // finishes, the pending cookie expires but the API session it holds stays
+  // alive until its refresh token expires.
   const response = finish("signed_in");
   setPendingTokens(response, signedIn.pair);
   return response;

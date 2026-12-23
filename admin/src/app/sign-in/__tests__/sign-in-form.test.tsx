@@ -83,6 +83,14 @@ describe("SignInForm with Google", () => {
         .getByRole("link", { name: "Continue with Google" })
         .getAttribute("href"),
     ).toBe("/api/session/google");
+    cleanup();
+    search = "next=%2Finvite";
+    render(<SignInForm google />);
+    expect(
+      screen
+        .getByRole("link", { name: "Continue with Google" })
+        .getAttribute("href"),
+    ).toBe("/api/session/google?next=%2Finvite");
   });
 
   it.each([

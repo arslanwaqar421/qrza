@@ -43,10 +43,7 @@ export async function readSignIn(upstream: Response): Promise<{ pair: TokenPair;
  */
 export async function revokeCurrent(request: NextRequest): Promise<void> {
   try {
-    const previous = await callAsUser(request, {
-      method: "POST",
-      path: "/auth/logout",
-    });
+    const previous = await callAsUser(request, { method: "POST", path: "/auth/logout" });
     await previous.response?.body?.cancel();
   } catch {
     // The old session's cookies are replaced anyway.
