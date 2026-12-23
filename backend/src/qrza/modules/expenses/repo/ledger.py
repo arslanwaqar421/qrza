@@ -365,11 +365,13 @@ async def live_debts(session: AsyncSession, expense_id: uuid.UUID) -> list[LiveD
 
 
 async def money_has_moved(session: AsyncSession, expense_id: uuid.UUID) -> bool:
-    """True when any debt of the expense was written off or has a completed or
-    pending settlement (the same test the database makes before a new revision)."""
+    """True when any live debt of the expense was written off or has a completed
+    or pending settlement (the same test the database makes before a new
+    revision). Superseded debts never carry money (migration 0048)."""
     result = await session.execute(
         text(
             "SELECT EXISTS (SELECT 1 FROM debts d WHERE d.expense_id = :e"
+            " AND d.status <> 'superseded'"
             " AND (d.status = 'written_off' OR EXISTS (SELECT 1 FROM settlements s"
             " WHERE s.debt_id = d.id AND s.status IN ('completed', 'pending'))))"
         ),
