@@ -352,6 +352,9 @@ class FakeCounters:
     def expire(self, key: str, seconds: int) -> None:
         self._ops.append(("expire", key, seconds))
 
+    def delete(self, key: str) -> None:
+        self.counts.pop(key, None)
+
     def execute(self) -> list[int | bool]:
         results: list[int | bool] = []
         for op, key, seconds in self._ops:
@@ -547,7 +550,7 @@ def test_a_check_killed_at_the_hard_limit_is_requeued_not_acked() -> None:
     assert task.acks_on_timeout is False
 
 
-def test_a_check_delivered_a_third_time_unretried_is_quarantined_without_work(
+def test_a_message_delivered_a_third_time_is_quarantined_without_work(
     monkeypatch: pytest.MonkeyPatch, counters: FakeCounters
 ) -> None:
     checked: list[CheckRequest] = []
@@ -562,15 +565,51 @@ def test_a_check_delivered_a_third_time_unretried_is_quarantined_without_work(
     monkeypatch.setattr(worker, "_check", check)
     monkeypatch.setattr(worker, "_quarantine", quarantine)
     task = celery_app.tasks["qrza.check_upload"]
-    # Twice killed at the hard limit (requeued, same retries), then a third time.
-    for _ in range(3):
-        with capture_logs() as logs:
-            assert task.apply(kwargs=KWARGS).state == "SUCCESS"
-    assert len(checked) == 2
+    key = "qrza:file-check:delivery:message-1:0"
+    counters.counts[key] = 2  # two deliveries of this message died mid-check
+    with capture_logs() as logs:
+        assert task.apply(kwargs=KWARGS, task_id="message-1").state == "SUCCESS"
+    assert checked == []
     assert quarantined == [REQUEST]
     assert [e["event"] for e in logs] == ["upload_check_kept_dying"]
-    key = f"qrza:file-check:delivery:{KWARGS['file_id']}:0"
     assert counters.ttls[key] == 86400
+
+
+def test_a_check_that_ends_in_its_process_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch, counters: FakeCounters
+) -> None:
+    async def check(request: CheckRequest) -> None:
+        return None
+
+    monkeypatch.setattr(worker, "_check", check)
+    task = celery_app.tasks["qrza.check_upload"]
+    for _ in range(3):
+        assert task.apply(kwargs=KWARGS, task_id="message-1").state == "SUCCESS"
+    assert counters.counts.get("qrza:file-check:delivery:message-1:0") is None
+
+
+def test_checks_queued_separately_that_fail_are_never_quarantined(
+    monkeypatch: pytest.MonkeyPatch, counters: FakeCounters
+) -> None:
+    attempts: list[CheckRequest] = []
+    quarantined: list[CheckRequest] = []
+
+    async def failing(request: CheckRequest) -> None:
+        attempts.append(request)
+        raise StorageError("SlowDown")
+
+    async def quarantine(request: CheckRequest) -> None:
+        quarantined.append(request)
+
+    monkeypatch.setattr(worker, "_check", failing)
+    monkeypatch.setattr(worker, "_quarantine", quarantine)
+    task = celery_app.tasks["qrza.check_upload"]
+    monkeypatch.setattr(task, "retry", lambda **options: Retry())
+    for _ in range(3):  # completing again queues a new check (all at retries 0)
+        task.apply(kwargs=KWARGS)
+    assert len(attempts) == 3
+    assert quarantined == []
+    assert counters.counts == {}
 
 
 def test_a_retried_check_starts_a_new_count(
@@ -582,9 +621,9 @@ def test_a_retried_check_starts_a_new_count(
         checked.append(request)
 
     monkeypatch.setattr(worker, "_check", check)
-    counters.counts[f"qrza:file-check:delivery:{KWARGS['file_id']}:0"] = 5
+    counters.counts["qrza:file-check:delivery:message-1:0"] = 5
     task = celery_app.tasks["qrza.check_upload"]
-    assert task.apply(kwargs=KWARGS, retries=1).state == "SUCCESS"
+    assert task.apply(kwargs=KWARGS, task_id="message-1", retries=1).state == "SUCCESS"
     assert checked == [REQUEST]
 
 

@@ -376,22 +376,32 @@ class RedisDecodeAttempts:
         _marks().delete(_DECODE_PREFIX + str(file_id))
 
 
-# A check killed at the hard limit is requeued without a new ``retries`` value
-# (it may have been slow anywhere: copying, scanning, decoding). Deliveries are
-# counted per file and ``retries``; from the third of the same one, the file is
-# quarantined without doing any work again. ``self.retry()`` starts a new count.
+# A check killed at the hard limit is requeued as the same message, with the
+# same ``retries`` (it may have been slow anywhere: copying, scanning,
+# decoding). Deliveries of one message are counted per task id and ``retries``,
+# and the count is dropped whenever the check ends without its process dying.
+# From the third delivery of the same one, the file is quarantined without
+# doing any work again. A check queued again, or ``self.retry()``, starts anew.
 CHECK_MAX_DELIVERIES = 3
 _DELIVERY_PREFIX = "qrza:file-check:delivery:"
 
 
-def _delivery(file_id: str, retries: int) -> int:
-    """Which delivery of this check (file and retries) this is, from 1."""
-    key = f"{_DELIVERY_PREFIX}{file_id}:{retries}"
+def _delivery(delivery: str) -> int:
+    """Which delivery of this message (task id and retries) this is, from 1."""
+    key = _DELIVERY_PREFIX + delivery
     pipe = _marks().pipeline()
     pipe.incr(key)
     pipe.expire(key, DECODE_MARK_SECONDS)
     count, _ = pipe.execute()
     return int(count)
+
+
+def _delivered(delivery: str) -> None:
+    """The check ended in this process; a lost count only means one more try."""
+    try:
+        _marks().delete(_DELIVERY_PREFIX + delivery)
+    except (RedisError, OSError) as error:
+        log.warning("upload_check_count_not_cleared", error=type(error).__name__)
 
 
 async def _check(request: CheckRequest) -> None:
@@ -440,31 +450,36 @@ def check_uploaded_file(
     """
     request = CheckRequest(uuid.UUID(file_id), uuid.UUID(user_id), uuid.UUID(workspace_id))
     retries: int = self.request.retries
+    delivery = f"{self.request.id}:{retries}"
     try:
-        if _delivery(file_id, retries) >= CHECK_MAX_DELIVERIES:
-            log.error("upload_check_kept_dying", file_id=file_id, attempts=retries + 1)
+        try:
+            if _delivery(delivery) >= CHECK_MAX_DELIVERIES:
+                log.error("upload_check_kept_dying", file_id=file_id, attempts=retries + 1)
+                asyncio.run(_quarantine(request))
+                return
+            asyncio.run(_check(request))
+        except SoftTimeLimitExceeded:
+            log.error("upload_check_timed_out", file_id=file_id)
             asyncio.run(_quarantine(request))
             return
-        asyncio.run(_check(request))
-    except SoftTimeLimitExceeded:
-        log.error("upload_check_timed_out", file_id=file_id)
-        asyncio.run(_quarantine(request))
-        return
-    except Exception as error:
-        if not _check_retryable(error):
-            raise
-        reason = _reason(error)
-        if retries >= CHECK_MAX_RETRIES:
-            log.error("upload_check_gave_up", error=reason, attempts=retries + 1)
-            return
-        log.warning("upload_check_retrying", error=reason, attempt=retries + 1)
-        hidden: dict[str, Any] = {"argsrepr": "()", "kwargsrepr": "{...}"}
-        raise self.retry(
-            exc=error if isinstance(error, StorageError) else TransientCheckError(reason),
-            countdown=mail_retry_countdown(retries),
-            max_retries=CHECK_MAX_RETRIES,
-            **hidden,
-        ) from None
+        except Exception as error:
+            if not _check_retryable(error):
+                raise
+            reason = _reason(error)
+            if retries >= CHECK_MAX_RETRIES:
+                log.error("upload_check_gave_up", error=reason, attempts=retries + 1)
+                return
+            log.warning("upload_check_retrying", error=reason, attempt=retries + 1)
+            hidden: dict[str, Any] = {"argsrepr": "()", "kwargsrepr": "{...}"}
+            raise self.retry(
+                exc=error if isinstance(error, StorageError) else TransientCheckError(reason),
+                countdown=mail_retry_countdown(retries),
+                max_retries=CHECK_MAX_RETRIES,
+                **hidden,
+            ) from None
+    finally:
+        # Reached unless the process died: only deliveries that died are counted.
+        _delivered(delivery)
 
 
 # Serialization failure and deadlock: the transaction may pass when run again.
