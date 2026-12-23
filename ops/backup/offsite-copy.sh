@@ -25,13 +25,14 @@ if ! mountpoint -q "$QRZA_BACKUP_DIR"; then
   echo "the backup disk is not mounted at $QRZA_BACKUP_DIR" >&2
   exit 1
 fi
-if [ ! -f "$QRZA_BACKUP_DIR/backup/qrza/backup.info" ]; then
-  echo "no pgBackRest repository in $QRZA_BACKUP_DIR (backup/qrza/backup.info is missing)" >&2
+if [ ! -f "$QRZA_BACKUP_DIR/pgbackrest/backup/qrza/backup.info" ]; then
+  echo "no pgBackRest repository in $QRZA_BACKUP_DIR (pgbackrest/backup/qrza/backup.info is missing)" >&2
   exit 1
 fi
 
 # The bucket copy (bucket-copy.sh) goes along; a missing one would be wiped too.
-if [ ! -f "$QRZA_BACKUP_DIR/bucket/last-copy" ]; then
+if [ -L "$QRZA_BACKUP_DIR/bucket" ] || [ -L "$QRZA_BACKUP_DIR/bucket/last-copy" ] \
+  || [ ! -f "$QRZA_BACKUP_DIR/bucket/last-copy" ]; then
   echo "no bucket copy in $QRZA_BACKUP_DIR (bucket/last-copy is missing)" >&2
   exit 1
 fi
@@ -41,7 +42,7 @@ fi
 "$here/pgbackrest.sh" check
 "$here/pgbackrest.sh" info
 
-target="$QRZA_OFFSITE_DIR/pgbackrest"
+target="$QRZA_OFFSITE_DIR/qrza-backup"
 mkdir -p "$target"
 rsync -a --delete "$QRZA_BACKUP_DIR/" "$target/"
 sync

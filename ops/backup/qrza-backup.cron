@@ -9,7 +9,8 @@ QRZA_BUCKET_BACKUP_ENV=/etc/qrza/bucket-backup.env
 
 # Nightly full backup; pgBackRest then expires what is older than 14 days.
 30 2 * * * root cd /srv/qrza && ops/backup/pgbackrest.sh backup --type=full >>/var/log/qrza-backup.log 2>&1
-# Nightly copy of the bucket, after the database backup.
-30 3 * * * root cd /srv/qrza && ops/backup/bucket-copy.sh >>/var/log/qrza-backup.log 2>&1
+# Nightly copy of the bucket, after the database backup. The lock is shared with
+# the weekly off-site copy (docs/runbooks/backups.md), so the two never overlap.
+30 3 * * * root cd /srv/qrza && flock -n /run/lock/qrza-backup-copy.lock ops/backup/bucket-copy.sh >>/var/log/qrza-backup.log 2>&1
 # Daily check that WAL archiving still works.
 0 7 * * * root cd /srv/qrza && ops/backup/pgbackrest.sh check >>/var/log/qrza-backup.log 2>&1

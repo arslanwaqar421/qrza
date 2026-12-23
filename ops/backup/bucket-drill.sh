@@ -15,35 +15,43 @@ rclone_image="${QRZA_RCLONE_IMAGE:-rclone/rclone:1.69.3@sha256:1f497a86a6466395e
 rustfs_image="${QRZA_RUSTFS_IMAGE:-rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c}"
 name="qrza-bucket-drill-$$"
 network="$name-net"
+copy="$QRZA_BACKUP_DIR/bucket"
+# The drill's throwaway keys, passed in a root-only file, never in arguments.
+drill_env=$(mktemp)
 
 cleanup() {
   docker rm -f -v "$name" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
+  rm -f "$drill_env"
 }
 trap cleanup EXIT
 
-if [ ! -f "$QRZA_BACKUP_DIR/bucket/last-copy" ]; then
-  echo "no bucket copy in $QRZA_BACKUP_DIR (bucket/last-copy is missing)" >&2
+if [ -L "$copy" ] || [ -L "$copy/data" ] || [ -L "$copy/last-copy" ] || [ ! -f "$copy/last-copy" ]; then
+  echo "no bucket copy in $QRZA_BACKUP_DIR (bucket/last-copy is missing or a link)" >&2
   exit 1
 fi
-echo "bucket copy from $(cat "$QRZA_BACKUP_DIR/bucket/last-copy")"
+echo "bucket copy from $(head -c 64 "$copy/last-copy")"
 
-# Throwaway keys for the throwaway RustFS.
 key=$(openssl rand -hex 12)
 secret=$(openssl rand -hex 24)
+cat >"$drill_env" <<VARS
+RUSTFS_ACCESS_KEY=$key
+RUSTFS_SECRET_KEY=$secret
+RCLONE_CONFIG_DRILL_ACCESS_KEY_ID=$key
+RCLONE_CONFIG_DRILL_SECRET_ACCESS_KEY=$secret
+VARS
 docker network create --internal "$network" >/dev/null
-docker run -d --name "$name" --network "$network" \
-  -e RUSTFS_ACCESS_KEY="$key" -e RUSTFS_SECRET_KEY="$secret" \
+docker run -d --name "$name" --network "$network" --env-file "$drill_env" \
   -e RUSTFS_VOLUMES=/data -e RUSTFS_ADDRESS=0.0.0.0:9000 \
   "$rustfs_image" >/dev/null
 
+# As bucket/data's owner (bucket-copy.sh), the copy read-only.
 rclone() {
-  docker run --rm --network "$network" --user 70:70 \
-    --env-file "$QRZA_BUCKET_BACKUP_ENV" -e RCLONE_CONFIG=/dev/null \
+  docker run --rm --network "$network" --user 65532:65532 \
+    --env-file "$QRZA_BUCKET_BACKUP_ENV" --env-file "$drill_env" -e RCLONE_CONFIG=/dev/null \
     -e RCLONE_CONFIG_DRILL_TYPE=s3 -e RCLONE_CONFIG_DRILL_PROVIDER=Other \
     -e RCLONE_CONFIG_DRILL_ENDPOINT="http://$name:9000" \
-    -e RCLONE_CONFIG_DRILL_ACCESS_KEY_ID="$key" -e RCLONE_CONFIG_DRILL_SECRET_ACCESS_KEY="$secret" \
-    -v "$QRZA_BACKUP_DIR/bucket/data:/backup:ro" \
+    -v "$copy/data:/backup:ro" \
     "$rclone_image" "$@"
 }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Nightly copy of the RustFS bucket (attachments and exports, SAD 10.2) to the
-# backup disk, next to the pgBackRest repository, so the weekly off-site copy
-# takes both to the external drive.
+# Nightly copy of the RustFS bucket (attachments and exports, SAD 10.2) to
+# bucket/ on the backup disk, next to the pgBackRest repository in pgbackrest/,
+# so the weekly off-site copy takes both to the external drive.
 #
 #   QRZA_BACKUP_DIR=/srv/qrza-backup QRZA_BUCKET_BACKUP_ENV=/etc/qrza/bucket-backup.env \
 #     QRZA_COMPOSE="docker compose -f ..." ops/backup/bucket-copy.sh
@@ -19,6 +19,9 @@ set -euo pipefail
 read -r -a compose <<<"$QRZA_COMPOSE"
 keep_days=14
 copy="$QRZA_BACKUP_DIR/bucket"
+# rclone's own uid for bucket/data; bucket/ itself is root's, and neither is
+# mounted into postgres (which gets pgbackrest/ only).
+rclone_uid=65532
 
 rclone() {
   "${compose[@]}" run --rm --no-deps -T bucket-backup "$@"
@@ -30,12 +33,22 @@ if ! mountpoint -q "$QRZA_BACKUP_DIR"; then
   echo "the backup disk is not mounted at $QRZA_BACKUP_DIR" >&2
   exit 1
 fi
-install -d -o 70 -g 70 -m 0700 "$copy" "$copy/data"
+# Root writes here: refuse links that could point it elsewhere.
+for path in "$copy" "$copy/data" "$copy/last-copy"; do
+  if [ -L "$path" ]; then
+    echo "$path is a symbolic link; refusing to write through it" >&2
+    exit 1
+  fi
+done
+install -d -o root -g root -m 0700 "$copy"
+install -d -o "$rclone_uid" -g "$rclone_uid" -m 0700 "$copy/data"
 
 # A bucket that lists empty (a wrong bucket name, a fresh RustFS volume) would
-# empty the copy. Listing errors stop the script (set -e); an empty bucket is
-# refused once the copy holds anything.
-if [ -z "$(rclone lsf --max-depth 1 bucket:)" ]; then
+# empty the copy. The listing is its own command so that its errors (wrong keys,
+# RustFS down) stop the script under set -e; an empty bucket is refused once
+# the copy holds anything.
+listing=$(rclone lsf --max-depth 1 bucket:)
+if [ -z "$listing" ]; then
   if [ -n "$(find "$copy/data" -type f -print -quit)" ]; then
     echo "the bucket lists empty but its copy does not; refusing to empty the copy" >&2
     exit 1
@@ -59,5 +72,8 @@ for day in $(rclone lsf --dirs-only mirror:deleted 2>/dev/null || true); do
   fi
 done
 
-date -u +%Y-%m-%dT%H:%M:%SZ >"$copy/last-copy"
+# The marker goes through a new file in root's own directory, then a rename.
+marker=$(mktemp "$copy/.last-copy.XXXXXX")
+date -u +%Y-%m-%dT%H:%M:%SZ >"$marker"
+mv -T "$marker" "$copy/last-copy"
 echo "bucket copied to $copy"

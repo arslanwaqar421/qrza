@@ -36,17 +36,22 @@ Choices:
   contents are ciphertext on the disk and the drive. An object deleted or
   overwritten in the bucket is kept under `deleted/<date>` for 14 days, the same
   window as point-in-time recovery. rclone runs from an image pinned by digest.
-- `bucket-copy.sh` refuses to run when the backup disk is not mounted, and when the
-  bucket lists empty while the copy is not, so a wrong bucket name or a fresh RustFS
+- The disk is root's; PostgreSQL gets only `pgbackrest/`, and rclone only
+  `bucket/data`, so neither can redirect what root writes. `bucket-copy.sh` refuses
+  symbolic links in `bucket/`, and replaces its `last-copy` marker by a rename.
+- `bucket-copy.sh` refuses to run when the backup disk is not mounted, when the
+  bucket cannot be listed, and when the bucket lists empty while the copy is not, so a wrong bucket name or a fresh RustFS
   volume cannot empty the copy. `offsite-copy.sh` refuses when there is no bucket copy.
 - Nightly full backups keep restores simple (no differential chains) while the
   database is small. Revisit with differentials once a full backup takes too long.
 
 ## Setting up (once)
 
-1. Mount the second disk, for example at `/srv/qrza-backup`, in `/etc/fstab`, and
-   give it to uid 70 (postgres in the Alpine image): `chown 70:70 /srv/qrza-backup`,
-   `chmod 0700 /srv/qrza-backup`.
+1. Mount the second disk, for example at `/srv/qrza-backup`, in `/etc/fstab`. Keep
+   it root's, and give only the repository directory to uid 70 (postgres in the
+   Alpine image); PostgreSQL sees that directory alone, never the bucket copy:
+   `chown root:root /srv/qrza-backup`, `chmod 0700 /srv/qrza-backup`,
+   `install -d -o 70 -g 70 -m 0700 /srv/qrza-backup/pgbackrest`.
 2. Create the passphrase and its root-only env file:
    ```sh
    install -d -m 700 -o root -g root /etc/qrza
@@ -116,10 +121,10 @@ Choices:
 
 1. Plug in the external drive and mount it, for example at `/media/qrza-offsite`.
 2. Outside the nightly backup window, run
-   `QRZA_BACKUP_DIR=/srv/qrza-backup QRZA_OFFSITE_DIR=/media/qrza-offsite ops/backup/offsite-copy.sh`.
-   It checks the repository and the bucket copy first, copies both (the bucket copy
-   lands in `pgbackrest/bucket/` on the drive), records the time in `last-copy` and
-   unmounts the drive.
+   `QRZA_BACKUP_DIR=/srv/qrza-backup QRZA_OFFSITE_DIR=/media/qrza-offsite flock -n /run/lock/qrza-backup-copy.lock ops/backup/offsite-copy.sh`
+   (the lock is the nightly bucket copy's; if it is taken, wait and run it again).
+   It checks the repository and the bucket copy first, copies the whole backup disk
+   to `qrza-backup/` on the drive, records the time in `last-copy` and unmounts the drive.
 3. Take the drive off site. Use two drives in turn, so one is always away.
 
 ## Every month: restore drill

@@ -31,13 +31,13 @@ started=$(date +%s)
 # Restore with no network, the repository read-only and archiving off.
 docker run --rm --network none --user postgres \
   --env-file "$QRZA_PGBACKREST_ENV" \
-  -v "$QRZA_BACKUP_DIR:/var/lib/pgbackrest:ro" \
+  -v "$QRZA_BACKUP_DIR/pgbackrest:/var/lib/pgbackrest:ro" \
   -v "$volume:/var/lib/postgresql/data" \
   "$image" pgbackrest --stanza=qrza restore --archive-mode=off "$@"
 
 docker run -d --name "$name" --network none --user postgres \
   --env-file "$QRZA_PGBACKREST_ENV" \
-  -v "$QRZA_BACKUP_DIR:/var/lib/pgbackrest:ro" \
+  -v "$QRZA_BACKUP_DIR/pgbackrest:/var/lib/pgbackrest:ro" \
   -v "$volume:/var/lib/postgresql/data" \
   "$image" postgres -c archive_mode=off >/dev/null
 

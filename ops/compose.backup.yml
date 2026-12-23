@@ -6,7 +6,8 @@
 # Relative paths resolve against the first file's directory, the repository root.
 #
 # Host prerequisites (docs/runbooks/backups.md):
-#   QRZA_BACKUP_DIR         the second disk's mount point, owned by uid 70 (postgres in Alpine)
+#   QRZA_BACKUP_DIR         the second disk's mount point, owned by root; its pgbackrest/
+#                           belongs to uid 70 (postgres in Alpine) and is all postgres sees
 #   QRZA_PGBACKREST_ENV     root-only env file holding PGBACKREST_REPO1_CIPHER_PASS
 #   QRZA_BUCKET_BACKUP_ENV  root-only env file with the rclone remotes for the bucket copy
 
@@ -29,7 +30,7 @@ services:
       - -c
       - archive_timeout=300
     volumes:
-      - ${QRZA_BACKUP_DIR:?set QRZA_BACKUP_DIR to the backup disk mount point}:/var/lib/pgbackrest
+      - ${QRZA_BACKUP_DIR:?set QRZA_BACKUP_DIR to the backup disk mount point}/pgbackrest:/var/lib/pgbackrest
 
   # The nightly bucket copy (ops/backup/bucket-copy.sh); never started by `up`.
   bucket-backup:
@@ -37,8 +38,8 @@ services:
     # ops/backup/bucket-drill.sh.
     image: rclone/rclone:1.69.3@sha256:1f497a86a6466395e62a5886613a14b7b18809543566ef9fa35fa1371a7ecc0f
     profiles: [backup]
-    # The backup disk belongs to uid 70.
-    user: "70:70"
+    # bucket/data belongs to this uid (ops/backup/bucket-copy.sh).
+    user: "65532:65532"
     environment:
       # Every remote comes from the env file; there is no rclone.conf.
       RCLONE_CONFIG: /dev/null

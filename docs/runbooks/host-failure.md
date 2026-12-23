@@ -21,7 +21,9 @@ losing at most the last 5 minutes of writes (SAD 10.2).
    `/etc/qrza/pgbackrest.env` and `/etc/qrza/bucket-backup.env` (mode 0600, owner root).
 4. Mount the backup disk or the off-site drive. From the off-site drive, copy the
    repository (with the bucket copy in `bucket/`) to the new backup disk first
-   (`rsync -a /media/qrza-offsite/pgbackrest/ /srv/qrza-backup/`) so the drive itself stays untouched. Then `chown -R 70:70 /srv/qrza-backup`.
+   (`rsync -a /media/qrza-offsite/qrza-backup/ /srv/qrza-backup/`) so the drive itself
+   stays untouched. Then `chown root:root /srv/qrza-backup` and
+   `chown -R 70:70 /srv/qrza-backup/pgbackrest` (rsync keeps `bucket/`'s owners).
 5. Export `QRZA_BACKUP_DIR`, `QRZA_PGBACKREST_ENV`, `QRZA_BUCKET_BACKUP_ENV` and `QRZA_COMPOSE`
    ([conventions](README.md)), then build the image and check the repository reads:
    ```sh
