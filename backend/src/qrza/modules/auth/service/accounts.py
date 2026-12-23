@@ -19,10 +19,12 @@ from qrza.core.logging import get_logger
 from qrza.core.mail import AppLinks, Mailer
 from qrza.core.signing_keys import SigningKeys
 from qrza.modules.auth.domain.errors import (
+    AccountExistsLinkRequiredError,
     EmailTakenError,
     InvalidCredentialsError,
     InvalidRefreshTokenError,
     NotAuthenticatedError,
+    ProviderEmailNotVerifiedError,
     WrongCurrentPasswordError,
 )
 from qrza.modules.auth.domain.model import (
@@ -32,6 +34,7 @@ from qrza.modules.auth.domain.model import (
     TokenPair,
 )
 from qrza.modules.auth.repo import accounts as accounts_repo
+from qrza.modules.auth.repo import identities as identities_repo
 from qrza.modules.auth.repo import sessions as sessions_repo
 from qrza.modules.auth.repo import tokens as tokens_repo
 from qrza.modules.auth.repo.accounts import OwnProfile
@@ -166,6 +169,80 @@ async def login(
         signed_in, session_id = await _start_session(session, keys, client)
     log.info("login_succeeded", user_id=str(found.user_id), session_id=str(session_id))
     return signed_in
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderAccount:
+    """Who a provider says is signing in, from a verified ID token."""
+
+    provider: str
+    subject: str
+    email: str | None
+    email_verified: bool
+    display_name: str
+
+
+async def sign_in_with_provider(
+    sessions: Sessions, keys: SigningKeys, account: ProviderAccount, client: ClientInfo
+) -> tuple[SignedIn, bool]:
+    """Sign in the user linked to the provider subject, or create one (with its
+    personal workspace, the identity and the provider-verified email) when none
+    is. True when the user was created.
+
+    A verified provider email that already has an account is never merged
+    silently: AccountExistsLinkRequiredError. A new account needs an email the
+    provider verified. Two first sign-ins racing: the loser finds the winner's
+    user on its second pass."""
+    for attempt in range(2):
+        async with tenant_session(sessions, _context()) as session:
+            user_id = await identities_repo.owner(session, account.provider, account.subject)
+        if user_id is not None:
+            async with tenant_session(sessions, _context(user_id)) as session:
+                signed_in, session_id = await _start_session(session, keys, client)
+            log.info(
+                "provider_login_succeeded",
+                provider=account.provider,
+                user_id=str(user_id),
+                session_id=str(session_id),
+            )
+            return signed_in, False
+        if account.email is None or not account.email_verified:
+            raise ProviderEmailNotVerifiedError
+        async with tenant_session(sessions, _context()) as session:
+            existing = await accounts_repo.find_login(session, account.email)
+        if existing is not None:
+            log.info("provider_login_needs_link", provider=account.provider)
+            raise AccountExistsLinkRequiredError
+        user_id = uuid.uuid4()
+        try:
+            async with tenant_session(sessions, _context(user_id)) as session:
+                await accounts_repo.insert_user(
+                    session, user_id, account.email, None, account.display_name
+                )
+                await identities_repo.insert_identity(
+                    session, uuid.uuid4(), account.provider, account.subject, account.email
+                )
+                await accounts_repo.mark_email_verified(session)
+                await accounts_repo.insert_personal_workspace(
+                    session, uuid.uuid4(), PERSONAL_WORKSPACE_NAME
+                )
+                signed_in, session_id = await _start_session(session, keys, client)
+        except IntegrityError as error:
+            taken = db_constraint(error) in (
+                accounts_repo.EMAIL_TAKEN_CONSTRAINT,
+                identities_repo.IDENTITY_TAKEN_CONSTRAINT,
+            )
+            if not taken or attempt > 0:
+                raise
+            continue
+        log.info(
+            "provider_user_registered",
+            provider=account.provider,
+            user_id=str(user_id),
+            session_id=str(session_id),
+        )
+        return signed_in, True
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 async def _revoke_reused(sessions: Sessions, found: sessions_repo.RefreshLookup) -> None:

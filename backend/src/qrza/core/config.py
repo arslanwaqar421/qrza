@@ -226,6 +226,17 @@ class Settings(BaseSettings):
     # Only needed when the Expo project requires access tokens for push.
     expo_access_token: SecretStr | None = None
 
+    # Google sign-in. Comma-separated OAuth client IDs whose ID tokens the apps
+    # may send to POST /auth/oauth/google (the token's aud must be one of them).
+    # Empty: Google sign-in is off.
+    google_client_ids: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # The admin web's Authorization Code flow with PKCE: its OAuth client and the
+    # redirect URI registered with Google (the admin app's callback page). All
+    # three or none; the secret comes from the environment, never from code.
+    google_web_client_id: str | None = None
+    google_web_client_secret: SecretStr | None = None
+    google_web_redirect_uri: str | None = None
+
     @field_validator("smtp_host", "smtp_username", "smtp_from", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
@@ -276,7 +287,28 @@ class Settings(BaseSettings):
             raise ValueError("expo_push_url must not have a query, fragment or credentials")
         return value.strip()
 
-    @field_validator("cors_origins", "trusted_proxy_ips", mode="before")
+    @field_validator("google_web_client_id", "google_web_redirect_uri", mode="before")
+    @classmethod
+    def _blank_google_is_unset(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
+    @field_validator("google_web_redirect_uri")
+    @classmethod
+    def _valid_redirect_uri(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("google_web_redirect_uri must be an http(s) URL")
+        if parts.query or parts.fragment or parts.username or parts.password:
+            raise ValueError(
+                "google_web_redirect_uri must not have a query, fragment or credentials"
+            )
+        return value
+
+    @field_validator("cors_origins", "trusted_proxy_ips", "google_client_ids", mode="before")
     @classmethod
     def _split_list(cls, value: object) -> object:
         if isinstance(value, str):
@@ -468,6 +500,24 @@ class Settings(BaseSettings):
         local = self.environment in (Environment.LOCAL, Environment.TEST)
         if not local and urlsplit(self.expo_push_url).scheme != "https":
             raise ValueError(f"expo_push_url must be https in {self.environment}")
+        return self
+
+    @model_validator(mode="after")
+    def _google_web_settings_are_complete(self) -> "Settings":
+        given = (
+            self.google_web_client_id,
+            self.google_web_client_secret,
+            self.google_web_redirect_uri,
+        )
+        if any(value is None for value in given) and any(value is not None for value in given):
+            raise ValueError(
+                "google_web_client_id, google_web_client_secret and google_web_redirect_uri"
+                " go together"
+            )
+        local = self.environment in (Environment.LOCAL, Environment.TEST)
+        redirect = self.google_web_redirect_uri
+        if redirect is not None and not local and urlsplit(redirect).scheme != "https":
+            raise ValueError(f"google_web_redirect_uri must be https in {self.environment}")
         return self
 
     @model_validator(mode="after")
