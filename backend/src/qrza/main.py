@@ -19,10 +19,12 @@ from qrza.core.db import assert_role_respects_rls, create_engine, create_session
 from qrza.core.errors import UnhandledErrorMiddleware, register_error_handlers
 from qrza.core.logging import configure_logging, get_logger
 from qrza.core.mail import AppLinks, CeleryMailer, DisabledMailer, Mailer, celery_producer
+from qrza.core.metrics import MetricsMiddleware, track_pool
 from qrza.core.rate_limit import RateLimitHeadersMiddleware
 from qrza.core.request_id import RequestIdMiddleware
 from qrza.core.signing_keys import SigningKeys, generate_signing_keys, load_configured_keys
 from qrza.core.storage import S3ObjectStorage
+from qrza.core.telemetry import configure_errors
 from qrza.health.api import router as health_router
 from qrza.modules.attachments.public import CeleryCheckQueue
 from qrza.modules.attachments.public import router as attachments_router
@@ -71,6 +73,7 @@ def signing_keys(settings: Settings) -> SigningKeys:
 def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 - wires every module
     settings = settings or get_settings()
     configure_logging(settings)
+    configure_errors(settings)
     log = get_logger("qrza")
     keys = signing_keys(settings)
     if keys.ephemeral and settings.environment is Environment.LOCAL:
@@ -82,6 +85,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 - 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = create_engine(settings)
+        track_pool(engine)
         if settings.database_startup_check:
             role = await assert_role_respects_rls(engine)
             log.info("database_role_checked", role=role)
@@ -160,6 +164,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 - 
     # Outside UnhandledErrorMiddleware, so a 500 after a counted hit has them too.
     app.add_middleware(RateLimitHeadersMiddleware)
     app.add_middleware(RequestIdMiddleware)
+    # Outermost, so every answer is counted, a 413 or a 500 included.
+    app.add_middleware(MetricsMiddleware)
     register_error_handlers(app)
     app.state.signing_keys = keys
     app.state.payment_cipher = PaymentCipher(

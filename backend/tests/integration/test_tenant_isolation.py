@@ -207,6 +207,11 @@ DEFINER_EXECUTE = {
         "The recurring expense guard: whether the current workspace holds its most"
         " recurring expenses that have not ended; yes or no, nothing else."
     ),
+    "app.ledger_mismatches": (
+        "The nightly reconciliation, with no user in context only: per kind of check,"
+        " how many debts or revisions disagree with their ledger entries or totals and"
+        " a sample of their ids; no amounts or other columns."
+    ),
 }
 # Reports have no user and never sign anyone in.
 NOT_FOR_REPORTS = {
@@ -238,6 +243,7 @@ NOT_FOR_REPORTS = {
     "app.auth_identity_owner",
     "app.outbox_pending_recipients",
     "app.cleanup_workspaces",
+    "app.ledger_mismatches",
     "app.purge_read_notifications",
     "app.purge_abandoned_uploads",
     "app.purge_expired_exports",
