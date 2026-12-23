@@ -581,3 +581,34 @@ def test_local_runs_fall_back_to_the_public_payment_account_keys() -> None:
     assert settings.payment_account_index_key_bytes == base64.b64decode(
         LOCAL_PAYMENT_ACCOUNT_INDEX_KEY
     )
+
+
+def test_the_breach_check_is_off_locally_and_on_when_deployed() -> None:
+    assert not _local().breach_check_on
+    assert _local(breached_password_check=True).breach_check_on
+    assert _deployed(Environment.STAGING).breach_check_on
+    assert not _deployed(Environment.PRODUCTION, breached_password_check=False).breach_check_on
+    assert _local().pwned_passwords_url == "https://api.pwnedpasswords.com/range"
+    assert _local(pwned_passwords_url="http://mirror:8080/range/").pwned_passwords_url == (
+        "http://mirror:8080/range"
+    )
+
+
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+def test_the_breach_check_is_https_when_deployed(environment: Environment) -> None:
+    with pytest.raises(ValidationError, match="pwned_passwords_url must be https"):
+        _deployed(environment, pwned_passwords_url="http://mirror.internal/range")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ftp://mirror.example/range",
+        "https://",
+        "https://x.example/range?k=1",
+        "https://u:p@x.example",
+    ],
+)
+def test_the_breach_check_url_is_plain(url: str) -> None:
+    with pytest.raises(ValidationError, match="pwned_passwords_url"):
+        _local(pwned_passwords_url=url)

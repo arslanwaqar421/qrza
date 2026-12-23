@@ -19,6 +19,7 @@ from qrza.core.signing_keys import SigningKeys
 from qrza.modules.auth.domain.errors import NotAuthenticatedError
 from qrza.modules.auth.domain.model import AuthenticatedUser
 from qrza.modules.auth.service import accounts
+from qrza.modules.auth.service.breached import BreachedPasswords
 from qrza.modules.auth.service.passwords import PasswordWork
 
 
@@ -35,6 +36,11 @@ async def signing_keys(request: Request) -> SigningKeys:
 async def password_work(request: Request) -> PasswordWork:
     work: PasswordWork = request.app.state.password_work
     return work
+
+
+async def breached_passwords(request: Request) -> BreachedPasswords:
+    checker: BreachedPasswords = request.app.state.breached_passwords
+    return checker
 
 
 async def mailer(request: Request) -> Mailer:

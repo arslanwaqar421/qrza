@@ -26,7 +26,7 @@ from qrza.health.api import router as health_router
 from qrza.modules.attachments.public import CeleryCheckQueue
 from qrza.modules.attachments.public import router as attachments_router
 from qrza.modules.audit.public import router as audit_router
-from qrza.modules.auth.public import PasswordWork
+from qrza.modules.auth.public import NoBreachCheck, PasswordWork, PwnedPasswordsRange
 from qrza.modules.auth.public import router as auth_router
 from qrza.modules.comments.public import router as comments_router
 from qrza.modules.debts.http import router as debts_router
@@ -67,6 +67,37 @@ def signing_keys(settings: Settings) -> SigningKeys:
     return generate_signing_keys()
 
 
+def add_middleware(app: FastAPI, settings: Settings) -> None:
+    """The middleware stack; the last one added runs first."""
+    # Innermost, so it runs before any route reads or parses a body, and its 413
+    # still carries the CORS headers and the request id.
+    app.add_middleware(BodySizeLimitMiddleware, max_body_bytes=settings.max_request_body_bytes)
+    # Bearer tokens only, no cookies, so browsers never send credentials cross-site.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=[
+            "X-Request-ID",
+            "ETag",
+            UPDATE_HEADER,
+            "RateLimit-Limit",
+            "RateLimit-Remaining",
+            "RateLimit-Reset",
+            "Retry-After",
+        ],
+    )
+    # Inside RequestIdMiddleware, so a 500 carries the request id.
+    app.add_middleware(UnhandledErrorMiddleware)
+    # Outside UnhandledErrorMiddleware, so the client is on its log line too.
+    app.add_middleware(ClientVersionMiddleware, minimum_versions=settings.client_minimum_versions)
+    # Outside UnhandledErrorMiddleware, so a 500 after a counted hit has them too.
+    app.add_middleware(RateLimitHeadersMiddleware)
+    app.add_middleware(RequestIdMiddleware)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings)
@@ -105,6 +136,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.password_work = PasswordWork(
             settings.password_hash_concurrency, settings.password_hash_wait_seconds
         )
+        app.state.breached_passwords = (
+            PwnedPasswordsRange.from_settings(settings)
+            if settings.breach_check_on
+            else NoBreachCheck()
+        )
         app.state.mailer = mailer
         app.state.file_storage = S3ObjectStorage.from_settings(settings)
         app.state.upload_checks = CeleryCheckQueue(producer)
@@ -128,33 +164,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
     )
 
-    # Innermost, so it runs before any route reads or parses a body, and its 413
-    # still carries the CORS headers and the request id.
-    app.add_middleware(BodySizeLimitMiddleware, max_body_bytes=settings.max_request_body_bytes)
-    # Bearer tokens only, no cookies, so browsers never send credentials cross-site.
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.cors_origins,
-        allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
-        expose_headers=[
-            "X-Request-ID",
-            "ETag",
-            UPDATE_HEADER,
-            "RateLimit-Limit",
-            "RateLimit-Remaining",
-            "RateLimit-Reset",
-            "Retry-After",
-        ],
-    )
-    # Inside RequestIdMiddleware, so a 500 carries the request id.
-    app.add_middleware(UnhandledErrorMiddleware)
-    # Outside UnhandledErrorMiddleware, so the client is on its log line too.
-    app.add_middleware(ClientVersionMiddleware, minimum_versions=settings.client_minimum_versions)
-    # Outside UnhandledErrorMiddleware, so a 500 after a counted hit has them too.
-    app.add_middleware(RateLimitHeadersMiddleware)
-    app.add_middleware(RequestIdMiddleware)
+    add_middleware(app, settings)
     register_error_handlers(app)
     app.state.signing_keys = keys
     app.state.payment_cipher = PaymentCipher(

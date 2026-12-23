@@ -38,6 +38,7 @@ LOCAL_S3_SECRET_KEYS = frozenset({LOCAL_S3_SECRET_KEY, "qrza-local-secret"})
 # runs only: staging and production must set QRZA_APP_BASE_URL).
 LOCAL_APP_BASE_URL = "http://localhost:3000"
 EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
+PWNED_PASSWORDS_URL = "https://api.pwnedpasswords.com/range"
 # Keys for payment account numbers at rest (key id 1) and for their duplicate
 # check in local and test runs only: public, so staging and production refuse
 # them (32 bytes each, base64).
@@ -226,6 +227,13 @@ class Settings(BaseSettings):
     # Only needed when the Expo project requires access tokens for push.
     expo_access_token: SecretStr | None = None
 
+    # New passwords are checked against breached ones with the Pwned Passwords
+    # range API (only a 5-character SHA-1 prefix is sent). Unset: on in staging
+    # and production, off in local and test (no network there).
+    breached_password_check: bool | None = None
+    # The range API's base; a self-hosted mirror works too. https outside local and test.
+    pwned_passwords_url: str = PWNED_PASSWORDS_URL
+
     @field_validator("smtp_host", "smtp_username", "smtp_from", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
@@ -275,6 +283,17 @@ class Settings(BaseSettings):
         if parts.query or parts.fragment or parts.username or parts.password:
             raise ValueError("expo_push_url must not have a query, fragment or credentials")
         return value.strip()
+
+    @field_validator("pwned_passwords_url")
+    @classmethod
+    def _valid_pwned_passwords_url(cls, value: str) -> str:
+        value = value.strip().rstrip("/")
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("pwned_passwords_url must be an http(s) URL")
+        if parts.query or parts.fragment or parts.username or parts.password:
+            raise ValueError("pwned_passwords_url must not have a query, fragment or credentials")
+        return value
 
     @field_validator("cors_origins", "trusted_proxy_ips", mode="before")
     @classmethod
@@ -471,6 +490,13 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _breach_check_over_https(self) -> "Settings":
+        local = self.environment in (Environment.LOCAL, Environment.TEST)
+        if not local and urlsplit(self.pwned_passwords_url).scheme != "https":
+            raise ValueError(f"pwned_passwords_url must be https in {self.environment}")
+        return self
+
+    @model_validator(mode="after")
     def _storage_links_over_https(self) -> "Settings":
         local = self.environment in (Environment.LOCAL, Environment.TEST)
         if not local and urlsplit(self.s3_presign_url).scheme != "https":
@@ -489,6 +515,14 @@ class Settings(BaseSettings):
         """Whether the worker sends push notifications (QRZA_PUSH_ENABLED, else
         on only where deployed)."""
         return self.is_deployed if self.push_enabled is None else self.push_enabled
+
+    @property
+    def breach_check_on(self) -> bool:
+        """Whether new passwords are checked against breached ones
+        (QRZA_BREACHED_PASSWORD_CHECK, else on only where deployed)."""
+        if self.breached_password_check is None:
+            return self.is_deployed
+        return self.breached_password_check
 
     @property
     def smtp_port_or_default(self) -> int:

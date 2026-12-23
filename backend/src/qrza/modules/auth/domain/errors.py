@@ -34,5 +34,9 @@ class InvalidSingleUseTokenError(AuthError):
     """Unknown, expired or already used email verification or password reset token."""
 
 
+class BreachedPasswordError(AuthError):
+    """A new password that appears in known data breaches (API spec 2.4)."""
+
+
 class WrongCurrentPasswordError(AuthError):
     """The current password given to change it is wrong, or the account has none."""

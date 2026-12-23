@@ -29,7 +29,9 @@ from qrza.modules.auth.api.routes import (
     EMAIL_FLOW_PER_EMAIL_HOURLY,
     EMAIL_FLOW_PER_IP,
 )
+from qrza.modules.auth.domain.errors import BreachedPasswordError
 from qrza.modules.auth.service import tokens
+from qrza.modules.auth.service.breached import NoBreachCheck
 
 from .helpers import Sessions, make_user, run
 from .test_auth_api import PASSWORD, Api, execute, new_email, random_ip, scalar
@@ -579,3 +581,82 @@ async def test_a_token_cannot_be_extended_reused_or_rewritten(app_sessions: Sess
     await run(app_sessions, use, user=alice, hash=token_hash)
     with pytest.raises(DBAPIError, match="used once"):
         await run(app_sessions, unuse, user=alice, hash=token_hash)
+
+
+@dataclass
+class RefusingBreaches:
+    """Refuses one password as breached and records every check."""
+
+    breached: str
+    checked: list[str] = field(default_factory=list)
+
+    async def check(self, password: str) -> None:
+        self.checked.append(password)
+        if password == self.breached:
+            raise BreachedPasswordError
+
+
+BREACHED = "password1234"
+
+
+def refuse(api: MailApi) -> RefusingBreaches:
+    # The test settings have no network, so the app checks nothing by itself.
+    assert isinstance(api.app.state.breached_passwords, NoBreachCheck)
+    breaches = RefusingBreaches(BREACHED)
+    api.app.state.breached_passwords = breaches
+    return breaches
+
+
+def assert_breached(response: httpx2.Response) -> None:
+    assert response.status_code == 422
+    assert response.json()["code"] == "password_breached"
+    assert BREACHED not in response.text
+
+
+async def test_sign_up_refuses_a_breached_password_and_creates_no_account(
+    api: MailApi, seed: AsyncEngine
+) -> None:
+    breaches = refuse(api)
+    email = new_email()
+    response = await api.http.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": BREACHED, "display_name": "Ayesha"},
+    )
+    assert_breached(response)
+    assert await scalar(seed, "SELECT count(*) FROM qrza.users WHERE email = :e", e=email) == 0
+    assert api.mailer.to(email) == []
+    assert (await api.register(email))["user"]["email"] == email
+    assert breaches.checked == [BREACHED, PASSWORD]
+
+
+async def test_reset_refuses_a_breached_password_and_the_link_still_works(api: MailApi) -> None:
+    breaches = refuse(api)
+    email = new_email()
+    await api.register(email)
+    assert (await api.forgot(email)).status_code == 202
+    token = reset_token(api, email)
+    assert_breached(await api.reset(token, BREACHED))
+    assert (await api.login(email)).status_code == 200
+    assert (await api.reset(token)).status_code == 204
+    assert (await api.login(email, NEW_PASSWORD)).status_code == 200
+    assert breaches.checked[-2:] == [BREACHED, NEW_PASSWORD]
+
+
+async def test_change_refuses_a_breached_password_and_keeps_the_old_one(api: MailApi) -> None:
+    refuse(api)
+    email = new_email()
+    signed_in = await api.register(email)
+    headers = {"Authorization": f"Bearer {signed_in['access_token']}"}
+    response = await api.http.post(
+        "/api/v1/auth/password/change",
+        json={"current_password": PASSWORD, "new_password": BREACHED},
+        headers=headers,
+    )
+    assert_breached(response)
+    assert (await api.login(email)).status_code == 200
+    changed = await api.http.post(
+        "/api/v1/auth/password/change",
+        json={"current_password": PASSWORD, "new_password": NEW_PASSWORD},
+        headers=headers,
+    )
+    assert changed.status_code == 204

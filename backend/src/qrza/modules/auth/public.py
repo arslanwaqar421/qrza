@@ -14,13 +14,16 @@ from qrza.modules.auth.api.routes import router
 from qrza.modules.auth.domain.model import AuthenticatedUser
 from qrza.modules.auth.repo.accounts import OwnProfile
 from qrza.modules.auth.service.accounts import get_own_profile, signed_in_recently
+from qrza.modules.auth.service.breached import NoBreachCheck, PwnedPasswordsRange
 from qrza.modules.auth.service.passwords import PasswordWork
 
 __all__ = [
     "AuthenticatedUser",
     "CurrentUser",
+    "NoBreachCheck",
     "OwnProfile",
     "PasswordWork",
+    "PwnedPasswordsRange",
     "get_own_profile",
     "require_user",
     "router",

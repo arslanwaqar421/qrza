@@ -36,6 +36,7 @@ from qrza.core.signing_keys import SigningKeys, jwks
 from qrza.modules.auth.api.dependencies import (
     CurrentUser,
     app_links,
+    breached_passwords,
     client_info,
     client_ip,
     mailer,
@@ -57,6 +58,7 @@ from qrza.modules.auth.api.schemas import (
     VerifyEmailRequest,
 )
 from qrza.modules.auth.domain.errors import (
+    BreachedPasswordError,
     EmailTakenError,
     InvalidCredentialsError,
     InvalidRefreshTokenError,
@@ -67,6 +69,7 @@ from qrza.modules.auth.domain.errors import (
 )
 from qrza.modules.auth.domain.model import SignedIn, TokenPair
 from qrza.modules.auth.service import accounts, verification
+from qrza.modules.auth.service.breached import BreachedPasswords
 from qrza.modules.auth.service.passwords import PasswordWork
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -99,6 +102,7 @@ Keys = Annotated[SigningKeys, Depends(signing_keys)]
 Client = Annotated[accounts.ClientInfo, Depends(client_info)]
 ClientIp = Annotated[str, Depends(client_ip)]
 Work = Annotated[PasswordWork, Depends(password_work)]
+Breaches = Annotated[BreachedPasswords, Depends(breached_passwords)]
 Mail = Annotated[Mailer, Depends(mailer)]
 Links = Annotated[AppLinks, Depends(app_links)]
 
@@ -147,6 +151,14 @@ def _invalid_token() -> ApiError:
     return ApiError(410, "token_invalid", "This link is invalid or has expired.")
 
 
+def _breached() -> ApiError:
+    return ApiError(
+        422,
+        "password_breached",
+        "This password has appeared in a data breach, so it isn't safe to use. Choose another.",
+    )
+
+
 def _busy() -> ApiError:
     return ApiError(503, "service_unavailable", "Try again shortly.", headers={"Retry-After": "1"})
 
@@ -160,12 +172,17 @@ async def register(
     sessions: Sessions,
     keys: Keys,
     work: Work,
+    breaches: Breaches,
     client: Client,
     ip: ClientIp,
     mail: Mail,
     links: Links,
 ) -> SignInResponse:
     await enforce(_redis(request), [RateRule("register:ip", ip, REGISTER_PER_IP)])
+    try:
+        await breaches.check(body.password)
+    except BreachedPasswordError:
+        raise _breached() from None
     try:
         signed_in = await accounts.register(
             sessions,
@@ -351,9 +368,20 @@ async def forgot_password(
 
 @router.post("/password/reset", status_code=status.HTTP_204_NO_CONTENT)
 async def reset_password(
-    *, body: ResetPasswordRequest, request: Request, sessions: Sessions, work: Work, ip: ClientIp
+    *,
+    body: ResetPasswordRequest,
+    request: Request,
+    sessions: Sessions,
+    work: Work,
+    breaches: Breaches,
+    ip: ClientIp,
 ) -> Response:
     await enforce(_redis(request), [RateRule("reset:ip", ip, EMAIL_FLOW_PER_IP)])
+    # Before the token is used, so it still works with another password.
+    try:
+        await breaches.check(body.new_password)
+    except BreachedPasswordError:
+        raise _breached() from None
     try:
         await verification.reset_password(
             sessions, work, token=body.token, new_password=body.new_password
@@ -373,6 +401,7 @@ async def change_password(
     user: CurrentUser,
     sessions: Sessions,
     work: Work,
+    breaches: Breaches,
 ) -> Response:
     await enforce(
         _redis(request),
@@ -386,6 +415,10 @@ async def change_password(
             ),
         ],
     )
+    try:
+        await breaches.check(body.new_password)
+    except BreachedPasswordError:
+        raise _breached() from None
     try:
         await accounts.change_password(
             sessions,
