@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Activity } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { workspace } from "@/lib/client/__tests__/fixtures";
@@ -130,6 +131,55 @@ describe("WorkspaceInvite", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("no longer valid");
     expect(screen.queryByRole("button", { name: "Join the workspace" })).toBeNull();
     expect(window.sessionStorage.getItem(INVITATION_KEY)).toBeNull();
+  });
+
+  it("keeps an email invitation refused for this account, and lets the user sign out to use another", async () => {
+    window.sessionStorage.setItem(INVITATION_KEY, "tok_1");
+    mockFetch({
+      "/api/public/invitation-preview": () => Response.json({ ...PREVIEW, kind: "email" }),
+      ...signedIn,
+      "/api/bff/invitations/accept": () => Response.json({ code: "invitation_invalid" }, { status: 404 }),
+      "/api/session/logout": () => new Response(null, { status: 204 }),
+    });
+    render(<WorkspaceInvite />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Join the workspace" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("may be for another email address");
+    expect(screen.getByRole("button", { name: "Join the workspace" })).toBeTruthy();
+    expect(window.sessionStorage.getItem(INVITATION_KEY)).toBe("tok_1");
+    await user.click(screen.getByRole("button", { name: "Sign out to use another account" }));
+    expect(await screen.findByRole("link", { name: "Sign in" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(window.sessionStorage.getItem(INVITATION_KEY)).toBe("tok_1");
+  });
+
+  it("keeps the token when the preview fails for a passing reason, and tries again when shown again", async () => {
+    window.sessionStorage.setItem(INVITATION_KEY, "tok_1");
+    let busy = true;
+    mockFetch({
+      "/api/public/invitation-preview": () =>
+        busy ? Response.json({ code: "rate_limited" }, { status: 429 }) : Response.json(PREVIEW),
+      ...signedOut,
+    });
+    const { rerender } = render(
+      <Activity mode="visible">
+        <WorkspaceInvite />
+      </Activity>,
+    );
+    expect((await screen.findByRole("alert")).textContent).toBe("Too many attempts. Wait a minute and try again.");
+    expect(window.sessionStorage.getItem(INVITATION_KEY)).toBe("tok_1");
+    busy = false;
+    rerender(
+      <Activity mode="hidden">
+        <WorkspaceInvite />
+      </Activity>,
+    );
+    rerender(
+      <Activity mode="visible">
+        <WorkspaceInvite />
+      </Activity>,
+    );
+    expect(await screen.findByText(/Bilal invited you to join/)).toBeTruthy();
   });
 
   it("offers a new verification link when the API needs a verified email", async () => {

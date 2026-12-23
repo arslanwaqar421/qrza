@@ -10,6 +10,7 @@ import {
   describeError,
   publicCall,
   resendVerification,
+  signOut,
   type Account,
 } from "@/lib/client/api";
 import { localDate } from "@/lib/client/dates";
@@ -55,7 +56,8 @@ function forget(): void {
 type State =
   | { kind: "loading" }
   | { kind: "no-token" }
-  | { kind: "unusable"; message: string }
+  /** ``final``: the API said the invitation can't be used; anything else may pass. */
+  | { kind: "unusable"; message: string; final: boolean }
   | { kind: "open"; token: string; preview: InvitationPreview; account: Account | null }
   | { kind: "accepted"; workspace: Workspace }
   | { kind: "declined" };
@@ -68,8 +70,9 @@ async function open(token: string): Promise<State> {
   try {
     preview = await publicCall<InvitationPreview>("invitation-preview", { token });
   } catch (caught) {
-    if (caught instanceof ApiError && caught.code === "invitation_invalid") forget();
-    return { kind: "unusable", message: describeError(caught) };
+    const final = caught instanceof ApiError && caught.code === "invitation_invalid";
+    if (final) forget();
+    return { kind: "unusable", message: describeError(caught), final };
   }
   let account: Account | null = null;
   try {
@@ -88,6 +91,8 @@ export function WorkspaceInvite() {
   const [resent, setResent] = useState(false);
   // Only an email invitation needs a verified email; the API says so when it does.
   const [unverified, setUnverified] = useState(false);
+  // An email invitation refused while signed in: it may be for another address.
+  const [otherAccount, setOtherAccount] = useState(false);
   const token = useRef<string | null | undefined>(undefined);
   const finished = useRef(false);
 
@@ -104,7 +109,7 @@ export function WorkspaceInvite() {
     let cancelled = false;
     void (current ? open(current) : Promise.resolve<State>({ kind: "no-token" })).then((next) => {
       if (cancelled) return;
-      if (next.kind === "unusable") finished.current = true;
+      if (next.kind === "unusable" && next.final) finished.current = true;
       setState(next);
     });
     return () => {
@@ -116,25 +121,51 @@ export function WorkspaceInvite() {
     if (state.kind !== "open") return;
     setBusy(true);
     setError(null);
+    setOtherAccount(false);
+    const body = { token: state.token };
     try {
-      const joined = await api<Workspace | undefined>(`/invitations/${accept ? "accept" : "reject"}`, {
-        method: "POST",
-        body: { token: state.token },
-      });
+      let next: State;
+      if (accept) {
+        const workspace = await api<Workspace>("/invitations/accept", { method: "POST", body });
+        next = { kind: "accepted", workspace };
+      } else {
+        await api("/invitations/reject", { method: "POST", body });
+        next = { kind: "declined" };
+      }
       forget();
       finished.current = true;
-      setState(accept && joined ? { kind: "accepted", workspace: joined } : { kind: "declined" });
+      setState(next);
     } catch (caught) {
-      if (caught instanceof ApiError && caught.code === "invitation_invalid") {
+      if (caught instanceof ApiError && caught.code === "invitation_invalid" && state.preview.kind === "email") {
+        // The API gives the same answer when the invitation is for another
+        // email address, so the token is kept for signing in with that one.
+        setOtherAccount(true);
+      } else if (caught instanceof ApiError && caught.code === "invitation_invalid") {
         forget();
         finished.current = true;
-        setState({ kind: "unusable", message: describeError(caught) });
+        setState({ kind: "unusable", message: describeError(caught), final: true });
       } else if (caught instanceof ApiError && caught.status === 401) {
         setState({ ...state, account: null });
       } else {
         if (caught instanceof ApiError && caught.code === "email_unverified") setUnverified(true);
         setError(caught);
       }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function switchAccount() {
+    if (state.kind !== "open") return;
+    setBusy(true);
+    setError(null);
+    try {
+      await signOut();
+      setOtherAccount(false);
+      setUnverified(false);
+      setState({ ...state, account: null });
+    } catch (caught) {
+      setError(caught);
     } finally {
       setBusy(false);
     }
@@ -227,6 +258,17 @@ export function WorkspaceInvite() {
         <p role="alert" className="fail">
           {describeError(error)}
         </p>
+      )}
+      {account !== null && otherAccount && (
+        <>
+          <p role="alert" className="fail">
+            This invitation can&apos;t be used with this account. It may be for another email address: sign in
+            with the one it was sent to.
+          </p>
+          <button type="button" className="secondary" onClick={switchAccount} disabled={busy}>
+            Sign out to use another account
+          </button>
+        </>
       )}
       {account !== null &&
         unverified &&
