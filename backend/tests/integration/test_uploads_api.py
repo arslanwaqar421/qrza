@@ -21,7 +21,7 @@ from qrza.modules.attachments.api import routes
 from qrza.modules.attachments.public import CheckRequest, check_upload, quarantine_upload
 from qrza.modules.attachments.service import uploads
 
-from ..images import FORMATS, SECRET, image_bytes, opened
+from ..images import FORMATS, SECRET, image_bytes, low_quality_jpeg, opened, palette_png
 from .helpers import Sessions, run
 from .test_groups_api import Api, Person, Team, api, codes, team
 from .test_workspaces_api import execute
@@ -244,9 +244,7 @@ async def test_an_upload_is_requested_completed_checked_and_downloaded(
     assert fakes.queue.queued == [request]
     assert codes(await api.call("GET", url, team.member)) == [(409, "file_not_ready")]
 
-    assert (
-        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) == "ready"
-    )
+    assert await checked(app_sessions, fakes, request) == "ready"
     assert await status(app_sessions, request) == ("ready", clean_size(fakes, request))
     # The checked version moved to the file's own key; the upload key is gone.
     assert set(fakes.storage.objects) == {
@@ -369,9 +367,7 @@ async def test_completing_again_requeues_until_the_check_ran(
     again = await complete(api, team, team.member, str(request.file_id))
     assert again.status_code == 202
     assert fakes.queue.queued == [request, request]
-    assert (
-        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) == "ready"
-    )
+    assert await checked(app_sessions, fakes, request) == "ready"
     assert await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) is None
     late = await complete(api, team, team.member, str(request.file_id))
     assert codes(late) == [(409, "file_already_checked")]
@@ -433,9 +429,7 @@ async def test_good_images_become_ready(
     api: Api, team: Team, fakes: Fakes, app_sessions: Sessions, content_type: str
 ) -> None:
     request = await uploaded(api, team, fakes, team.member, content_type)
-    assert (
-        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) == "ready"
-    )
+    assert await checked(app_sessions, fakes, request) == "ready"
     assert await status(app_sessions, request) == ("ready", clean_size(fakes, request))
     key = f"ws/{team.ws}/{request.file_id}"
     final = fakes.storage.objects[key]
@@ -521,9 +515,7 @@ async def test_storage_errors_leave_the_file_uploaded_for_a_retry(
         await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts)
     assert await status(app_sessions, request) == ("uploaded", None)
     fakes.storage.failing = False
-    assert (
-        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) == "ready"
-    )
+    assert await checked(app_sessions, fakes, request) == "ready"
 
 
 async def test_bytes_replaced_after_the_copy_are_never_checked_or_served(
@@ -531,9 +523,7 @@ async def test_bytes_replaced_after_the_copy_are_never_checked_or_served(
 ) -> None:
     request = await uploaded(api, team, fakes, team.member)
     fakes.storage.replace_after_copy = b"<html>not an image</html>"
-    assert (
-        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) == "ready"
-    )
+    assert await checked(app_sessions, fakes, request) == "ready"
     assert await status(app_sessions, request) == ("ready", clean_size(fakes, request))
     # What was checked and is served is (a clean copy of) the copy; the replaced
     # upload is gone.
@@ -795,8 +785,44 @@ async def test_a_finished_decode_clears_its_mark(
     api: Api, team: Team, fakes: Fakes, app_sessions: Sessions
 ) -> None:
     request = await uploaded(api, team, fakes, team.member)
-    assert (
-        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) == "ready"
-    )
+    assert await checked(app_sessions, fakes, request) == "ready"
     assert fakes.attempts.begun == [request.file_id]
     assert fakes.attempts.marked == set()
+
+
+@pytest.mark.parametrize(
+    ("content_type", "data"),
+    [("image/png", palette_png()), ("image/jpeg", low_quality_jpeg())],
+)
+async def test_ordinary_images_become_ready_at_their_exact_declared_size(
+    api: Api,
+    team: Team,
+    fakes: Fakes,
+    app_sessions: Sessions,
+    *,
+    content_type: str,
+    data: bytes,
+) -> None:
+    request = await uploaded(api, team, fakes, team.member, content_type, data=data)
+    assert await checked(app_sessions, fakes, request) == "ready"
+    # What is recorded (and counted) is the clean copy, larger or not.
+    assert await status(app_sessions, request) == ("ready", clean_size(fakes, request))
+
+
+async def test_a_clean_copy_that_puts_the_workspace_over_quota_is_quarantined(
+    api: Api, team: Team, fakes: Fakes, app_sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = low_quality_jpeg()  # its clean copy is larger
+    monkeypatch.setattr(uploads, "WORKSPACE_STORAGE_BYTES", len(data))
+    request = await uploaded(api, team, fakes, team.member, "image/jpeg", data=data)
+    with capture_logs() as logs:
+        assert (
+            await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts)
+            == "quarantined"
+        )
+    assert fakes.storage.objects == {}
+    assert "file_over_quota" in [e["event"] for e in logs]
+
+
+async def checked(app_sessions: Sessions, fakes: Fakes, request: CheckRequest) -> str | None:
+    return await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts)

@@ -249,6 +249,10 @@ async def check_upload(
             return None
         allowed = await repo.caller_role(session) in _UPLOADERS
         facts, sha256 = await _inspect(storage, attempts, row, allowed=allowed)
+        if sha256 is not None and not await _within_quota(session, row, facts.size):
+            log.warning("file_over_quota", file_id=str(row.id))
+            await _refuse(storage, upload_key(row.object_key), row.object_key)
+            sha256 = None
         ready = sha256 is not None
         moved = await repo.mark_checked(
             session, row.id, sha256=sha256, actual_size=_recorded(facts.size)
@@ -265,6 +269,18 @@ async def check_upload(
         log.info("file_checked", file_id=str(row.id), status=status)
         return status
     return None
+
+
+async def _within_quota(session: AsyncSession, row: repo.FileRow, size: int | None) -> bool:
+    """Whether the workspace stays within its quota with the clean copy's size in
+    place of what was declared. The quota already counts the declared size, so
+    only a copy that grew can overrun it; checked under the same lock as new
+    upload requests."""
+    if size is None or size <= row.size_bytes:
+        return True
+    await repo.lock_workspace_uploads(session)
+    held = await repo.workspace_bytes(session) - row.size_bytes + size
+    return held <= WORKSPACE_STORAGE_BYTES
 
 
 async def quarantine_upload(
@@ -306,8 +322,9 @@ async def _inspect(
     passes is then re-encoded (``clean_image``: no EXIF, GPS or other metadata)
     and written back over itself with its thumbnail, so only clean bytes are
     ever served; the SHA-256 of those bytes is returned (None: refused), and
-    ``size`` becomes the clean copy's (its thumbnail, at most 512 px, is not
-    counted). A
+    ``size`` becomes the clean copy's, which may be larger than declared (at most
+    10 MB; the caller checks the quota) and is what is recorded and counted. Its
+    thumbnail, at most 512 px, is not counted. A
     refused file has its objects deleted before the verdict is recorded, so if
     recording fails the retry finds no object and quarantines the file again."""
     source = upload_key(row.object_key)
@@ -338,10 +355,9 @@ async def _inspect(
         if stored is not None and verdict(row.content_type, row.size_bytes, facts):
             size = stored.size
             data = await _off_loop(lambda: storage.read_prefix(target, size))
-            # The clean copy counts against the quota: it may not exceed what was
-            # declared (never over 10 MB).
-            limit = min(row.size_bytes, MAX_FILE_BYTES)
-            clean = await _decode_once(attempts, row, data, limit)
+            # Re-encoding can grow a file; the clean copy is held to the file
+            # limit here and to the workspace quota once its size is known.
+            clean = await _decode_once(attempts, row, data, MAX_FILE_BYTES)
         if clean is None:
             await _refuse(storage, source, target)
             return facts, None

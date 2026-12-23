@@ -405,6 +405,10 @@ async def _quarantine(request: CheckRequest) -> None:
     max_retries=CHECK_MAX_RETRIES,
     soft_time_limit=CHECK_SOFT_TIME_LIMIT,
     time_limit=CHECK_TIME_LIMIT,
+    # A hard time limit kills the process mid-check; the message is then
+    # requeued, not acked, so the redelivered check finds the decode mark and
+    # quarantines the file (and deletes its copy). Failures are still acked.
+    acks_on_timeout=False,
     ignore_result=True,
 )
 def check_uploaded_file(

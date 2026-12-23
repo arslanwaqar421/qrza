@@ -30,7 +30,7 @@ MAX_JPEG_SCANS = 100
 _JPEG_SOS = b"\xff\xda"
 
 # Lossy formats are tried at these qualities, best first, until the clean copy
-# fits in what the upload declared (what the quota counted for it).
+# fits in ``max_bytes``.
 QUALITIES = (90, 80, 70)
 
 # Declared type -> Pillow's format name.
@@ -49,26 +49,33 @@ def thumbnail_key(object_key: str) -> str:
     return f"thumbs/{object_key}"
 
 
-def _encode(image: Image.Image, fmt: str, quality: int = QUALITIES[0]) -> bytes:
+def _encode(
+    image: Image.Image, fmt: str, quality: int = QUALITIES[0], transparency: object = None
+) -> bytes:
     out = io.BytesIO()
     if fmt == "PNG":
-        image.save(out, format=fmt, optimize=True)
+        # Transparency is pixel data (which colour, or which palette entries, are
+        # see-through), not metadata, so it is written back.
+        extra = {} if transparency is None else {"transparency": transparency}
+        image.save(out, format=fmt, optimize=True, **extra)
     else:
         image.save(out, format=fmt, quality=quality)
     return out.getvalue()
 
 
-def _fitting(image: Image.Image, fmt: str, max_bytes: int) -> bytes | None:
+def _fitting(image: Image.Image, fmt: str, max_bytes: int, transparency: object) -> bytes | None:
     for quality in QUALITIES if fmt != "PNG" else QUALITIES[:1]:
-        data = _encode(image, fmt, quality)
+        data = _encode(image, fmt, quality, transparency)
         if len(data) <= max_bytes:
             return data
     return None
 
 
-def _decode(data: bytes, fmt: str) -> Image.Image | None:
-    """The picture upright, in a mode the format writes, with no metadata; None
-    unless it is a ``fmt`` image of at most ``MAX_PIXELS``."""
+def _decode(data: bytes, fmt: str) -> tuple[Image.Image, object] | None:
+    """The picture upright, in a mode the format writes, with no metadata, and
+    its PNG transparency (None when it has none); None unless it is a ``fmt``
+    image of at most ``MAX_PIXELS``. A PNG keeps its mode (a palette image stays
+    one, so its clean copy is not several times larger)."""
     image: Image.Image = Image.open(io.BytesIO(data), formats=[fmt])
     width, height = image.size
     if image.format != fmt or width * height > MAX_PIXELS:
@@ -77,9 +84,10 @@ def _decode(data: bytes, fmt: str) -> Image.Image | None:
     image.seek(0)
     image.load()
     ImageOps.exif_transpose(image, in_place=True)
+    transparency = image.info.get("transparency") if fmt == "PNG" else None
     if fmt == "JPEG" and image.mode not in ("RGB", "L", "CMYK"):
         mode: str | None = "RGB"
-    elif image.mode == "P" or "transparency" in image.info:
+    elif fmt == "WEBP" and (image.mode == "P" or "transparency" in image.info):
         # Transparency of palette images lives in ``info``, which is dropped.
         mode = "RGBA"
     else:
@@ -89,7 +97,7 @@ def _decode(data: bytes, fmt: str) -> Image.Image | None:
         image.close()  # free the source bitmap before encoding
         image = converted
     image.info = {}
-    return image
+    return image, transparency
 
 
 def clean_image(data: bytes, content_type: str, max_bytes: int) -> CleanImage | None:
@@ -101,15 +109,16 @@ def clean_image(data: bytes, content_type: str, max_bytes: int) -> CleanImage | 
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            image = _decode(data, fmt)
-            if image is None:
+            decoded = _decode(data, fmt)
+            if decoded is None:
                 return None
+            image, transparency = decoded
             with image:
-                cleaned = _fitting(image, fmt, max_bytes)
+                cleaned = _fitting(image, fmt, max_bytes, transparency)
                 if cleaned is None:
                     return None
                 image.thumbnail((THUMBNAIL_PIXELS, THUMBNAIL_PIXELS))
-                thumbnail = _encode(image, fmt)
+                thumbnail = _encode(image, fmt, transparency=transparency)
     except Exception:
         return None
     return CleanImage(cleaned, thumbnail, hashlib.sha256(cleaned).digest())

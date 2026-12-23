@@ -1,6 +1,7 @@
 """Real test images that carry metadata the file check must strip."""
 
 import io
+import random
 
 from PIL import Image
 
@@ -29,3 +30,24 @@ def opened(data: bytes) -> Image.Image:
     picture = Image.open(io.BytesIO(data))
     picture.load()
     return picture
+
+
+def _noise(size: tuple[int, int]) -> Image.Image:
+    """A picture of fixed pseudo-random pixels (they compress poorly, as photos do)."""
+    width, height = size
+    return Image.frombytes("RGB", size, random.Random(7).randbytes(width * height * 3))  # noqa: S311 - test pixels
+
+
+def palette_png(size: tuple[int, int] = (300, 200)) -> bytes:
+    """A 256-colour palette PNG with one see-through palette entry."""
+    picture = _noise(size).quantize(256)
+    out = io.BytesIO()
+    picture.save(out, format="PNG", transparency=0)
+    return out.getvalue()
+
+
+def low_quality_jpeg(size: tuple[int, int] = (300, 200), quality: int = 50) -> bytes:
+    """A JPEG saved at a low quality, which re-encoding at a higher one makes larger."""
+    out = io.BytesIO()
+    _noise(size).save(out, format="JPEG", quality=quality)
+    return out.getvalue()

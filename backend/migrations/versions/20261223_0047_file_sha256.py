@@ -11,6 +11,9 @@ records the SHA-256 of the clean bytes, the ones served. It is server-owned:
 only the check's own move (``app.file_check`` on) may set it.
 ``ck_files_ready_sha256`` makes it required for every file marked ready from
 now on; it is NOT VALID, because files checked before this change have none.
+``ck_files_ready_size`` now holds ``actual_size_bytes`` (the clean copy's size,
+which re-encoding can make larger than declared) to the 10 MB file limit
+rather than to the declared size; the check enforces the quota with it.
 """
 
 from collections.abc import Sequence
@@ -89,8 +92,21 @@ def upgrade() -> None:
     )
     op.execute(GUARD_SQL)
     op.execute("GRANT UPDATE (sha256) ON qrza.files TO qrza_app")
+    # actual_size_bytes is the clean copy's, which re-encoding can make larger
+    # than declared; it is still held to the 10 MB file limit (and the quota).
+    op.execute("ALTER TABLE qrza.files DROP CONSTRAINT ck_files_ready_size")
+    op.execute(
+        "ALTER TABLE qrza.files ADD CONSTRAINT ck_files_ready_size"
+        " CHECK (status <> 'ready' OR actual_size_bytes BETWEEN 1 AND 10485760)"
+    )
 
 
 def downgrade() -> None:
+    # NOT VALID: clean copies recorded since may be larger than declared.
+    op.execute("ALTER TABLE qrza.files DROP CONSTRAINT ck_files_ready_size")
+    op.execute(
+        "ALTER TABLE qrza.files ADD CONSTRAINT ck_files_ready_size"
+        " CHECK (status <> 'ready' OR actual_size_bytes BETWEEN 1 AND size_bytes) NOT VALID"
+    )
     op.execute(PREVIOUS_GUARD_SQL)
     op.execute("ALTER TABLE qrza.files DROP COLUMN sha256")

@@ -500,3 +500,9 @@ def test_the_decode_mark_is_set_once_and_cleared(monkeypatch: pytest.MonkeyPatch
 
 def test_the_check_retries_when_the_decode_mark_cannot_be_set() -> None:
     assert worker._check_retryable(RedisConnectionError("down"))
+
+
+def test_a_check_killed_at_the_hard_limit_is_requeued_not_acked() -> None:
+    task = celery_app.tasks["qrza.check_upload"]
+    assert task.acks_late and task.reject_on_worker_lost
+    assert task.acks_on_timeout is False

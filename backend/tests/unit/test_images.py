@@ -15,7 +15,7 @@ from qrza.modules.attachments.domain.images import (
     thumbnail_key,
 )
 
-from ..images import FORMATS, SECRET, image_bytes, opened
+from ..images import FORMATS, SECRET, image_bytes, low_quality_jpeg, opened, palette_png
 
 
 @pytest.mark.parametrize("content_type", sorted(FORMATS))
@@ -49,7 +49,7 @@ def test_palette_transparency_is_kept() -> None:
     picture.save(out, format="PNG", transparency=0)
     clean = clean_image(out.getvalue(), "image/png", MAX)
     assert clean is not None
-    assert opened(clean.data).getpixel((0, 0))[3] == 0  # type: ignore[index]
+    assert opened(clean.data).convert("RGBA").getpixel((0, 0)) == (0, 0, 0, 0)
 
 
 @pytest.mark.parametrize(
@@ -113,3 +113,19 @@ def test_a_jpeg_with_too_many_scans_is_refused_unread(monkeypatch: pytest.Monkey
     monkeypatch.setattr(Image, "open", never)
     data = image_bytes("image/jpeg")
     assert clean_image(data + b"\xff\xda" * (MAX_JPEG_SCANS + 1), "image/jpeg", MAX) is None
+
+
+def test_a_palette_png_stays_a_palette_and_keeps_its_transparency() -> None:
+    original = palette_png()
+    clean = clean_image(original, "image/png", MAX)
+    assert clean is not None
+    picture = opened(clean.data)
+    assert (picture.mode, picture.info.get("transparency")) == ("P", 0)
+    assert len(clean.data) <= len(original)
+    assert opened(clean.thumbnail).info.get("transparency") == 0
+
+
+def test_a_low_quality_jpeg_may_grow_up_to_the_limit_it_is_given() -> None:
+    original = low_quality_jpeg()
+    clean = clean_image(original, "image/jpeg", MAX)
+    assert clean is not None and len(clean.data) > len(original)

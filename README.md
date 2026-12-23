@@ -82,8 +82,11 @@ defaults to `local`. Staging and production also need, among others:
   checking it. A file that passes is re-encoded with Pillow, which drops EXIF
   (GPS included) and all other metadata. The clean copy is what is served. Its
   SHA-256 is stored in `files.sha256`, and a 512 px thumbnail is written under
-  `thumbs/`. A check is stopped after 60 s (soft limit, the file is
-  quarantined) or 75 s (hard limit, the process is killed). A check that dies
+  `thumbs/`. The clean copy may be a little larger than the upload; its size is
+  what is recorded and counted, and a file that then puts the workspace over
+  its quota is quarantined. A check is stopped after 60 s (soft limit, the file is
+  quarantined) or 75 s (hard limit: the process is killed and the task is
+  requeued). A check that dies
   while decoding leaves a Redis mark, so the redelivered task quarantines the
   file instead of decoding it again.
   Deploy follow-up: run the `files` queue on a worker of its own, with a memory
