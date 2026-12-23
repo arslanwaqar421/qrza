@@ -40,7 +40,10 @@ async def ready(
     upload = await request_upload(api, team, who, ask(purpose=purpose))
     fakes.storage.put(upload["fields"]["key"], PNG, "image/png")
     assert (await complete(api, team, who, upload["file_id"])).status_code == 202
-    assert await check_upload(app_sessions, fakes.storage, fakes.queue.queued[-1]) == "ready"
+    request = fakes.queue.queued[-1]
+    assert (
+        await check_upload(app_sessions, fakes.storage, request, attempts=fakes.attempts) == "ready"
+    )
     return str(upload["file_id"])
 
 
@@ -101,7 +104,7 @@ async def test_a_receipt_is_attached_listed_and_downloadable_by_the_group(
     assert (shown["file_id"], shown["content_type"], shown["size_bytes"]) == (
         file_id,
         "image/png",
-        len(PNG),
+        len(fakes.storage.objects[f"ws/{team.ws}/{file_id}"].data),  # the clean copy
     )
     assert shown["attached_by"] == str(team.member.id)
 
