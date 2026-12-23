@@ -16,10 +16,10 @@ const BASE = `/api/bff/workspaces/${WORKSPACE_ID}`;
 const ACTOR = "11111111-2222-4333-8444-555555555555";
 const FIRST = `GET ${BASE}/audit-events?limit=50`;
 const PEOPLE = {
-  [`GET ${BASE}/members?limit=200`]: () =>
+  [`GET ${BASE}/members?limit=100`]: () =>
     Response.json({
-      items: [{ id: ACTOR, display_name: "Ayesha", role: "admin", status: "active", joined_at: "2026-12-01T00:00:00Z" }],
-      next_offset: null,
+      data: [{ id: ACTOR, display_name: "Ayesha", role: "admin", status: "active", joined_at: "2026-12-01T00:00:00Z" }],
+      next_cursor: null,
     }),
   [`GET ${BASE}/groups?limit=100`]: () =>
     Response.json({ data: [{ id: GROUP_ID, name: "Hunza trip", is_manager: true }], next_cursor: null }),

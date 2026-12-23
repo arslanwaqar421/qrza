@@ -66,7 +66,7 @@ function serve(workspace: Workspace, members: Member[], extra?: Handler) {
     if (path === "/workspaces/w1" && !options.method) return workspace;
     if (path === "/workspaces" && !options.method) return { items: [workspace], next_offset: null };
     if (path === "/workspaces/w1/members" && !options.method) {
-      return { items: members, next_offset: null };
+      return { data: members, next_cursor: null };
     }
     if (path === "/workspaces/w1/invitations" && !options.method) return { items: [] };
     throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);

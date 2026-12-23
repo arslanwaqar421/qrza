@@ -35,7 +35,7 @@ const MEMBERS = [
 ];
 
 const PARTICIPANTS = `GET ${BASE}/participants?limit=100`;
-const MEMBER_LIST = `GET /api/bff/workspaces/${WORKSPACE_ID}/members?limit=200`;
+const MEMBER_LIST = `GET /api/bff/workspaces/${WORKSPACE_ID}/members?limit=100`;
 
 function wrap(children: ReactNode, g: Group = group(), oversight = false, ws: Workspace = workspace()) {
   return (
@@ -52,7 +52,7 @@ describe("participants", () => {
     const onChanged = vi.fn();
     const calls = stubFetch({
       [`GET ${BASE}/participants?limit=100`]: () => Response.json({ data: PEOPLE, next_cursor: null }),
-      [`GET /api/bff/workspaces/${WORKSPACE_ID}/members?limit=200`]: () => Response.json({ items: MEMBERS, next_offset: null }),
+      [`GET /api/bff/workspaces/${WORKSPACE_ID}/members?limit=100`]: () => Response.json({ data: MEMBERS, next_cursor: null }),
       [`POST ${BASE}/participants`]: () => Response.json(PEOPLE[1], { status: 201 }),
     });
     render(wrap(<Participants onChanged={onChanged} />));
@@ -102,7 +102,7 @@ describe("participants", () => {
   it("does not offer the last manager to leave", async () => {
     stubFetch({
       [PARTICIPANTS]: () => Response.json({ data: PEOPLE, next_cursor: null }),
-      [MEMBER_LIST]: () => Response.json({ items: MEMBERS, next_offset: null }),
+      [MEMBER_LIST]: () => Response.json({ data: MEMBERS, next_cursor: null }),
     });
     render(wrap(<Participants onChanged={vi.fn()} />));
     await screen.findByText("Sana");
@@ -122,8 +122,8 @@ describe("participants", () => {
         }),
       [MEMBER_LIST]: () =>
         Response.json({
-          items: [{ ...MEMBERS[0], role: "member" }, { ...MEMBERS[1], role: "admin" }, MEMBERS[2]],
-          next_offset: null,
+          data: [{ ...MEMBERS[0], role: "member" }, { ...MEMBERS[1], role: "admin" }, MEMBERS[2]],
+          next_cursor: null,
         }),
     });
     render(wrap(<Participants onChanged={vi.fn()} />, group(), false, workspace({ role: "member" })));

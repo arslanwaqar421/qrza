@@ -6,7 +6,7 @@ import { ErrorText } from "@/components/error-text";
 import { Pager, usePageTrail } from "@/components/pager";
 import { actorName, AUDIT_ACTIONS, auditQuery, localDateTime, NO_FILTERS, type AuditFilters } from "@/lib/client/audit";
 import { canReadAuditLog } from "@/lib/client/permissions";
-import type { AuditEvent, CursorPage, Group, Member, Page } from "@/lib/client/types";
+import type { AuditEvent, CursorPage, Group, Member } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
@@ -25,7 +25,7 @@ function AuditLog() {
   const trail = usePageTrail();
   const base = `/workspaces/${workspace.id}`;
   const { load } = useLoad<CursorPage<AuditEvent>>(`${base}/audit-events?${auditQuery(filters, trail.cursor)}`);
-  const members = useLoad<Page<Member>>(`${base}/members?limit=200`).load;
+  const members = useLoad<CursorPage<Member>>(`${base}/members?limit=100`).load;
   const groups = useLoad<CursorPage<Group>>(`${base}/groups?limit=100`).load;
   const groupNames = new Map(groups.state === "ready" ? groups.data.data.map((g) => [g.id, g.name]) : []);
 
@@ -41,7 +41,7 @@ function AuditLog() {
         their Activity tab, read through oversight. Account numbers, tokens and email addresses are masked.
       </p>
       <FilterForm
-        members={members.state === "ready" ? members.data.items : []}
+        members={members.state === "ready" ? members.data.data : []}
         groups={groups.state === "ready" ? groups.data.data : []}
         onApply={apply}
       />

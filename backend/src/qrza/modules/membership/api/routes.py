@@ -43,7 +43,7 @@ from pydantic import AfterValidator
 from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
-from qrza.core.paging import Limit, Offset
+from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, client_key, enforce, refund, reserve
 from qrza.core.text import clean_text
 from qrza.modules.auth.public import CurrentUser
@@ -176,26 +176,29 @@ def _transfer(transfer: OwnershipTransfer) -> TransferResponse:
 @router.get("/workspaces/{workspace_id}/members", response_model=MemberListResponse)
 async def list_members(
     scope: WorkspaceSession,
-    limit: Limit = 50,
-    offset: Offset = 0,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
     search: Search = None,
     role: RoleFilter = None,
 ) -> MemberListResponse:
-    found, next_offset = await members.list_members(scope, limit, offset, search=search, role=role)
-    return MemberListResponse(items=[_member(m) for m in found], next_offset=next_offset)
+    found, following = await members.list_members(scope, limit, cursor, search=search, role=role)
+    return MemberListResponse(data=[_member(m) for m in found], next_cursor=following)
 
 
 @router.get("/workspaces/{workspace_id}/directory", response_model=DirectoryResponse)
 async def directory(
-    scope: WorkspaceSession, limit: Limit = 50, offset: Offset = 0, search: Search = None
+    scope: WorkspaceSession,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
+    search: Search = None,
 ) -> DirectoryResponse:
-    found, next_offset = await members.list_members(scope, limit, offset, search=search)
+    found, following = await members.list_members(scope, limit, cursor, search=search)
     return DirectoryResponse(
-        items=[
+        data=[
             DirectoryEntryResponse(id=m.user_id, display_name=m.display_name, role=m.role)
             for m in found
         ],
-        next_offset=next_offset,
+        next_cursor=following,
     )
 
 

@@ -4,12 +4,13 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { ShowMore } from "@/components/show-more";
 import { api } from "@/lib/client/api";
 import { ROLE_LABEL } from "@/lib/client/labels";
 import { canLeaveWorkspace, canRemoveMember, grantableRoles } from "@/lib/client/permissions";
 import { useAccount } from "@/lib/client/session";
-import type { Member, Page, WorkspaceRole } from "@/lib/client/types";
-import { useLoad } from "@/lib/client/use-load";
+import type { Member, WorkspaceRole } from "@/lib/client/types";
+import { useCursorList } from "@/lib/client/use-cursor-list";
 import { useWorkspace } from "@/lib/client/workspace";
 
 import { OwnershipOffer } from "../ownership";
@@ -18,7 +19,8 @@ export default function MembersPage() {
   const { workspace } = useWorkspace();
   const account = useAccount();
   // Read again when the user's role changes (accepting ownership changes two roles).
-  const { load, reload, answers } = useLoad<Page<Member>>(`/workspaces/${workspace.id}/members?limit=200`, workspace.role);
+  const list = useCursorList<Member>(`/workspaces/${workspace.id}/members?limit=100`, workspace.role);
+  const { load, reload, answers, items } = list;
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -65,7 +67,7 @@ export default function MembersPage() {
             </tr>
           </thead>
           <tbody>
-            {load.data.items.map((member) => {
+            {items.map((member) => {
               const self = member.id === account.id;
               const roles = self ? [] : grantableRoles(workspace, member.role);
               const removable = !self && canRemoveMember(workspace, member.role);
@@ -115,7 +117,7 @@ export default function MembersPage() {
           </tbody>
         </table>
       )}
-      {load.state === "ready" && load.data.next_offset !== null && <p className="muted">Showing the first 200.</p>}
+      <ShowMore list={list} />
       <OwnershipOffer members={load} membersRead={answers} />
       {canLeaveWorkspace(workspace) && <LeaveWorkspace />}
     </section>

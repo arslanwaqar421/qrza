@@ -12,6 +12,8 @@ type More<T> = { first: CursorPage<T>; items: T[]; next: string | null; error: u
 export type CursorList<T> = {
   load: Load<CursorPage<T>>;
   reload: () => void;
+  /** How many answers the first page has had (``useLoad``'s ``answers``). */
+  answers: number;
   /** The first page's items and those of every page shown after it. */
   items: T[];
   /** The cursor of the page after the last one shown, or null at the end. */
@@ -28,7 +30,7 @@ export type CursorList<T> = {
  * the first page.
  */
 export function useCursorList<T>(path: string | null, refreshKey: unknown = null): CursorList<T> {
-  const { load, reload } = useLoad<CursorPage<T>>(path, refreshKey);
+  const { load, reload, answers } = useLoad<CursorPage<T>>(path, refreshKey);
   const [more, setMore] = useState<More<T> | null>(null);
   const [busy, setBusy] = useState(false);
   const first = load.state === "ready" ? load.data : null;
@@ -51,5 +53,5 @@ export function useCursorList<T>(path: string | null, refreshKey: unknown = null
     }
   }
 
-  return { load, reload, items, next, busy, moreError: extra?.error ?? null, showMore };
+  return { load, reload, answers, items, next, busy, moreError: extra?.error ?? null, showMore };
 }

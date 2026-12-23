@@ -538,17 +538,19 @@ async def test_workspace_writes_are_rate_limited(api: Api, team: Team) -> None:
 async def test_the_member_list_is_paged(api: Api, team: Team) -> None:
     path = f"/workspaces/{team.ws}/members"
     everything = (await api.call("GET", path, team.viewer)).json()
-    assert (len(everything["items"]), everything["next_offset"]) == (4, None)
+    assert (len(everything["data"]), everything["next_cursor"]) == (4, None)
     first = (await api.call("GET", f"{path}?limit=3", team.viewer)).json()
-    assert (len(first["items"]), first["next_offset"]) == (3, 3)
-    rest = (await api.call("GET", f"{path}?limit=3&offset=3", team.viewer)).json()
-    assert (len(rest["items"]), rest["next_offset"]) == (1, None)
-    assert [m["id"] for m in first["items"] + rest["items"]] == [
-        m["id"] for m in everything["items"]
-    ]
-    for query in ("limit=0", "limit=201", "offset=-1", "offset=10001"):
+    assert len(first["data"]) == 3
+    rest = (
+        await api.call("GET", f"{path}?limit=3&cursor={first['next_cursor']}", team.viewer)
+    ).json()
+    assert (len(rest["data"]), rest["next_cursor"]) == (1, None)
+    assert [m["id"] for m in first["data"] + rest["data"]] == [m["id"] for m in everything["data"]]
+    for query in ("limit=0", "limit=101", "limit=x"):
         response = await api.call("GET", f"{path}?{query}", team.viewer)
         assert (response.status_code, response.json()["code"]) == (422, "validation_failed")
+    response = await api.call("GET", f"{path}?cursor=W10", team.viewer)
+    assert (response.status_code, response.json()["code"]) == (400, "invalid_cursor")
 
 
 @pytest.mark.usefixtures("one_window")
@@ -584,7 +586,7 @@ async def test_membership_writes_are_rate_limited(
 async def test_members_list_names_and_roles_but_no_emails(api: Api, team: Team) -> None:
     response = await api.call("GET", f"/workspaces/{team.ws}/members", team.viewer)
     assert response.status_code == 200
-    items = response.json()["items"]
+    items = response.json()["data"]
     assert {(m["id"], m["role"]) for m in items} == {
         (str(team.owner.id), "owner"),
         (str(team.admin.id), "admin"),
@@ -616,7 +618,7 @@ async def test_members_are_searched_by_name_and_filtered_by_role(
     async def ids(query: str) -> set[str]:
         response = await api.call("GET", f"{path}?{query}", team.viewer)
         assert response.status_code == 200, response.text
-        return {m["id"] for m in response.json()["items"]}
+        return {m["id"] for m in response.json()["data"]}
 
     assert await ids("q=khan") == {str(team.owner.id)}
     assert await ids("q=KHA") == {str(team.owner.id), str(team.viewer.id)}
@@ -649,23 +651,25 @@ async def test_the_directory_lists_names_and_roles_for_every_member(
     response = await api.call("GET", path, team.viewer)
     assert response.status_code == 200, response.text
     body = response.json()
-    assert {(p["id"], p["role"]) for p in body["items"]} == {
+    assert {(p["id"], p["role"]) for p in body["data"]} == {
         (str(team.owner.id), "owner"),
         (str(team.admin.id), "admin"),
         (str(team.member.id), "member"),
         (str(team.viewer.id), "viewer"),
     }
-    assert set(body["items"][0]) == {"id", "display_name", "role"}
+    assert set(body["data"][0]) == {"id", "display_name", "role"}
     refused = await api.call("GET", f"{path}?q=%00", team.viewer)
     assert (refused.status_code, refused.json()["code"]) == (422, "validation_failed")
     assert team.member.email not in response.text
-    found = (await api.call("GET", f"{path}?q=bilal", team.member)).json()["items"]
+    found = (await api.call("GET", f"{path}?q=bilal", team.member)).json()["data"]
     assert [p["id"] for p in found] == [str(team.admin.id)]
     page = (await api.call("GET", f"{path}?limit=3", team.member)).json()
-    assert (len(page["items"]), page["next_offset"]) == (3, 3)
+    assert len(page["data"]) == 3
+    more = (await api.call("GET", f"{path}?cursor={page['next_cursor']}", team.member)).json()
+    assert [p["id"] for p in page["data"] + more["data"]] == [p["id"] for p in body["data"]]
     # Someone who left is no longer offered.
     assert (await api.call("POST", f"/workspaces/{team.ws}/leave", team.viewer)).status_code == 204
-    left = (await api.call("GET", path, team.member)).json()["items"]
+    left = (await api.call("GET", path, team.member)).json()["data"]
     assert str(team.viewer.id) not in {p["id"] for p in left}
 
 
@@ -697,7 +701,7 @@ async def test_role_changes_follow_the_matrix(api: Api, team: Team) -> None:
     assert await set_role(team.owner, team.outsider, "member") == 404
 
     members = (await api.call("GET", f"/workspaces/{team.ws}/members", team.owner)).json()
-    roles = {m["id"]: m["role"] for m in members["items"]}
+    roles = {m["id"]: m["role"] for m in members["data"]}
     assert roles[str(team.member.id)] == "admin"
     assert roles[str(second_admin.id)] == "viewer"
 
@@ -734,7 +738,7 @@ async def test_anyone_but_the_owner_leaves(api: Api, team: Team) -> None:
         assert (await api.call("POST", f"/workspaces/{team.ws}/leave", who)).status_code == 204
         assert (await api.call("GET", f"/workspaces/{team.ws}", who)).status_code == 404
     members = (await api.call("GET", f"/workspaces/{team.ws}/members", team.owner)).json()
-    assert [m["id"] for m in members["items"]] == [str(team.owner.id)]
+    assert [m["id"] for m in members["data"]] == [str(team.owner.id)]
 
 
 async def test_open_balances_block_leaving_and_removal(
@@ -764,7 +768,7 @@ async def test_tenancy_ids_come_only_from_the_path(api: Api, team: Team) -> None
     ):
         assert (await api.call(method, path, other, body)).status_code == 404, path
     member = await api.call("GET", f"/workspaces/{team.ws}/members", team.owner)
-    assert len(member.json()["items"]) == 4
+    assert len(member.json()["data"]) == 4
 
 
 # ---------------------------------------------------------------- invitations
@@ -1207,7 +1211,7 @@ async def test_someone_who_left_can_rejoin_by_invitation(api: Api, team: Team) -
     rejoined = await api.accept(invitation["token"], team.member)
     assert (rejoined.status_code, rejoined.json()["role"]) == (200, "viewer")
     members = (await api.call("GET", f"/workspaces/{team.ws}/members", team.owner)).json()
-    roles = {m["id"]: m["role"] for m in members["items"]}
+    roles = {m["id"]: m["role"] for m in members["data"]}
     assert roles[str(team.member.id)] == "viewer"
 
 

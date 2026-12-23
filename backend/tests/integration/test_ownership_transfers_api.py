@@ -33,7 +33,7 @@ async def respond(client: Api, ws: Team, transfer: Any, action: str, who: Person
 
 async def roles(client: Api, ws: Team, who: Person) -> dict[str, str]:
     members = await client.ok("GET", f"{ws.path}/members", who)
-    return {m["id"]: m["role"] for m in members["items"]}
+    return {m["id"]: m["role"] for m in members["data"]}
 
 
 async def pending(client: Api, ws: Team, who: Person) -> Any:

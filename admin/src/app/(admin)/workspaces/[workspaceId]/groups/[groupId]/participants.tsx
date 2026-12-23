@@ -8,7 +8,7 @@ import { ShowMore } from "@/components/show-more";
 import { api } from "@/lib/client/api";
 import { useCanManageGroup, useGroup } from "@/lib/client/group";
 import { useAccount } from "@/lib/client/session";
-import type { Member, Page, Participant, WorkspaceRole } from "@/lib/client/types";
+import type { CursorPage, Member, Participant, WorkspaceRole } from "@/lib/client/types";
 import { useCursorList } from "@/lib/client/use-cursor-list";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
@@ -37,7 +37,7 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
   const query = readQuery ? `${readQuery}&limit=100` : "?limit=100";
   const list = useCursorList<Participant>(`${base}/participants${query}`);
   const { load, reload, items } = list;
-  const members = useLoad<Page<Member>>(manage ? `/workspaces/${workspace.id}/members?limit=200` : null).load;
+  const members = useLoad<CursorPage<Member>>(manage ? `/workspaces/${workspace.id}/members?limit=100` : null).load;
   const [error, setError] = useState<unknown>(null);
 
   async function run(call: () => Promise<unknown>) {
@@ -72,7 +72,7 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
   const takesPart = active.some((p) => p.user_id === account.id);
   const managers = active.filter((p) => p.role === "manager");
   const lastManager = managers.length === 1 && managers[0].user_id === account.id;
-  const activeMembers = members.state === "ready" ? members.data.items.filter((m) => m.status === "active") : [];
+  const activeMembers = members.state === "ready" ? members.data.data.filter((m) => m.status === "active") : [];
   const workspaceRole = new Map(activeMembers.map((m) => [m.id, m.role]));
   const removable = (person: Participant) =>
     manage &&

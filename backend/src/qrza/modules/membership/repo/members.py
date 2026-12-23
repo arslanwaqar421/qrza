@@ -13,6 +13,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
+
 _SELECT = (
     "SELECT m.user_id, u.display_name, m.role, m.status, m.joined_at"
     " FROM workspace_members m JOIN users u ON u.id = m.user_id"
@@ -51,18 +53,31 @@ def _like_pattern(search: str) -> str:
     return f"%{escaped}%"
 
 
+_SORT = ("m.joined_at", "m.user_id")
+#: The cursor key of ``list_active``, in ``_SORT`` order.
+LIST_KEY: KeyShape = (datetime, uuid.UUID)
+
+
+def list_key(row: MemberRow) -> tuple[datetime, uuid.UUID]:
+    return (row.joined_at, row.user_id)
+
+
 async def list_active(
     session: AsyncSession,
     limit: int,
-    offset: int,
+    after: tuple[KeyValue, ...] | None = None,
     *,
     search: str | None = None,
     role: str | None = None,
 ) -> list[MemberRow]:
-    """Active members in join order; ``search`` matches part of the display name
-    (any case) and ``role`` keeps one role, each only when given."""
+    """Active members in join order, after the ``LIST_KEY`` key ``after`` when
+    given; ``search`` matches part of the display name (any case) and ``role``
+    keeps one role, each only when given."""
     sql = _SELECT
-    params: dict[str, Any] = {"limit": limit, "offset": offset}
+    params: dict[str, Any] = {"limit": limit}
+    if after is not None:
+        sql += " AND " + after_key(_SORT, descending=False)
+        params.update(after_params(after))
     if search is not None:
         sql += " AND u.display_name ILIKE :pattern ESCAPE '\\'"
         params["pattern"] = _like_pattern(search)
@@ -70,7 +85,7 @@ async def list_active(
         sql += " AND m.role = :role"
         params["role"] = role
     rows = await session.execute(
-        text(sql + " ORDER BY m.joined_at, m.user_id LIMIT :limit OFFSET :offset"), params
+        text(sql + " ORDER BY m.joined_at, m.user_id LIMIT :limit"), params
     )
     return [_member(row) for row in rows]
 

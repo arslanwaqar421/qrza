@@ -101,12 +101,12 @@ function serve(group: Group, extra?: Handler, role: Role = "member") {
       if (path === "/workspaces/w1/settlements") return { data: [], next_cursor: null };
       if (path === "/workspaces/w1/members") {
         return {
-          items: [
+          data: [
             { id: "u1", display_name: "Ayesha", role: "owner", status: "active" },
             { id: "u3", display_name: "Sana", role: "member", status: "active" },
             { id: "u4", display_name: "Omar", role: "viewer", status: "active" },
           ],
-          next_offset: null,
+          next_cursor: null,
         };
       }
       if (path === "/workspaces/w1/groups") return { data: [group], next_cursor: null };

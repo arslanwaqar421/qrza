@@ -42,8 +42,8 @@ class MemberResponse(BaseModel):
 
 
 class MemberListResponse(BaseModel):
-    items: list[MemberResponse]
-    next_offset: int | None = None
+    data: list[MemberResponse]
+    next_cursor: str | None
 
 
 class DirectoryEntryResponse(BaseModel):
@@ -55,8 +55,8 @@ class DirectoryEntryResponse(BaseModel):
 
 
 class DirectoryResponse(BaseModel):
-    items: list[DirectoryEntryResponse]
-    next_offset: int | None = None
+    data: list[DirectoryEntryResponse]
+    next_cursor: str | None
 
 
 class ChangeRoleRequest(_Body):

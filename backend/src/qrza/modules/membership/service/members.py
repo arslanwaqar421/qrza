@@ -10,7 +10,7 @@ import uuid
 from dataclasses import asdict
 
 from qrza.core.logging import get_logger
-from qrza.core.paging import split_page
+from qrza.core.paging import cursor_page, read_cursor
 from qrza.modules.membership.domain import rules
 from qrza.modules.membership.domain.errors import (
     ForbiddenError,
@@ -38,16 +38,17 @@ async def _writable(scope: WorkspaceScope) -> None:
 async def list_members(
     scope: WorkspaceScope,
     limit: int,
-    offset: int = 0,
+    cursor: str | None = None,
     *,
     search: str | None = None,
     role: str | None = None,
-) -> tuple[list[Member], int | None]:
+) -> tuple[list[Member], str | None]:
     """Active members with their name and role, never their email: one page of
-    them, and the offset of the next page if there is one. ``search`` matches part
-    of the name; ``role`` keeps one role."""
-    rows = await repo.list_active(scope.session, limit + 1, offset, search=search, role=role)
-    page, following = split_page(rows, limit, offset)
+    them, and the next page's cursor if there is one. ``search`` matches part of
+    the name; ``role`` keeps one role. A cursor this list did not give out is a 400."""
+    after = read_cursor(cursor, repo.LIST_KEY)
+    rows = await repo.list_active(scope.session, limit + 1, after, search=search, role=role)
+    page, following = cursor_page(rows, limit, repo.list_key)
     return [_member(row) for row in page], following
 
 

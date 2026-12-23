@@ -40,31 +40,31 @@ afterEach(() => mockAuthorized.mockReset());
 describe("members API", () => {
   it("lists only active members", async () => {
     mockAuthorized.mockResolvedValue({
-      items: [
+      data: [
         { id: "u1", display_name: "Ayesha", role: "owner", status: "active" },
         { id: "u2", display_name: "Bilal", role: "member", status: "left" },
       ],
-      next_offset: null,
+      next_cursor: null,
     });
     const found = await listMembers("w1");
     expect(found.map((m) => m.id)).toEqual(["u1"]);
     expect(mockAuthorized.mock.calls[0][0]).toBe("/workspaces/w1/members");
-    expect(mockAuthorized.mock.calls[0][1].query).toEqual({ limit: 200 });
+    expect(mockAuthorized.mock.calls[0][1].query).toEqual({ limit: 100 });
   });
 
-  it("follows next_offset pages, and refuses more than ten", async () => {
+  it("follows next_cursor pages, and refuses more than twenty", async () => {
     const active = (id: string) => ({ id, display_name: id, role: "member", status: "active" });
     mockAuthorized
-      .mockResolvedValueOnce({ items: [active("u1")], next_offset: 200 })
-      .mockResolvedValueOnce({ items: [active("u2")], next_offset: null });
+      .mockResolvedValueOnce({ data: [active("u1")], next_cursor: "c1" })
+      .mockResolvedValueOnce({ data: [active("u2")], next_cursor: null });
     const found = await listMembers("w1");
     expect(found.map((m) => m.id)).toEqual(["u1", "u2"]);
-    expect(mockAuthorized.mock.calls[1][1].query).toEqual({ limit: 200, offset: 200 });
+    expect(mockAuthorized.mock.calls[1][1].query).toEqual({ limit: 100, cursor: "c1" });
 
     mockAuthorized.mockReset();
-    mockAuthorized.mockResolvedValue({ items: [active("u")], next_offset: 1 });
+    mockAuthorized.mockResolvedValue({ data: [active("u")], next_cursor: "again" });
     await expect(listMembers("w1")).rejects.toBeInstanceOf(TooManyItemsError);
-    expect(mockAuthorized).toHaveBeenCalledTimes(10);
+    expect(mockAuthorized).toHaveBeenCalledTimes(20);
   });
 
   it("encodes ids in paths", async () => {
