@@ -116,6 +116,17 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_json: bool = False
 
+    # Observability (SAD 10.1, docs/observability.md); every destination is optional.
+    # Errors go to GlitchTip (Sentry-compatible) only when a DSN is set; events are
+    # scrubbed to exception types and stack frames (qrza.core.telemetry).
+    sentry_dsn: SecretStr | None = None
+    # The deployed version, tagged on every error event.
+    release: str | None = None
+    # Prometheus metrics on their own port, off unless set. Binds to localhost
+    # unless metrics_bind says otherwise (an address on the private network).
+    metrics_port: int | None = Field(default=None, ge=1024, le=65535)
+    metrics_bind: str = "127.0.0.1"
+
     # PostgreSQL. The API and workers connect as qrza_app (through PgBouncer when
     # deployed); migrations connect as qrza_migrator; only `qrza.cli bootstrap-db`
     # uses the admin (superuser) URL, to create the roles (SAD section 4.3).

@@ -1,0 +1,17 @@
+# Prometheus for QRZA production (SAD 10.1, docs/observability.md).
+# Prometheus runs on the private Docker network with no published port; reach its
+# UI and Grafana's over SSH or Tailscale only.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 30s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # The API's Gunicorn master serves every worker's metrics on QRZA_METRICS_PORT.
+  # For it to be reachable from here, the API sets QRZA_METRICS_BIND to its
+  # address on the private network; the port is never published on the host.
+  - job_name: qrza-api
+    static_configs:
+      - targets: ["api:9100"]

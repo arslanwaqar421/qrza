@@ -17,6 +17,7 @@ from typing import Any
 
 from celery import Celery, Task
 from celery.exceptions import SoftTimeLimitExceeded
+from celery.schedules import crontab
 from celery.signals import worker_init
 from redis import Redis
 from redis.exceptions import RedisError
@@ -43,6 +44,7 @@ from qrza.core.mail import (
     MailDeliveryError,
     SmtpSender,
 )
+from qrza.core.metrics import CELERY_QUEUES
 from qrza.core.outbox import (
     RELAY_EVERY_SECONDS,
     RELAY_QUEUE,
@@ -53,7 +55,16 @@ from qrza.core.outbox import (
     relay,
 )
 from qrza.core.push import ExpoPushClient, PushError, PushTransientError
+from qrza.core.reconciliation import (
+    RECONCILE_HOUR,
+    RECONCILE_MINUTE,
+    RECONCILE_QUEUE,
+    RECONCILE_TASK,
+    find_mismatches,
+    report,
+)
 from qrza.core.storage import S3ObjectStorage, StorageError
+from qrza.core.telemetry import configure_errors
 from qrza.modules.attachments.public import (
     CHECK_QUEUE,
     CHECK_TASK,
@@ -89,9 +100,10 @@ from qrza.modules.reporting.public import (
     fail_export,
 )
 
-QUEUES = ("critical", "notifications", "files", "reports", "scheduled")
+QUEUES = CELERY_QUEUES
 
 settings = get_settings()
+configure_errors(settings)
 
 celery_app = Celery("qrza", broker=settings.redis_url, backend=settings.redis_url)
 celery_app.conf.update(
@@ -115,6 +127,7 @@ celery_app.conf.update(
         BUILD_TASK: {"queue": EXPORT_QUEUE},
         RELAY_TASK: {"queue": RELAY_QUEUE},
         CLEANUP_TASK: {"queue": CLEANUP_QUEUE},
+        RECONCILE_TASK: {"queue": RECONCILE_QUEUE},
     },
     beat_schedule={
         "outbox-relay": {
@@ -133,6 +146,11 @@ celery_app.conf.update(
             "schedule": CLEANUP_EVERY_SECONDS,
             # A pass not started before the next one is due is dropped.
             "options": {"queue": CLEANUP_QUEUE, "expires": CLEANUP_EVERY_SECONDS},
+        },
+        "ledger-reconciliation": {
+            "task": RECONCILE_TASK,
+            "schedule": crontab(hour=RECONCILE_HOUR, minute=RECONCILE_MINUTE),
+            "options": {"queue": RECONCILE_QUEUE},
         },
     },
 )
@@ -715,6 +733,21 @@ def clean_up_old_data() -> None:
     """Remove old notifications, abandoned uploads, expired exports and delivered
     outbox events, and mark expired invitations (run by Beat, hourly)."""
     log.info("cleanup_done", **asyncio.run(_clean_up()))
+
+
+async def _reconcile() -> None:
+    engine = create_engine(settings)
+    try:
+        report(await find_mismatches(create_session_factory(engine)))
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(name=RECONCILE_TASK, ignore_result=True)
+def reconcile_ledger() -> None:
+    """Recompute every debt and revision from the ledger and alert on a mismatch
+    (run by Beat, nightly)."""
+    asyncio.run(_reconcile())
 
 
 # Celery's CLI looks for ``app`` or ``celery`` on the module given with -A.
