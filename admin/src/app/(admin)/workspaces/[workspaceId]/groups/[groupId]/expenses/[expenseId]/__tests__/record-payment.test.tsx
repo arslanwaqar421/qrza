@@ -93,14 +93,14 @@ function wrap(children: ReactNode, ws: Workspace = workspace(), oversight = fals
 /** The pending payments on a debt, as the form loads them for its default amount. */
 function pendingOn(debtId: string, amounts: () => string[]) {
   return {
-    [`GET ${API}/settlements?debt_id=${debtId}&status=pending&limit=200`]: () =>
+    [`GET ${API}/settlements?debt_id=${debtId}&status=pending&limit=100`]: () =>
       Response.json({
-        items: amounts().map((amount) => ({
+        data: amounts().map((amount) => ({
           ...settlement("pending"),
           debt_id: debtId,
           amount: { amount, currency: "PKR" },
         })),
-        next_offset: null,
+        next_cursor: null,
       }),
   };
 }
@@ -318,10 +318,10 @@ describe("record a payment", () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const calls = stubFetch({
       [`GET ${API}/groups/${GROUP_ID}/participants?limit=200`]: () => Response.json(PEOPLE),
-      [`GET ${API}/settlements?debt_id=d1&status=pending&limit=200`]: () =>
+      [`GET ${API}/settlements?debt_id=d1&status=pending&limit=100`]: () =>
         Response.json({
-          items: [{ ...settlement("pending"), amount: { amount: "500", currency: "JPY" } }],
-          next_offset: null,
+          data: [{ ...settlement("pending"), amount: { amount: "500", currency: "JPY" } }],
+          next_cursor: null,
         }),
       [`POST ${API}/settlements`]: () => Response.json(settlement("pending"), { status: 201 }),
     });

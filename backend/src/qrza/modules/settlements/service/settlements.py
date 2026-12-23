@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.db import db_constraint, db_message, sqlstate
 from qrza.core.money import Money, MoneyError, currency_exponent, scaled_integer
-from qrza.core.paging import split_page
+from qrza.core.paging import cursor_page, read_cursor
 from qrza.modules.attachments.public import Attachment, settlement_attachments
 from qrza.modules.groups.public import oversight_reading
 from qrza.modules.settlements.domain.errors import (
@@ -199,13 +199,16 @@ async def list_settlements(
     scope: WorkspaceScope,
     filters: SettlementFilter,
     limit: int,
-    offset: int,
+    cursor: str | None = None,
     *,
     oversight: bool = False,
-) -> tuple[list[Settlement], int | None]:
+) -> tuple[list[Settlement], str | None]:
+    """A page of settlements, newest first, and the next page's cursor. A cursor
+    this list did not give out is a 400."""
+    after = read_cursor(cursor, repo.LIST_KEY)
     async with oversight_reading(scope, oversight):
-        rows = await repo.list_settlements(scope.session, asdict(filters), limit, offset)
-    page, following = split_page(rows, limit, offset)
+        rows = await repo.list_settlements(scope.session, asdict(filters), limit, after)
+    page, following = cursor_page(rows, limit, repo.list_key)
     return [_settlement(r) for r in page], following
 
 

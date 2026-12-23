@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 const API = `/api/bff/workspaces/${WORKSPACE_ID}/settlements`;
-const LIST = `GET ${API}?group_id=${GROUP_ID}&limit=200`;
+const LIST = `GET ${API}?group_id=${GROUP_ID}&limit=100`;
 
 function settlement(overrides: Partial<Settlement> = {}): Settlement {
   return {
@@ -54,7 +54,10 @@ function wrap(children: ReactNode, ws: Workspace = workspace(), oversight = fals
   );
 }
 
-const page = (items: Settlement[]) => () => Response.json({ items, next_offset: null });
+const page =
+  (data: Settlement[], next_cursor: string | null = null) =>
+  () =>
+    Response.json({ data, next_cursor });
 
 describe("group payments", () => {
   it("lists payments and lets the recipient confirm one", async () => {
@@ -170,5 +173,17 @@ describe("group payments", () => {
     render(wrap(<Settlements onChanged={vi.fn()} />));
     expect(await screen.findByText("(Wrong amount)")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
+  });
+  it("shows older payments a page at a time", async () => {
+    stubFetch({
+      [LIST]: page([settlement()], "c1"),
+      [`${LIST}&cursor=c1`]: page([settlement({ id: "s2", note: "Older one" })]),
+    });
+    render(wrap(<Settlements onChanged={vi.fn()} />));
+    await screen.findByText(/Sana paid You/);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Show more" }));
+    expect(await screen.findByText("(Older one)")).toBeTruthy();
+    expect(screen.getAllByRole("row")).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 });

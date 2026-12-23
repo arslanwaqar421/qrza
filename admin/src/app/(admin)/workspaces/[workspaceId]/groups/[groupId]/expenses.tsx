@@ -1,20 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { ShowMore } from "@/components/show-more";
 import { useCanRecordExpense, useGroup } from "@/lib/client/group";
 import { formatAmount } from "@/lib/client/money";
-import { api } from "@/lib/client/api";
-import type { CursorPage, ExpenseSummary } from "@/lib/client/types";
-import { useLoad } from "@/lib/client/use-load";
+import type { ExpenseSummary } from "@/lib/client/types";
+import { useCursorList } from "@/lib/client/use-cursor-list";
 import { useWorkspace } from "@/lib/client/workspace";
 
 const LIMIT = 100;
-
-/** Pages loaded after the first, for the list at `path`. */
-type More = { path: string; items: ExpenseSummary[]; next: string | null };
 
 /** The group's expenses, newest expense date first, a page at a time. */
 export function Expenses() {
@@ -22,31 +18,10 @@ export function Expenses() {
   const { group, oversight, readQuery } = useGroup();
   const query = readQuery ? `${readQuery}&limit=${LIMIT}` : `?limit=${LIMIT}`;
   const base = `/workspaces/${workspace.id}/groups/${group.id}/expenses`;
-  const path = `${base}${query}`;
-  const { load } = useLoad<CursorPage<ExpenseSummary>>(path);
-  const [more, setMore] = useState<More | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [moreError, setMoreError] = useState<unknown>(null);
+  const list = useCursorList<ExpenseSummary>(`${base}${query}`);
+  const { load, items } = list;
   const view = oversight ? "?view=oversight" : "";
   const canAdd = useCanRecordExpense();
-
-  const extra = more?.path === path ? more : null;
-  const items = load.state === "ready" ? [...load.data.data, ...(extra?.items ?? [])] : [];
-  const next = load.state === "ready" ? (extra ? extra.next : load.data.next_cursor) : null;
-
-  async function showMore() {
-    if (next === null) return;
-    setBusy(true);
-    setMoreError(null);
-    try {
-      const page = await api<CursorPage<ExpenseSummary>>(`${path}&cursor=${encodeURIComponent(next)}`);
-      setMore({ path, items: [...(extra?.items ?? []), ...page.data], next: page.next_cursor });
-    } catch (error) {
-      setMoreError(error);
-    } finally {
-      setBusy(false);
-    }
-  }
 
   return (
     <section className="stack">
@@ -86,14 +61,7 @@ export function Expenses() {
           </tbody>
         </table>
       )}
-      {moreError !== null && <ErrorText error={moreError} />}
-      {next !== null && (
-        <p>
-          <button type="button" onClick={showMore} disabled={busy}>
-            {busy ? "Loading…" : "Show more"}
-          </button>
-        </p>
-      )}
+      <ShowMore list={list} />
     </section>
   );
 }

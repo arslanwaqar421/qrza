@@ -90,5 +90,5 @@ class SettlementDetailResponse(SettlementResponse):
 
 
 class SettlementListResponse(BaseModel):
-    items: list[SettlementResponse]
-    next_offset: int | None
+    data: list[SettlementResponse]
+    next_cursor: str | None

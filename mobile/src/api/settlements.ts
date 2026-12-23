@@ -3,7 +3,7 @@
 import { session } from "../auth/session";
 import type { Money, PersonRef } from "./expenses";
 import { segment } from "./http";
-import { allPages, type Page } from "./paging";
+import { allPages, type CursorPage } from "./paging";
 
 export type SettlementMethod =
   | "bank_transfer"
@@ -129,12 +129,12 @@ export function listSettlementsPage(
   filters: SettlementFilters,
   signal?: AbortSignal,
   limit = SETTLEMENT_PAGE_LIMIT,
-): Promise<Page<Settlement>> {
+): Promise<CursorPage<Settlement>> {
   const query: Record<string, string | number> = { limit };
   for (const [key, value] of Object.entries(filters)) {
     if (value !== undefined) query[key] = value;
   }
-  return session.authorized<Page<Settlement>>(settlementsOf(workspaceId), { query, signal });
+  return session.authorized<CursorPage<Settlement>>(settlementsOf(workspaceId), { query, signal });
 }
 
 /** One payment with its status history. */

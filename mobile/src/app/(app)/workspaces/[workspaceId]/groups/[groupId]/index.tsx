@@ -503,7 +503,7 @@ function GroupPayments({
     [workspaceId, groupId],
   );
   const query = useQuery(load);
-  const payments = (query.data?.items ?? []).filter((payment) => payment.group_id === groupId);
+  const payments = (query.data?.data ?? []).filter((payment) => payment.group_id === groupId);
   const nameOf = (person: PersonRef) =>
     person.id === myId ? "You" : (person.display_name ?? "Former participant");
 
@@ -546,7 +546,7 @@ function GroupPayments({
             })}
           </View>
         ) : null}
-        {query.data?.next_offset != null ? (
+        {query.data?.next_cursor != null ? (
           <Text style={styles.muted}>Showing the latest payments.</Text>
         ) : null}
       </Loadable>

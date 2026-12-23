@@ -341,7 +341,7 @@ async def test_the_payer_and_the_recipient_attach_proof_the_group_can_see(
     for who in (team.admin, team.viewer, team.outsider):
         assert await url_status(api, team, who, proof) == 404
     listed_page = await api.ok("GET", f"{team.path}/settlements", team.member)
-    assert "attachments" not in listed_page["items"][0]
+    assert "attachments" not in listed_page["data"][0]
     # No detach for proof.
     gone = await api.call("DELETE", f"{path}/attachments/{proof}", team.other)
     assert gone.status_code in (404, 405)

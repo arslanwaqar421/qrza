@@ -42,24 +42,24 @@ describe("settlements", () => {
 
   it("lists every page with the filters given, leaving out undefined ones", async () => {
     mockAuthorized
-      .mockResolvedValueOnce({ items: [{ id: "s1" }], next_offset: 200 })
-      .mockResolvedValueOnce({ items: [{ id: "s2" }], next_offset: null });
+      .mockResolvedValueOnce({ data: [{ id: "s1" }], next_cursor: "c1" })
+      .mockResolvedValueOnce({ data: [{ id: "s2" }], next_cursor: null });
     const controller = new AbortController();
     await expect(
       listSettlements("w1", controller.signal, { status: "pending", group_id: undefined }),
     ).resolves.toEqual([{ id: "s1" }, { id: "s2" }]);
     expect(mockAuthorized).toHaveBeenNthCalledWith(1, "/workspaces/w1/settlements", {
-      query: { status: "pending", limit: 200 },
+      query: { status: "pending", limit: 100 },
       signal: controller.signal,
     });
     expect(mockAuthorized).toHaveBeenNthCalledWith(2, "/workspaces/w1/settlements", {
-      query: { status: "pending", limit: 200, offset: 200 },
+      query: { status: "pending", limit: 100, cursor: "c1" },
       signal: controller.signal,
     });
   });
 
   it("reads the newest page of a group's payments", async () => {
-    mockAuthorized.mockResolvedValue({ items: [], next_offset: null });
+    mockAuthorized.mockResolvedValue({ data: [], next_cursor: null });
     await listSettlementsPage("w1", { group_id: "g1", role: undefined });
     expect(mockAuthorized).toHaveBeenCalledWith("/workspaces/w1/settlements", {
       query: { limit: 50, group_id: "g1" },

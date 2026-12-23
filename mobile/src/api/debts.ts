@@ -3,7 +3,7 @@
 import { session } from "../auth/session";
 import type { Money, PersonRef } from "./expenses";
 import { segment } from "./http";
-import { allPages } from "./paging";
+import { allOffsetPages } from "./paging";
 
 export type DebtStatus = "open" | "partially_settled" | "settled" | "superseded" | "written_off";
 
@@ -78,7 +78,7 @@ export function listMyDebts(
   signal?: AbortSignal,
   filters: DebtFilters = {},
 ): Promise<DebtView[]> {
-  return allPages<DebtView>(`${workspacePath(workspaceId)}/debts`, signal, filters);
+  return allOffsetPages<DebtView>(`${workspacePath(workspaceId)}/debts`, signal, filters);
 }
 
 /** The statuses of a debt that can still be paid. */

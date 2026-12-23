@@ -1,7 +1,7 @@
 /** A workspace's expense categories: the system set plus its own. */
 
 import { segment } from "./http";
-import { allPages } from "./paging";
+import { allOffsetPages } from "./paging";
 
 export type Category = {
   id: string;
@@ -12,5 +12,5 @@ export type Category = {
 };
 
 export function listCategories(workspaceId: string, signal?: AbortSignal): Promise<Category[]> {
-  return allPages<Category>(`/workspaces/${segment(workspaceId)}/categories`, signal);
+  return allOffsetPages<Category>(`/workspaces/${segment(workspaceId)}/categories`, signal);
 }

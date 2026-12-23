@@ -2,7 +2,7 @@
 
 import { session } from "../auth/session";
 import { segment } from "./http";
-import { allPages } from "./paging";
+import { allOffsetPages } from "./paging";
 import type { Role, Workspace } from "./workspaces";
 
 export type GrantableRole = Exclude<Role, "owner">;
@@ -46,7 +46,7 @@ export type NewInvitation =
 const base = (workspaceId: string) => `/workspaces/${segment(workspaceId)}`;
 
 export async function listMembers(workspaceId: string, signal?: AbortSignal): Promise<Member[]> {
-  const members = await allPages<Member>(`${base(workspaceId)}/members`, signal);
+  const members = await allOffsetPages<Member>(`${base(workspaceId)}/members`, signal);
   // The API lists only active members; this is a cheap guard.
   return members.filter((member) => member.status === "active");
 }

@@ -243,13 +243,13 @@ function serve({
         };
       }
       if (path === "/workspaces/w1/groups/g1/balances") return { currency: "PKR", items: [] };
-      if (path === "/workspaces/w1/groups/g1/expenses") return { items: [], next_offset: null };
+      if (path === "/workspaces/w1/groups/g1/expenses") return { data: [], next_cursor: null };
       if (path === "/workspaces/w1/settlements") {
         if (options.query?.status === "pending") {
-          return { items: waiting, next_offset: null };
+          return { data: waiting, next_cursor: null };
         }
         return {
-          items: [
+          data: [
             settlementOf("s5", { status: "completed", method: "bank_transfer" }),
             settlementOf("s6", {
               payer: people.u1,
@@ -260,7 +260,7 @@ function serve({
             }),
             settlementOf("s7", { group_id: "g2" }),
           ],
-          next_offset: null,
+          next_cursor: null,
         };
       }
     }
@@ -350,7 +350,7 @@ describe("settle up", () => {
     }
     expect(callsTo("/workspaces/w1/debts")).toHaveLength(2);
     expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/settlements", {
-      query: { status: "pending", group_id: "g1", limit: 200 },
+      query: { status: "pending", group_id: "g1", limit: 100 },
       signal: expect.any(AbortSignal),
     });
     // The payment to Bilal is in another group.

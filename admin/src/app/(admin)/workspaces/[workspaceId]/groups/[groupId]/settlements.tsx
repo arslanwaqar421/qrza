@@ -4,17 +4,18 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { ShowMore } from "@/components/show-more";
 import { api } from "@/lib/client/api";
 import { localDate } from "@/lib/client/dates";
 import { useCanRecordExpense, useGroup } from "@/lib/client/group";
 import { SETTLEMENT_METHOD_LABEL, SETTLEMENT_STATUS_LABEL } from "@/lib/client/labels";
 import { formatAmount } from "@/lib/client/money";
 import { useAccount } from "@/lib/client/session";
-import type { Page, Settlement } from "@/lib/client/types";
-import { useLoad } from "@/lib/client/use-load";
+import type { Settlement } from "@/lib/client/types";
+import { useCursorList } from "@/lib/client/use-cursor-list";
 import { useWorkspace } from "@/lib/client/workspace";
 
-const LIMIT = 200;
+const LIMIT = 100;
 /** The longest note the API takes (settlements schemas.py). */
 const NOTE_MAX = 500;
 
@@ -32,7 +33,8 @@ export function Settlements({ onChanged }: { onChanged: () => void }) {
   const canWrite = useCanRecordExpense();
   const query = `?group_id=${group.id}&limit=${LIMIT}${readQuery ? `&${readQuery.slice(1)}` : ""}`;
   const path = `/workspaces/${workspace.id}/settlements`;
-  const { load, reload } = useLoad<Page<Settlement>>(`${path}${query}`);
+  const list = useCursorList<Settlement>(`${path}${query}`);
+  const { load, reload, items } = list;
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const view = oversight ? "?view=oversight" : "";
@@ -85,8 +87,8 @@ export function Settlements({ onChanged }: { onChanged: () => void }) {
       {error !== null && <ErrorText error={error} />}
       {load.state === "loading" && <p className="muted">Loading…</p>}
       {load.state === "failed" && <ErrorText error={load.error} />}
-      {load.state === "ready" && load.data.items.length === 0 && <p className="muted">No payments yet.</p>}
-      {load.state === "ready" && load.data.items.length > 0 && (
+      {load.state === "ready" && items.length === 0 && <p className="muted">No payments yet.</p>}
+      {items.length > 0 && (
         <table>
           <thead>
             <tr>
@@ -98,7 +100,7 @@ export function Settlements({ onChanged }: { onChanged: () => void }) {
             </tr>
           </thead>
           <tbody>
-            {load.data.items.map((s) => {
+            {items.map((s) => {
               const pending = canWrite && s.status === "pending";
               const recipient = pending && s.recipient.id === account.id;
               const recorder = pending && s.recorded_by === account.id;
@@ -156,9 +158,7 @@ export function Settlements({ onChanged }: { onChanged: () => void }) {
           </tbody>
         </table>
       )}
-      {load.state === "ready" && load.data.next_offset !== null && (
-        <p className="muted">Showing the newest {LIMIT}.</p>
-      )}
+      <ShowMore list={list} />
     </section>
   );
 }
