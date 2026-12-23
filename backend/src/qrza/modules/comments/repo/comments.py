@@ -15,6 +15,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
+
 
 @dataclass(frozen=True, slots=True)
 class CommentRow:
@@ -69,17 +71,29 @@ async def expense_group(session: AsyncSession, expense_id: uuid.UUID) -> uuid.UU
     return found if isinstance(found, uuid.UUID) else None
 
 
+_SORT = ("c.created_at", "c.id")
+#: The cursor key of ``list_for``, in ``_SORT`` order.
+LIST_KEY: KeyShape = (datetime, uuid.UUID)
+
+
+def list_key(row: CommentRow) -> tuple[datetime, uuid.UUID]:
+    return (row.created_at, row.id)
+
+
 async def list_for(
-    session: AsyncSession, expense_id: uuid.UUID, limit: int, offset: int
+    session: AsyncSession,
+    expense_id: uuid.UUID,
+    limit: int,
+    after: tuple[KeyValue, ...] | None = None,
 ) -> list[CommentRow]:
-    """Up to ``limit + 1`` comments of the expense, oldest first."""
-    rows = await session.execute(
-        text(
-            _SELECT + " WHERE c.expense_id = :e ORDER BY c.created_at, c.id"
-            " LIMIT :limit OFFSET :offset"
-        ),
-        {"e": expense_id, "limit": limit + 1, "offset": offset},
-    )
+    """Up to ``limit + 1`` comments of the expense, oldest first, after the
+    ``LIST_KEY`` key ``after`` when given."""
+    sql = _SELECT + " WHERE c.expense_id = :e"
+    params: dict[str, Any] = {"e": expense_id, "limit": limit + 1}
+    if after is not None:
+        sql += " AND " + after_key(_SORT, descending=False)
+        params.update(after_params(after))
+    rows = await session.execute(text(sql + " ORDER BY c.created_at, c.id LIMIT :limit"), params)
     return [_row(r) for r in rows]
 
 
