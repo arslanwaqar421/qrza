@@ -20,6 +20,8 @@ dependencies = [
     "argon2-cffi>=25.1.0",
     "pyjwt[crypto]>=2.15.1",
     "cryptography>=44",
+    "fpdf2>=2.9.0",
+    "uharfbuzz>=0.57.0",
 ]
 
 [dependency-groups]
@@ -33,6 +35,7 @@ dev = [
     "celery-types>=0.22",
     "boto3-stubs[s3]>=1.35",
     "hypothesis>=6.177.1",
+    "pypdf>=7.4.2",
 ]
 
 [build-system]

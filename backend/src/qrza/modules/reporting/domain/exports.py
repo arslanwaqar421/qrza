@@ -16,7 +16,8 @@ columns, which hold amounts and counts the server wrote (``-5.00``), keep a
 plain ASCII number as it is; every other cell, all user text included (names,
 categories), is always neutralised, even when it looks like a number.
 
-PDF is Latin-1 only (see ``pdf``): Urdu and other non-Latin text prints as ``?``.
+PDF embeds its fonts (see ``pdf``), so Urdu text prints as Urdu, right to left;
+cells longer than 40 characters are cut.
 """
 
 import csv
@@ -26,7 +27,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from qrza.core.money import currency_exponent
-from qrza.modules.reporting.domain.pdf import text_pdf
+from qrza.modules.reporting.domain.pdf import tables_pdf
 from qrza.modules.reporting.domain.reports import (
     Breakdown,
     Category,
@@ -229,17 +230,16 @@ def _cell(value: str) -> str:
 
 
 def to_pdf(tables: list[Table]) -> bytes:
-    lines = ["QRZA report", ""]
-    for table in tables:
-        rows = [tuple(_cell(c) for c in row) for row in (table.header, *table.rows)]
-        widths = [max(len(row[i]) for row in rows) for i in range(len(table.header))]
-        lines.append(table.title)
-        for n, row in enumerate(rows):
-            lines.append("  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)).rstrip())
-            if n == 0:
-                lines.append("  ".join("-" * w for w in widths))
-        lines.append("")
-    return text_pdf(lines)
+    cut = [
+        Table(
+            table.title,
+            table.header,
+            [tuple(_cell(c) for c in row) for row in table.rows],
+            table.numeric,
+        )
+        for table in tables
+    ]
+    return tables_pdf("QRZA report", cut)
 
 
 def render(file_format: str, tables: list[Table]) -> bytes:

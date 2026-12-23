@@ -1,4 +1,4 @@
-"""Report export files (CSV and the minimal PDF writer) and the worker's export task,
+"""Report export files (CSV and PDF) and the worker's export task,
 without a database or network."""
 
 import codecs
@@ -11,19 +11,21 @@ from typing import Any
 
 import pytest
 from celery.exceptions import Retry, SoftTimeLimitExceeded
+from pypdf import PdfReader
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from qrza import worker
 from qrza.core.storage import StorageError
 from qrza.modules.reporting.domain.exports import (
     Table,
+    _numeric,
     download_name,
     report_tables,
     safe_cell,
     to_csv,
     to_pdf,
 )
-from qrza.modules.reporting.domain.pdf import LINES_PER_PAGE, text_pdf
+from qrza.modules.reporting.domain.pdf import clean, tables_pdf
 from qrza.modules.reporting.domain.reports import (
     Breakdown,
     Category,
@@ -64,26 +66,25 @@ KWARGS = {
 
 
 def check_pdf(data: bytes) -> bytes:
-    """Check a PDF's structure (header, every cross-reference offset pointing at
-    its object, stream lengths, trailer) and return the text it shows."""
-    assert data.startswith(b"%PDF-1.4\n")
-    found = re.search(rb"startxref\n(\d+)\n%%EOF\n$", data)
-    assert found is not None
-    table = data[int(found.group(1)) :]
-    assert table.startswith(b"xref\n0 ")
-    lines = table.split(b"\n")
-    count = int(lines[1].split()[1])
-    entries = table[len(lines[0]) + len(lines[1]) + 2 :][: 20 * count]
-    assert entries[:20] == b"0000000000 65535 f \n"
-    for number in range(1, count):
-        entry = entries[20 * number : 20 * (number + 1)]
-        assert entry.endswith(b" 00000 n \n"), entry
-        assert data[int(entry[:10]) :].startswith(b"%d 0 obj\n" % number)
-    assert b"trailer\n<< /Size %d /Root 1 0 R >>" % count in table
-    for stream in re.finditer(rb"<< /Length (\d+) >>\nstream\n", data):
-        end = stream.end() + int(stream.group(1))
-        assert data[end : end + 10] == b"\nendstream"
-    return b"\n".join(re.findall(rb"\(((?:\\.|[^\\)])*)\) Tj", data))
+    """Check that a PDF parses, with its fonts embedded, and return the text it
+    shows (UTF-8)."""
+    assert data.startswith(b"%PDF-")
+    reader = PdfReader(io.BytesIO(data), strict=True)
+    for page in reader.pages:
+        for font in page["/Resources"]["/Font"].values():
+            descendant = font.get_object()["/DescendantFonts"][0].get_object()
+            assert "/FontFile2" in descendant["/FontDescriptor"]
+    return "\n".join(page.extract_text() for page in reader.pages).encode()
+
+
+def fonts(data: bytes) -> set[str]:
+    """The base names of the fonts a PDF uses, without their subset tags."""
+    reader = PdfReader(io.BytesIO(data))
+    return {
+        str(font.get_object()["/BaseFont"]).split("+")[-1]
+        for page in reader.pages
+        for font in page["/Resources"]["/Font"].values()
+    }
 
 
 def rows(data: bytes) -> list[list[str]]:
@@ -159,24 +160,57 @@ def test_a_pdf_export_is_well_formed_and_holds_the_numbers() -> None:
     for text in (b"QRZA report", b"470.00", b"-5.00", b"2026-12-18", str(GROUP).encode()):
         assert text in shown
     assert b"=HYPERLINK" in shown
-    # Parentheses and backslashes are escaped; what Latin-1 lacks prints as ?.
-    assert b"Ali \\(Jr\\) \\\\ ???" in shown
-    assert b"/Count 1" in data
+    assert b"Ali (Jr) \\" in shown
+    assert len(PdfReader(io.BytesIO(data)).pages) == 1
 
 
-def test_long_text_takes_several_pages_and_is_cut_at_the_margin() -> None:
-    lines = [f"line {n} " + "x" * 200 for n in range(2 * LINES_PER_PAGE + 1)]
-    data = text_pdf(lines)
-    shown = check_pdf(data)
-    assert b"/Count 3" in data
-    assert all(len(line) <= 95 for line in shown.split(b"\n"))
-    assert shown.count(b"line ") == len(lines)
-    assert check_pdf(text_pdf([])) == b""
+def test_urdu_is_set_in_the_embedded_nastaliq_font() -> None:
+    latin = Table("People", ("person",), [("Ayesha",)])
+    assert fonts(tables_pdf("QRZA report", [latin])) == {"NotoSansMono"}
+    urdu = Table(
+        "People", ("person", "net"), [("علی رضا", "-5.00"), ("Ali (عائشہ)", "1.00")], _numeric(1)
+    )
+    data = tables_pdf("QRZA report", [urdu])
+    assert fonts(data) == {"NotoSansMono", "NotoNastaliqUrdu"}
+    shown = check_pdf(data).decode()
+    for letter in "علیرضاعائشہ":
+        assert letter in shown
 
 
-def test_control_characters_never_reach_the_pdf() -> None:
-    shown = check_pdf(text_pdf(["a\x00b\nc\x7f) Tj ET"]))
-    assert shown == b"a b c \\) Tj ET"
+def test_long_tables_continue_on_new_pages_with_their_header() -> None:
+    table = Table(
+        "By month", ("month", "amount"), [(f"m{n}", "1.00") for n in range(120)], _numeric(1)
+    )
+    data = tables_pdf("QRZA report", [table])
+    pages = PdfReader(io.BytesIO(data)).pages
+    assert len(pages) >= 3
+    assert all("month" in page.extract_text() for page in pages)
+    assert check_pdf(data).count(b"1.00") == 120
+
+
+def test_long_cells_are_cut_and_wrap_inside_the_page() -> None:
+    shown = check_pdf(to_pdf([Table("Notes", ("note",), [("x" * 200,)])]))
+    assert shown.count(b"x") == 39
+    assert b"~" in shown
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("a\x00b\nc\x7f", "a b c "),
+        # An override that would show "00.01" as "10.00".
+        ("\u202e00.01\u202c", "00.01"),
+        ("\u2067علی\u2069 \u200fx\u200e\u061c", "علی x"),
+        ("علی (Jr)", "علی (Jr)"),
+    ],
+)
+def test_control_and_bidi_formatting_characters_never_reach_the_pdf(text: str, kept: str) -> None:
+    assert clean(text) == kept
+
+
+def test_characters_neither_font_has_are_left_out() -> None:
+    shown = check_pdf(tables_pdf("QRZA report", [Table("People", ("person",), [("Ali 🌭 中",)])]))
+    assert b"Ali" in shown
 
 
 def test_the_download_name_is_fixed() -> None:
