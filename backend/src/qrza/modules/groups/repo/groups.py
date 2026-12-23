@@ -15,6 +15,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from qrza.core.paging import KeyShape, KeyValue, after_key_first_descending, after_params
+
 _SELECT = (
     "SELECT g.id, g.name, g.description, g.status, g.created_by, g.archived_at, g.version,"
     " g.created_at, g.updated_at, app.is_group_manager(g.id) AS is_manager"
@@ -59,10 +61,26 @@ def _group(row: Any) -> GroupRow:
     )
 
 
-async def list_visible(session: AsyncSession, limit: int, offset: int) -> list[GroupRow]:
+_SORT = ("g.created_at", "g.id")
+#: The cursor key of ``list_visible``, in ``_SORT`` order.
+LIST_KEY: KeyShape = (datetime, uuid.UUID)
+
+
+def list_key(row: GroupRow) -> tuple[datetime, uuid.UUID]:
+    return (row.created_at, row.id)
+
+
+async def list_visible(
+    session: AsyncSession, limit: int, after: tuple[KeyValue, ...] | None = None
+) -> list[GroupRow]:
+    """``limit`` groups, newest first, after the ``LIST_KEY`` key ``after`` when given."""
+    sql = _SELECT
+    params: dict[str, Any] = {"limit": limit}
+    if after is not None:
+        sql += " AND " + after_key_first_descending(_SORT)
+        params.update(after_params(after))
     rows = await session.execute(
-        text(f"{_SELECT} ORDER BY g.created_at DESC, g.id LIMIT :limit OFFSET :offset"),
-        {"limit": limit, "offset": offset},
+        text(f"{sql} ORDER BY g.created_at DESC, g.id LIMIT :limit"), params
     )
     return [_group(row) for row in rows]
 

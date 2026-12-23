@@ -4,7 +4,7 @@ and the record of each oversight read."""
 import uuid
 from dataclasses import asdict
 
-from qrza.core.paging import split_page
+from qrza.core.paging import cursor_page, read_cursor
 from qrza.modules.audit.domain.errors import AuditForbiddenError
 from qrza.modules.audit.domain.model import (
     LOG_ROLES,
@@ -18,35 +18,45 @@ from qrza.modules.tenancy.public import WorkspaceScope
 
 
 def _event(row: repo.EventRow) -> AuditEvent:
-    return AuditEvent(**asdict(row))
+    fields = asdict(row)
+    del fields["seq"]  # only the cursor needs it
+    return AuditEvent(**fields)
+
+
+async def _page(
+    scope: WorkspaceScope, filters: AuditFilter, limit: int, cursor: str | None
+) -> tuple[list[AuditEvent], str | None]:
+    after = read_cursor(cursor, repo.LIST_KEY)
+    rows = await repo.list_events(scope.session, asdict(filters), limit + 1, after)
+    page, following = cursor_page(rows, limit, repo.list_key)
+    return [_event(r) for r in page], following
 
 
 async def audit_log(
-    scope: WorkspaceScope, found: AuditFilter, limit: int, offset: int
-) -> tuple[list[AuditEvent], int | None]:
+    scope: WorkspaceScope, found: AuditFilter, limit: int, cursor: str | None = None
+) -> tuple[list[AuditEvent], str | None]:
     """Owner or Admin: the workspace-wide events and those of the caller's
-    groups, newest first (row-level security keeps other groups out)."""
+    groups, newest first (row-level security keeps other groups out), and the
+    next page's cursor. A cursor this list did not give out is a 400."""
     if scope.role not in LOG_ROLES:
         raise AuditForbiddenError
-    rows = await repo.list_events(scope.session, asdict(found), limit + 1, offset)
-    return split_page([_event(r) for r in rows], limit, offset)
+    return await _page(scope, found, limit, cursor)
 
 
 async def group_activity(
-    scope: WorkspaceScope, group_id: uuid.UUID, limit: int, offset: int
-) -> tuple[list[AuditEvent], int | None]:
-    """A group's events, newest first. The caller has already checked that the
-    group is visible to them; the database shows only what they may read."""
-    filters = asdict(AuditFilter(group_id=group_id))
-    rows = await repo.list_events(scope.session, filters, limit + 1, offset)
-    return split_page([_event(r) for r in rows], limit, offset)
+    scope: WorkspaceScope, group_id: uuid.UUID, limit: int, cursor: str | None = None
+) -> tuple[list[AuditEvent], str | None]:
+    """A group's events, newest first, and the next page's cursor. The caller
+    has already checked that the group is visible to them; the database shows
+    only what they may read."""
+    return await _page(scope, AuditFilter(group_id=group_id), limit, cursor)
 
 
 async def recent_group_activity(scope: WorkspaceScope, limit: int) -> list[AuditEvent]:
     """The newest events of the groups the caller can open, across the workspace.
     Oversight is never on here, so an Owner or Admin sees only their own groups."""
     filters = asdict(AuditFilter(open_groups_only=True))
-    rows = await repo.list_events(scope.session, filters, limit, 0)
+    rows = await repo.list_events(scope.session, filters, limit)
     return [_event(r) for r in rows]
 
 

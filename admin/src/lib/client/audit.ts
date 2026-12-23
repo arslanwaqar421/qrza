@@ -77,7 +77,7 @@ export const NO_FILTERS: AuditFilters = { actor_id: "", action: "", group_id: ""
 const ACTION_PATTERN = /^[a-z_]+\.[a-z_]+$/;
 
 /** The API query for the filters; values that aren't of the API's form are left out. */
-export function auditQuery(filters: AuditFilters, offset: number): string {
+export function auditQuery(filters: AuditFilters, cursor: string | null): string {
   const query = new URLSearchParams();
   if (isUuid(filters.actor_id)) query.set("actor_id", filters.actor_id);
   if (ACTION_PATTERN.test(filters.action)) query.set("action", filters.action);
@@ -87,6 +87,6 @@ export function auditQuery(filters: AuditFilters, offset: number): string {
   if (from) query.set("from", from);
   if (to) query.set("to", to);
   query.set("limit", String(AUDIT_PAGE_SIZE));
-  query.set("offset", String(offset));
+  if (cursor !== null) query.set("cursor", cursor);
   return query.toString();
 }

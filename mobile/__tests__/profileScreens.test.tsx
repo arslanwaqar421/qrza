@@ -196,11 +196,11 @@ describe("workspace switcher", () => {
     mockApi.handler = (path, options) => {
       if (path === "/me/workspaces" && !options.method) {
         return {
-          items: [
+          data: [
             myWorkspace({ unread_count: 3, last_active: true }),
             myWorkspace({ id: "w2", name: "Family", role: "viewer", unread_more: true }),
           ],
-          next_offset: null,
+          next_cursor: null,
         };
       }
       if (path === "/notifications/unread-count") return { count: 0, more: false };
@@ -214,7 +214,7 @@ describe("workspace switcher", () => {
   it("remembers a workspace once it opens", async () => {
     mockApi.handler = (path, options) => {
       if (path === "/workspaces/w1" && !options.method) return flat;
-      if (path === "/workspaces/w1/groups") return { items: [], next_offset: null };
+      if (path === "/workspaces/w1/groups") return { data: [], next_cursor: null };
       if (path === "/me/active-workspace" && options.method === "PUT") return undefined;
       throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
     };
@@ -230,7 +230,7 @@ describe("workspace switcher", () => {
   it("keeps the welcome and says so when recording it fails", async () => {
     mockState.user.onboarding_completed_at = null;
     mockApi.handler = (path, options) => {
-      if (path === "/me/workspaces") return { items: [], next_offset: null };
+      if (path === "/me/workspaces") return { data: [], next_cursor: null };
       if (path === "/notifications/unread-count") return { count: 0, more: false };
       if (path === "/me/onboarding/complete") throw new ApiError(503, "service_unavailable", null);
       throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
@@ -246,7 +246,7 @@ describe("workspace switcher", () => {
     mockState.user.last_active_workspace_id = "w1";
     mockApi.handler = (path, options) => {
       if (path === "/workspaces/w1" && !options.method) return flat;
-      if (path === "/workspaces/w1/groups") return { items: [], next_offset: null };
+      if (path === "/workspaces/w1/groups") return { data: [], next_cursor: null };
       throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
     };
     await renderRouter("src/app", { initialUrl: "/workspaces/w1" });
@@ -258,7 +258,7 @@ describe("workspace switcher", () => {
 describe("first run", () => {
   function serveHome() {
     mockApi.handler = (path, options) => {
-      if (path === "/me/workspaces") return { items: [], next_offset: null };
+      if (path === "/me/workspaces") return { data: [], next_cursor: null };
       if (path === "/notifications/unread-count") return { count: 0, more: false };
       if (path === "/me/onboarding/complete" && options.method === "POST") return undefined;
       throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
@@ -321,15 +321,15 @@ describe("group activity", () => {
   it("shows who did what, newest first, and pages to older entries", async () => {
     mockApi.handler = (path, options) => {
       if (path === "/workspaces/w1/groups/g1/activity") {
-        if (options.query?.offset === 50) {
-          return { items: [item("c", "Group created", null)], next_offset: null };
+        if (options.query?.cursor === "c1") {
+          return { data: [item("c", "Group created", null)], next_cursor: null };
         }
         return {
-          items: [
+          data: [
             item("a", "Dinner was added", { id: "u1", display_name: "Ayesha" }),
             item("b", "Bilal left the group", { id: "u2", display_name: null }),
           ],
-          next_offset: 50,
+          next_cursor: "c1",
         };
       }
       throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
@@ -346,7 +346,7 @@ describe("group activity", () => {
 
   it("explains an empty group", async () => {
     mockApi.handler = (path) => {
-      if (path === "/workspaces/w1/groups/g1/activity") return { items: [], next_offset: null };
+      if (path === "/workspaces/w1/groups/g1/activity") return { data: [], next_cursor: null };
       throw new Error(`unexpected ${path}`);
     };
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/activity" });

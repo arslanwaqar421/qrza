@@ -1,13 +1,11 @@
 "use client";
 
-import { useState } from "react";
-
 import { ErrorText } from "@/components/error-text";
 import { isOversightOff, OversightOff } from "@/components/oversight-off";
-import { Pager } from "@/components/pager";
+import { Pager, usePageTrail } from "@/components/pager";
 import { actorName, AUDIT_PAGE_SIZE, localDateTime } from "@/lib/client/audit";
 import { useGroup } from "@/lib/client/group";
-import type { ActivityItem, Page } from "@/lib/client/types";
+import type { ActivityItem, CursorPage } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
@@ -15,11 +13,11 @@ import { useWorkspace } from "@/lib/client/workspace";
 export function GroupActivity() {
   const { workspace } = useWorkspace();
   const { group, readQuery } = useGroup();
-  const [offset, setOffset] = useState(0);
+  const trail = usePageTrail();
   const query = new URLSearchParams(readQuery);
   query.set("limit", String(AUDIT_PAGE_SIZE));
-  query.set("offset", String(offset));
-  const { load } = useLoad<Page<ActivityItem>>(`/workspaces/${workspace.id}/groups/${group.id}/activity?${query}`);
+  if (trail.cursor !== null) query.set("cursor", trail.cursor);
+  const { load } = useLoad<CursorPage<ActivityItem>>(`/workspaces/${workspace.id}/groups/${group.id}/activity?${query}`);
 
   return (
     <section className="stack" aria-label="Group activity">
@@ -28,11 +26,11 @@ export function GroupActivity() {
       {load.state === "failed" &&
         (isOversightOff(load.error) ? <OversightOff workspace={workspace} /> : <ErrorText error={load.error} />)}
       {load.state === "ready" &&
-        (load.data.items.length === 0 ? (
-          <p className="muted">{offset === 0 ? "Nothing has happened in this group yet." : "No older activity."}</p>
+        (load.data.data.length === 0 ? (
+          <p className="muted">{trail.cursor === null ? "Nothing has happened in this group yet." : "No older activity."}</p>
         ) : (
           <ol className="list">
-            {load.data.items.map((item) => (
+            {load.data.data.map((item) => (
               <li key={item.id}>
                 <span>{item.summary}</span>{" "}
                 <span className="muted">
@@ -42,11 +40,7 @@ export function GroupActivity() {
             ))}
           </ol>
         ))}
-      <Pager
-        offset={offset}
-        nextOffset={load.state === "ready" ? load.data.next_offset : null}
-        onChange={setOffset}
-      />
+      <Pager trail={trail} next={load.state === "ready" ? load.data.next_cursor : null} />
     </section>
   );
 }

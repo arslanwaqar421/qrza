@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { ErrorText } from "@/components/error-text";
-import { Pager } from "@/components/pager";
+import { Pager, usePageTrail } from "@/components/pager";
 import { api } from "@/lib/client/api";
 import { localDateTime } from "@/lib/client/audit";
 import {
@@ -14,7 +14,7 @@ import {
   unreadText,
   useUnread,
 } from "@/lib/client/notifications";
-import type { Page } from "@/lib/client/types";
+import type { CursorPage } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 
 function markRead(id: string): Promise<void> {
@@ -24,9 +24,10 @@ function markRead(id: string): Promise<void> {
 /** The signed-in user's notifications across workspaces, newest first. */
 export default function NotificationsPage() {
   const unread = useUnread();
-  const [offset, setOffset] = useState(0);
-  const { load, reload } = useLoad<Page<AppNotification>>(
-    `/me/notifications?limit=${NOTIFICATION_PAGE_SIZE}&offset=${offset}`,
+  const trail = usePageTrail();
+  const cursor = trail.cursor === null ? "" : `&cursor=${encodeURIComponent(trail.cursor)}`;
+  const { load, reload } = useLoad<CursorPage<AppNotification>>(
+    `/me/notifications?limit=${NOTIFICATION_PAGE_SIZE}${cursor}`,
   );
   // Marked read here since the page was read; the list itself is not re-read for one.
   const [readIds, setReadIds] = useState<ReadonlySet<string>>(new Set());
@@ -79,7 +80,7 @@ export default function NotificationsPage() {
 
   const anyUnread =
     unreadText(unread.load.state === "ready" ? unread.load.data : undefined) !== null ||
-    (load.state === "ready" && load.data.items.some(isUnread));
+    (load.state === "ready" && load.data.data.some(isUnread));
 
   return (
     <section className="stack">
@@ -98,11 +99,11 @@ export default function NotificationsPage() {
       {load.state === "loading" && <p className="muted">Loading…</p>}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" &&
-        (load.data.items.length === 0 ? (
-          <p className="muted">{offset === 0 ? "No notifications yet." : "No older notifications."}</p>
+        (load.data.data.length === 0 ? (
+          <p className="muted">{trail.cursor === null ? "No notifications yet." : "No older notifications."}</p>
         ) : (
           <ol className="list" aria-label="Notifications">
-            {load.data.items.map((item) => {
+            {load.data.data.map((item) => {
               const href = notificationHref(item);
               const isNew = isUnread(item);
               return (
@@ -139,12 +140,7 @@ export default function NotificationsPage() {
             })}
           </ol>
         ))}
-      <Pager
-        offset={offset}
-        pageSize={NOTIFICATION_PAGE_SIZE}
-        nextOffset={load.state === "ready" ? load.data.next_offset : null}
-        onChange={setOffset}
-      />
+      <Pager trail={trail} next={load.state === "ready" ? load.data.next_cursor : null} />
     </section>
   );
 }

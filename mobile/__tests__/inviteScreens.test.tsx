@@ -29,7 +29,18 @@ const mockSession = (() => {
     signOut: jest.fn(async () => {
       mockSession.set({ status: "signedOut" });
     }),
-    authorized: jest.fn(async () => ({ items: [], next_offset: null })),
+    // Every list is empty; the workspace home's totals are zero.
+    authorized: jest.fn(async (path: string) =>
+      path.endsWith("/dashboard")
+        ? {
+            currency: "PKR",
+            outstanding: { owed_to_me: "0.00", i_owe: "0.00", net: "0.00" },
+            pending_to_confirm: 0,
+            pending_awaiting: 0,
+            recent_activity: [],
+          }
+        : { data: [], next_cursor: null },
+    ),
   };
 })();
 jest.mock("../src/auth/session", () => ({ session: mockSession }));

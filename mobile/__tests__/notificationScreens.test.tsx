@@ -103,15 +103,15 @@ function serve(extra?: Handler) {
     const answer = extra?.(path, options);
     if (answer !== undefined) return answer;
     if (path === "/me/notifications" && !options.method) {
-      if (options.query?.offset === 2) {
-        // A page that repeats one already shown, as newer notifications shift pages.
-        return { items: [first[1], note(N3, { title: "Older one" })], next_offset: null };
+      if (options.query?.cursor === "c1") {
+        // A page that repeats one already shown is still shown once.
+        return { data: [first[1], note(N3, { title: "Older one" })], next_cursor: null };
       }
-      return { items: first, next_offset: 2 };
+      return { data: first, next_cursor: "c1" };
     }
     if (path === "/me/notifications/unread-count") return { count: 3, more: false };
     if (path.startsWith("/me/notifications/") && options.method === "POST") return undefined;
-    if (path === "/workspaces" && !options.method) return { items: [], next_offset: null };
+    if (path === "/workspaces" && !options.method) return { data: [], next_cursor: null };
     if (path === `/workspaces/${W}/expenses/${E}`) return { id: E, group_id: G };
     throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
   };

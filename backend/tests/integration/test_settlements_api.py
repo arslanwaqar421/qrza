@@ -143,7 +143,15 @@ async def test_the_same_key_replays_and_another_body_is_refused(api: Api, team: 
     assert {r.status_code for r in raced} == {201}
     assert len({r.json()["id"] for r in raced}) == 1
     mine = await api.ok("GET", f"{team.path}/settlements", team.other, role="payer")
-    assert len(mine["items"]) == 2
+    assert len(mine["data"]) == 2
+    # Paged by cursor, newest first; a cursor the list did not give out is a 400.
+    path = f"{team.path}/settlements"
+    first = await api.ok("GET", path, team.other, role="payer", limit=1)
+    rest = await api.ok("GET", path, team.other, role="payer", limit=1, cursor=first["next_cursor"])
+    assert [s["id"] for s in first["data"] + rest["data"]] == [s["id"] for s in mine["data"]]
+    assert rest["next_cursor"] is None
+    bad = await api.call("GET", path, team.other, cursor=first["next_cursor"] + "x")
+    assert codes(bad) == [(400, "invalid_cursor")]
 
     missing = await api.http.post(
         f"/api/v1{team.path}/settlements", json=payment(debt, "1.00"), headers=team.other.headers
@@ -198,7 +206,7 @@ async def test_settlements_are_seen_by_the_parties_and_the_group_only(api: Api, 
     assert codes(await api.call("GET", path, team.admin)) == [(404, "settlement_not_found")]
     assert (await api.ok("GET", path, team.admin, oversight="true"))["id"] == settlement["id"]
     assert codes(await api.call("GET", path, team.member, oversight="true")) == [(403, "forbidden")]
-    assert (await api.ok("GET", f"{team.path}/settlements", team.admin))["items"] == []
+    assert (await api.ok("GET", f"{team.path}/settlements", team.admin))["data"] == []
     assert (await api.call("GET", path, team.outsider)).status_code == 404
     other_ws = (await api.ok("POST", "/workspaces", team.outsider, {"name": "Elsewhere"}))["id"]
     crossed = await api.call(
@@ -206,9 +214,9 @@ async def test_settlements_are_seen_by_the_parties_and_the_group_only(api: Api, 
     )
     assert codes(crossed) == [(404, "settlement_not_found")]
     received = await api.ok("GET", f"{team.path}/settlements", team.member, role="recipient")
-    assert [s["id"] for s in received["items"]] == [settlement["id"]]
+    assert [s["id"] for s in received["data"]] == [settlement["id"]]
     assert (await api.ok("GET", f"{team.path}/settlements", team.member, role="payer"))[
-        "items"
+        "data"
     ] == []
     listed = await api.call("GET", f"{team.path}/settlements", team.member)
     assert listed.headers["cache-control"] == "private, no-store"
@@ -264,7 +272,7 @@ async def test_a_retry_in_flight_replays_the_first_payment_in_full(
     assert len({r.json()["id"] for r in raced}) == 1
     assert sorted(r.headers.get("idempotent-replayed", "") for r in raced) == ["", "true", "true"]
     mine = await api.ok("GET", f"{team.path}/settlements", team.other, debt_id=debt["id"])
-    assert len(mine["items"]) == 1
+    assert len(mine["data"]) == 1
 
 
 async def test_a_key_is_per_workspace(api: Api, team: Team) -> None:

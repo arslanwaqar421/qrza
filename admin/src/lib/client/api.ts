@@ -1,3 +1,11 @@
+/** A list with more pages than ``allPages`` reads, rather than a list cut short. */
+export class TooManyItemsError extends Error {
+  constructor() {
+    super("too_many_items");
+    this.name = "TooManyItemsError";
+  }
+}
+
 /** A problem answer from the API (RFC 9457), as the admin UI sees it. */
 export class ApiError extends Error {
   constructor(
@@ -185,6 +193,7 @@ export function safeNextPath(value: string | null | undefined): string {
 
 /** Plain words for an error, for the UI. Never shows tokens or raw bodies. */
 export function describeError(error: unknown): string {
+  if (error instanceof TooManyItemsError) return "There are too many to list here (more than 2,000).";
   if (!(error instanceof ApiError)) return "Something went wrong. Try again.";
   const messages: Record<string, string> = {
     invalid_credentials: "The email or password is incorrect.",

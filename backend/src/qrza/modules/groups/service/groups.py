@@ -10,7 +10,7 @@ import uuid
 
 from qrza.core.ids import uuid7
 from qrza.core.logging import get_logger
-from qrza.core.paging import split_page
+from qrza.core.paging import cursor_page, read_cursor
 from qrza.modules.audit.public import AuditEvent, group_activity
 from qrza.modules.groups.domain.errors import GroupForbiddenError, GroupNotFoundError
 from qrza.modules.groups.domain.model import (
@@ -37,12 +37,13 @@ log = get_logger(__name__)
 
 async def list_groups(
     scope: WorkspaceScope, page: Page, *, oversight: bool = False
-) -> tuple[list[Group], int | None]:
+) -> tuple[list[Group], str | None]:
     """Groups the caller takes part in (every group of the workspace under
-    oversight), newest first, and the offset of the next page if there is one."""
+    oversight), newest first, and the next page's cursor if there is one."""
+    after = read_cursor(page.cursor, repo.LIST_KEY)
     async with reading(scope, oversight):
-        rows = await repo.list_visible(scope.session, page.limit + 1, page.offset)
-    found, following = split_page(rows, page.limit, page.offset)
+        rows = await repo.list_visible(scope.session, page.limit + 1, after)
+    found, following = cursor_page(rows, page.limit, repo.list_key)
     return [to_group(r) for r in found], following
 
 
@@ -54,13 +55,18 @@ async def get_group(
 
 
 async def activity(
-    scope: WorkspaceScope, group_id: uuid.UUID, page: Page, *, oversight: bool = False
-) -> tuple[list[AuditEvent], int | None]:
-    """The group's timeline (expenses, edits, settlements, people), newest first;
-    404 unless the caller can see the group."""
+    scope: WorkspaceScope,
+    group_id: uuid.UUID,
+    limit: int,
+    cursor: str | None = None,
+    *,
+    oversight: bool = False,
+) -> tuple[list[AuditEvent], str | None]:
+    """The group's timeline (expenses, edits, settlements, people), newest first,
+    and the next page's cursor; 404 unless the caller can see the group."""
     async with reading(scope, oversight, group_id=group_id):
         await visible(scope, group_id)
-        return await group_activity(scope, group_id, page.limit, page.offset)
+        return await group_activity(scope, group_id, limit, cursor)
 
 
 async def create_group(scope: WorkspaceScope, new: NewGroup) -> Group:

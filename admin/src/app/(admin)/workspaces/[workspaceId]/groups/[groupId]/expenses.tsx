@@ -3,21 +3,23 @@
 import Link from "next/link";
 
 import { ErrorText } from "@/components/error-text";
+import { ShowMore } from "@/components/show-more";
 import { useCanRecordExpense, useGroup } from "@/lib/client/group";
 import { formatAmount } from "@/lib/client/money";
-import type { ExpenseSummary, Page } from "@/lib/client/types";
-import { useLoad } from "@/lib/client/use-load";
+import type { ExpenseSummary } from "@/lib/client/types";
+import { useCursorList } from "@/lib/client/use-cursor-list";
 import { useWorkspace } from "@/lib/client/workspace";
 
-const LIMIT = 200;
+const LIMIT = 100;
 
-/** The group's expenses, newest expense date first. */
+/** The group's expenses, newest expense date first, a page at a time. */
 export function Expenses() {
   const { workspace } = useWorkspace();
   const { group, oversight, readQuery } = useGroup();
   const query = readQuery ? `${readQuery}&limit=${LIMIT}` : `?limit=${LIMIT}`;
-  const { load } = useLoad<Page<ExpenseSummary>>(`/workspaces/${workspace.id}/groups/${group.id}/expenses${query}`);
   const base = `/workspaces/${workspace.id}/groups/${group.id}/expenses`;
+  const list = useCursorList<ExpenseSummary>(`${base}${query}`);
+  const { load, items } = list;
   const view = oversight ? "?view=oversight" : "";
   const canAdd = useCanRecordExpense();
 
@@ -31,8 +33,8 @@ export function Expenses() {
       )}
       {load.state === "loading" && <p className="muted">Loading…</p>}
       {load.state === "failed" && <ErrorText error={load.error} />}
-      {load.state === "ready" && load.data.items.length === 0 && <p className="muted">No expenses yet.</p>}
-      {load.state === "ready" && load.data.items.length > 0 && (
+      {load.state === "ready" && items.length === 0 && <p className="muted">No expenses yet.</p>}
+      {items.length > 0 && (
         <table>
           <thead>
             <tr>
@@ -43,7 +45,7 @@ export function Expenses() {
             </tr>
           </thead>
           <tbody>
-            {load.data.items.map((expense) => (
+            {items.map((expense) => (
               <tr key={expense.id}>
                 <td>{expense.expense_date}</td>
                 <td>
@@ -59,9 +61,7 @@ export function Expenses() {
           </tbody>
         </table>
       )}
-      {load.state === "ready" && load.data.next_offset !== null && (
-        <p className="muted">Showing the first {LIMIT}.</p>
-      )}
+      <ShowMore list={list} />
     </section>
   );
 }

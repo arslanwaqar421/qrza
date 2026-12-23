@@ -154,9 +154,9 @@ describe("group view", () => {
   it("lists the group's expenses and links to each one", async () => {
     stubFetch({
       [`GET ${URL_BASE}`]: () => Response.json(group()),
-      [`GET ${URL_BASE}/expenses?limit=200`]: () =>
+      [`GET ${URL_BASE}/expenses?limit=100`]: () =>
         Response.json({
-          items: [
+          data: [
             {
               id: "e1",
               group_id: GROUP_ID,
@@ -167,7 +167,22 @@ describe("group view", () => {
               created_by: { id: "me", display_name: "Arslan" },
             },
           ],
-          next_offset: 200,
+          next_cursor: "c1",
+        }),
+      [`GET ${URL_BASE}/expenses?limit=100&cursor=c1`]: () =>
+        Response.json({
+          data: [
+            {
+              id: "e2",
+              group_id: GROUP_ID,
+              status: "active",
+              title: "Fuel",
+              amount: { amount: "500.00", currency: "PKR" },
+              expense_date: "2026-12-16",
+              created_by: { id: "me", display_name: "Arslan" },
+            },
+          ],
+          next_cursor: null,
         }),
     });
     renderAs(workspace());
@@ -175,16 +190,19 @@ describe("group view", () => {
     expect(link.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/expenses/e1`);
     expect(screen.getByText("PKR 12,000.00")).toBeTruthy();
     expect(screen.getByText("(reversed)")).toBeTruthy();
-    expect(screen.getByText("Showing the first 200.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(await screen.findByRole("link", { name: "Fuel" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Dinner <b>" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
   it("keeps oversight on expense links", async () => {
     search = "view=oversight";
     stubFetch({
       [`GET ${URL_BASE}?oversight=true`]: () => Response.json(group()),
-      [`GET ${URL_BASE}/expenses?oversight=true&limit=200`]: () =>
+      [`GET ${URL_BASE}/expenses?oversight=true&limit=100`]: () =>
         Response.json({
-          items: [
+          data: [
             {
               id: "e1",
               group_id: GROUP_ID,
@@ -195,7 +213,7 @@ describe("group view", () => {
               created_by: { id: "u2", display_name: null },
             },
           ],
-          next_offset: null,
+          next_cursor: null,
         }),
     });
     renderAs(workspace({ role: "admin" }));

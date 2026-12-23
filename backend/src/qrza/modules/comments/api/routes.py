@@ -31,7 +31,7 @@ from fastapi import APIRouter, Query, Request, Response, status
 from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
-from qrza.core.paging import Limit, Offset
+from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.comments.api.schemas import (
     AuthorResponse,
@@ -99,18 +99,18 @@ async def list_comments(
     expense_id: uuid.UUID,
     scope: ParticipantSession,
     response: Response,
-    limit: Limit = 50,
-    offset: Offset = 0,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
     oversight: Oversight = False,
 ) -> CommentListResponse:
     try:
         found, following = await comments.list_comments(
-            scope, expense_id, limit, offset, oversight=oversight
+            scope, expense_id, limit, cursor, oversight=oversight
         )
     except (CommentError, GroupsError) as error:
         raise _api_error(error) from None
     response.headers["Cache-Control"] = _NO_STORE
-    return CommentListResponse(items=[_response(c) for c in found], next_offset=following)
+    return CommentListResponse(data=[_response(c) for c in found], next_cursor=following)
 
 
 @router.post(

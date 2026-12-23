@@ -25,11 +25,11 @@ afterEach(() => {
 
 const API = `/api/bff/workspaces/${WORKSPACE_ID}`;
 const PEOPLE = {
-  items: [
+  data: [
     { user_id: "me", display_name: "Arslan", role: "manager", status: "active", joined_at: "2026-12-01T00:00:00Z" },
     { user_id: "u2", display_name: "Sana", role: "member", status: "left", joined_at: "2026-12-01T00:00:00Z" },
   ],
-  next_offset: null,
+  next_cursor: null,
 };
 
 function expense(overrides: Partial<Expense> = {}): Expense {
@@ -112,7 +112,7 @@ function routes(data: Expense = expense(), query = "") {
   return {
     [`GET ${API}/expenses/${EXPENSE_ID}${query}`]: () => Response.json(data),
     [`GET ${API}/expenses/${EXPENSE_ID}/history${query}`]: () => Response.json(HISTORY),
-    [`GET ${API}/groups/${GROUP_ID}/participants${query ? `${query}&` : "?"}limit=200`]: () => Response.json(PEOPLE),
+    [`GET ${API}/groups/${GROUP_ID}/participants${query ? `${query}&` : "?"}limit=100`]: () => Response.json(PEOPLE),
   };
 }
 

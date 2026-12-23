@@ -31,7 +31,7 @@ from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
 from qrza.core.money import Money, MoneyError
-from qrza.core.paging import Limit, Offset
+from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.attachments.public import attachment_response
 from qrza.modules.groups.public import GroupsError
@@ -143,8 +143,8 @@ async def list_settlements(
     scope: WorkspaceSession,
     response: Response,
     *,
-    limit: Limit = 50,
-    offset: Offset = 0,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
     oversight: Oversight = False,
     role: Literal["payer", "recipient"] | None = None,
     settlement_status: Annotated[
@@ -158,12 +158,12 @@ async def list_settlements(
     )
     try:
         found, following = await settlements.list_settlements(
-            scope, filters, limit, offset, oversight=oversight
+            scope, filters, limit, cursor, oversight=oversight
         )
     except (SettlementError, GroupsError) as error:
         raise _api_error(error) from None
     response.headers["Cache-Control"] = _NO_STORE
-    return SettlementListResponse(items=[_response(s) for s in found], next_offset=following)
+    return SettlementListResponse(data=[_response(s) for s in found], next_cursor=following)
 
 
 @router.get("/settlements/{settlement_id}", response_model=SettlementDetailResponse)

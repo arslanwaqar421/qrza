@@ -43,7 +43,7 @@ async def test_an_external_participant_who_owes_sees_and_reveals(
     revealed = await api.call("POST", f"{base}/{bank['id']}/reveal", team.outsider)
     assert revealed.status_code == 200, revealed.text
     assert revealed.json()["iban"] == MEEZAN_IBAN
-    [event] = (await log(api, team, team.owner, action="payment_account.revealed"))["items"]
+    [event] = (await log(api, team, team.owner, action="payment_account.revealed"))["data"]
     assert event["actor"]["id"] == str(team.outsider.id)
     assert MEEZAN_IBAN not in str(event)
 

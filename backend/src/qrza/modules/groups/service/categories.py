@@ -11,7 +11,7 @@ from dataclasses import asdict
 
 from qrza.core.ids import uuid7
 from qrza.core.logging import get_logger
-from qrza.core.paging import split_page
+from qrza.core.paging import cursor_page, read_cursor
 from qrza.modules.groups.domain.errors import (
     CategoryExistsError,
     CategoryNotFoundError,
@@ -30,9 +30,12 @@ def _category(row: repo.CategoryRow) -> Category:
     return Category(**asdict(row))
 
 
-async def list_categories(scope: WorkspaceScope, page: Page) -> tuple[list[Category], int | None]:
-    rows = await repo.list_active(scope.session, page.limit + 1, page.offset)
-    found, following = split_page(rows, page.limit, page.offset)
+async def list_categories(scope: WorkspaceScope, page: Page) -> tuple[list[Category], str | None]:
+    """A page of the categories, and the next page's cursor. A cursor this list
+    did not give out is a 400."""
+    after = read_cursor(page.cursor, repo.LIST_KEY)
+    rows = await repo.list_active(scope.session, page.limit + 1, after)
+    found, following = cursor_page(rows, page.limit, repo.list_key)
     return [_category(r) for r in found], following
 
 

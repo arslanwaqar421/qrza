@@ -18,6 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.ids import uuid7
+from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +85,14 @@ _FILTERS = {
     "group_id": " AND s.group_id = :group_id",
     "debt_id": " AND s.debt_id = :debt_id",
 }
+_SORT = ("s.created_at", "s.id")
 _ORDER = " ORDER BY s.created_at DESC, s.id DESC"
+#: The cursor key of ``list_settlements``, in ``_SORT`` order.
+LIST_KEY: KeyShape = (datetime, uuid.UUID)
+
+
+def list_key(row: SettlementRow) -> tuple[datetime, uuid.UUID]:
+    return (row.created_at, row.id)
 
 
 def _row(row: Any) -> SettlementRow:
@@ -199,12 +207,19 @@ async def get(session: AsyncSession, settlement_id: uuid.UUID) -> SettlementRow 
 
 
 async def list_settlements(
-    session: AsyncSession, filters: Mapping[str, Any], limit: int, offset: int
+    session: AsyncSession,
+    filters: Mapping[str, Any],
+    limit: int,
+    after: tuple[KeyValue, ...] | None = None,
 ) -> list[SettlementRow]:
-    """Up to ``limit + 1`` settlements, newest first. ``filters`` maps names in
-    ``_FILTERS`` to values; None means not filtered."""
+    """Up to ``limit + 1`` settlements, newest first, after the ``LIST_KEY`` key
+    ``after`` when given. ``filters`` maps names in ``_FILTERS`` to values; None
+    means not filtered."""
     sql = _SELECT
-    params: dict[str, Any] = {"limit": limit + 1, "offset": offset}
+    params: dict[str, Any] = {"limit": limit + 1}
+    if after is not None:
+        sql += " AND " + after_key(_SORT, descending=True)
+        params.update(after_params(after))
     for name, value in filters.items():
         if value is None:
             continue
@@ -213,7 +228,7 @@ async def list_settlements(
         else:
             sql += _FILTERS[name]
             params[name] = value
-    sql += _ORDER + " LIMIT :limit OFFSET :offset"
+    sql += _ORDER + " LIMIT :limit"
     rows = await session.execute(text(sql), params)
     return [_row(r) for r in rows]
 

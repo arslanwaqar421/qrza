@@ -14,6 +14,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
+
 
 @dataclass(frozen=True, slots=True)
 class TemplateRow:
@@ -135,17 +137,29 @@ async def one(
     return _row(found) if found is not None else None
 
 
+_SORT = ("created_at", "id")
+#: The cursor key of ``list_for_group``, in ``_SORT`` order.
+LIST_KEY: KeyShape = (datetime, uuid.UUID)
+
+
+def list_key(row: TemplateRow) -> tuple[datetime, uuid.UUID]:
+    return (row.created_at, row.id)
+
+
 async def list_for_group(
-    session: AsyncSession, group_id: uuid.UUID, limit: int, offset: int
+    session: AsyncSession,
+    group_id: uuid.UUID,
+    limit: int,
+    after: tuple[KeyValue, ...] | None = None,
 ) -> list[TemplateRow]:
-    """Up to ``limit + 1`` templates of the group, oldest first."""
-    rows = await session.execute(
-        text(
-            _SELECT + " WHERE group_id = :g AND workspace_id = app.current_workspace()"
-            " ORDER BY created_at, id LIMIT :limit OFFSET :offset"
-        ),
-        {"g": group_id, "limit": limit + 1, "offset": offset},
-    )
+    """Up to ``limit + 1`` templates of the group, oldest first, after the
+    ``LIST_KEY`` key ``after`` when given."""
+    sql = _SELECT + " WHERE group_id = :g AND workspace_id = app.current_workspace()"
+    params: dict[str, Any] = {"g": group_id, "limit": limit + 1}
+    if after is not None:
+        sql += " AND " + after_key(_SORT, descending=False)
+        params.update(after_params(after))
+    rows = await session.execute(text(sql + " ORDER BY created_at, id LIMIT :limit"), params)
     return [_row(r) for r in rows]
 
 

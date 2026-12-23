@@ -336,7 +336,7 @@ async def test_only_someone_who_owes_sees_and_reveals_accounts(api: Api, team: T
 
     # Each reveal is audited, naming who viewed whose account, never the number.
     page = await log(api, team, team.owner, action="payment_account.revealed")
-    [event] = page["items"]
+    [event] = page["data"]
     assert event["summary"] == "Other viewed Member's payment account ending 7890"
     assert event["actor"]["id"] == str(team.other.id)
     assert (event["entity_type"], event["entity_id"]) == ("payment_account", bank["id"])

@@ -8,6 +8,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from qrza.core.paging import KeyShape, KeyValue, after_key_first_descending, after_params
+
 _SELECT = (
     "SELECT c.id, c.name, c.icon, c.color, c.workspace_id IS NULL AS system FROM categories c"
     " WHERE c.status = 'active'"
@@ -30,11 +32,29 @@ def _category(row: Any) -> CategoryRow:
     )
 
 
-async def list_active(session: AsyncSession, limit: int, offset: int) -> list[CategoryRow]:
-    """System categories first, then the workspace's own, each by name."""
+_SORT = ("(c.workspace_id IS NULL)", "lower(c.name)", "c.id")
+# The cursor keeps the name as stored; the database lowers it as it sorts.
+_MARKS = (":after_0", "lower(:after_1)", ":after_2")
+#: The cursor key of ``list_active``, in ``_SORT`` order.
+LIST_KEY: KeyShape = (bool, str, uuid.UUID)
+
+
+def list_key(row: CategoryRow) -> tuple[bool, str, uuid.UUID]:
+    return (row.system, row.name, row.id)
+
+
+async def list_active(
+    session: AsyncSession, limit: int, after: tuple[KeyValue, ...] | None = None
+) -> list[CategoryRow]:
+    """System categories first, then the workspace's own, each by name; ``limit``
+    of them after the ``LIST_KEY`` key ``after`` when given."""
+    sql = _SELECT
+    params: dict[str, Any] = {"limit": limit}
+    if after is not None:
+        sql += " AND " + after_key_first_descending(_SORT, marks=_MARKS)
+        params.update(after_params(after))
     rows = await session.execute(
-        text(f"{_SELECT} ORDER BY system DESC, lower(c.name), c.id LIMIT :limit OFFSET :offset"),
-        {"limit": limit, "offset": offset},
+        text(f"{sql} ORDER BY system DESC, lower(c.name), c.id LIMIT :limit"), params
     )
     return [_category(row) for row in rows]
 

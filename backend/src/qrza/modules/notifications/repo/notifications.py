@@ -16,6 +16,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
+
 # Only while the user is an active member of the notification's workspace, or,
 # for a notification about a group, an active external participant in that very
 # group: someone removed (or who left) sees none of its notifications until they
@@ -74,23 +76,37 @@ def _row(r: Any) -> NotificationRow:
     )
 
 
+_SORT = ("n.created_at", "n.id")
+#: The cursor key of ``page``, in ``_SORT`` order.
+PAGE_KEY: KeyShape = (datetime, uuid.UUID)
+
+
+def page_key(row: NotificationRow) -> tuple[datetime, uuid.UUID]:
+    return (row.created_at, row.id)
+
+
 async def page(
     session: AsyncSession,
     *,
     unread_only: bool,
     workspace_id: uuid.UUID | None,
     limit: int,
-    offset: int,
+    after: tuple[KeyValue, ...] | None = None,
 ) -> list[NotificationRow]:
-    """Newest first; ``limit`` rows from ``offset``."""
+    """Newest first; ``limit`` rows after the ``PAGE_KEY`` key ``after`` when given."""
+    params: dict[str, Any] = {"unread": unread_only, "ws": workspace_id, "limit": limit}
+    keyset = ""
+    if after is not None:
+        keyset = " AND " + after_key(_SORT, descending=True)
+        params.update(after_params(after))
     result = await session.execute(
         text(
             f"SELECT {_COLUMNS} FROM notifications n WHERE {_SHOWN}"  # noqa: S608
             " AND (NOT :unread OR n.read_at IS NULL)"
             " AND (CAST(:ws AS uuid) IS NULL OR n.workspace_id = CAST(:ws AS uuid))"
-            " ORDER BY n.created_at DESC, n.id DESC LIMIT :limit OFFSET :offset"
+            f"{keyset} ORDER BY n.created_at DESC, n.id DESC LIMIT :limit"
         ),
-        {"unread": unread_only, "ws": workspace_id, "limit": limit, "offset": offset},
+        params,
     )
     return [_row(r) for r in result]
 

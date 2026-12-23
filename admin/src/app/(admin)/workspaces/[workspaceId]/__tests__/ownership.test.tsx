@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
-import type { Member, OwnershipTransfer, Page, Workspace } from "@/lib/client/types";
+import type { Member, OwnershipTransfer, Workspace } from "@/lib/client/types";
 import type { Load } from "@/lib/client/use-load";
 import { WorkspaceContext } from "@/lib/client/workspace";
 
@@ -40,11 +40,11 @@ function transfer(overrides: Partial<OwnershipTransfer> = {}): OwnershipTransfer
   };
 }
 
-function ready(items: Member[] = MEMBERS): Load<Page<Member>> {
-  return { state: "ready", data: { items, next_offset: null } };
+function ready(items: Member[] = MEMBERS): Load<Member[]> {
+  return { state: "ready", data: items };
 }
 
-function offer(ws: Workspace, members: Load<Page<Member>>, read: number) {
+function offer(ws: Workspace, members: Load<Member[]>, read: number) {
   return (
     <WorkspaceContext.Provider value={{ workspace: ws, reload: vi.fn() }}>
       <OwnershipOffer members={members} membersRead={read} />
@@ -52,7 +52,7 @@ function offer(ws: Workspace, members: Load<Page<Member>>, read: number) {
   );
 }
 
-function renderOffer(ws: Workspace, members: Load<Page<Member>> = ready()) {
+function renderOffer(ws: Workspace, members: Load<Member[]> = ready()) {
   return render(offer(ws, members, 1));
 }
 

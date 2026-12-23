@@ -213,18 +213,18 @@ function serve({
       if (path === "/workspaces/w1/debts") {
         const status = options.query?.status;
         return {
-          items: status === undefined ? debts : debts.filter((item) => item.status === status),
-          next_offset: null,
+          data: status === undefined ? debts : debts.filter((item) => item.status === status),
+          next_cursor: null,
         };
       }
       if (path === "/workspaces/w1/debts/d1") return debt;
       if (path === "/workspaces/w1/groups") {
-        return { items: [group("g1", "Hunza trip"), group("g2", "Flat")], next_offset: null };
+        return { data: [group("g1", "Hunza trip"), group("g2", "Flat")], next_cursor: null };
       }
       if (path === "/workspaces/w1/groups/g1") return group("g1", "Hunza trip");
       if (path === "/workspaces/w1/groups/g1/participants") {
         return {
-          items: [
+          data: [
             {
               user_id: "u1",
               display_name: "Ayesha",
@@ -240,17 +240,17 @@ function serve({
               joined_at: "2026-12-18T00:00:00Z",
             },
           ],
-          next_offset: null,
+          next_cursor: null,
         };
       }
       if (path === "/workspaces/w1/groups/g1/balances") return { currency: "PKR", items: [] };
-      if (path === "/workspaces/w1/groups/g1/expenses") return { items: [], next_offset: null };
+      if (path === "/workspaces/w1/groups/g1/expenses") return { data: [], next_cursor: null };
       if (path === "/workspaces/w1/settlements") {
         if (options.query?.status === "pending") {
-          return { items: waiting, next_offset: null };
+          return { data: waiting, next_cursor: null };
         }
         return {
-          items: [
+          data: [
             settlementOf("s5", { status: "completed", method: "bank_transfer" }),
             settlementOf("s6", {
               payer: people.u1,
@@ -261,7 +261,7 @@ function serve({
             }),
             settlementOf("s7", { group_id: "g2" }),
           ],
-          next_offset: null,
+          next_cursor: null,
         };
       }
     }
@@ -345,13 +345,13 @@ describe("settle up", () => {
     // Only debts that can still be paid are read, not the whole history.
     for (const status of ["open", "partially_settled"]) {
       expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/debts", {
-        query: { group_id: "g1", status, limit: 200 },
+        query: { group_id: "g1", status, limit: 100 },
         signal: expect.any(AbortSignal),
       });
     }
     expect(callsTo("/workspaces/w1/debts")).toHaveLength(2);
     expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/settlements", {
-      query: { status: "pending", group_id: "g1", limit: 200 },
+      query: { status: "pending", group_id: "g1", limit: 100 },
       signal: expect.any(AbortSignal),
     });
     // The payment to Bilal is in another group.

@@ -5,8 +5,8 @@ Admin edit (``PATCH {ws}/settings`` for the settlement policy, the base currency
 until the first expense locks it, and the oversight switch, which only the Owner
 turns); only the Owner archives. Creating a workspace needs a verified email
 (403 ``email_not_verified``). Archived workspaces are read-only. Writes
-are rate limited per user. The list takes ``limit`` (1 to 200) and ``offset``
-and answers ``next_offset``.
+are rate limited per user. The list takes ``limit`` (1 to 100) and ``cursor``
+and answers ``{data, next_cursor}``.
 """
 
 import uuid
@@ -15,7 +15,7 @@ from fastapi import APIRouter, Request, status
 from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
-from qrza.core.paging import Limit, Offset
+from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.auth.public import CurrentUser, get_own_profile
 from qrza.modules.tenancy.api.dependencies import Scope, Sessions, api_error
@@ -50,12 +50,13 @@ def workspace_response(workspace: Workspace) -> WorkspaceResponse:
 
 @router.get("", response_model=WorkspaceListResponse)
 async def list_workspaces(
-    user: CurrentUser, sessions: Sessions, limit: Limit = 50, offset: Offset = 0
+    user: CurrentUser,
+    sessions: Sessions,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
 ) -> WorkspaceListResponse:
-    found, next_offset = await workspaces.list_workspaces(sessions, user.user_id, limit, offset)
-    return WorkspaceListResponse(
-        items=[workspace_response(w) for w in found], next_offset=next_offset
-    )
+    found, following = await workspaces.list_workspaces(sessions, user.user_id, limit, cursor)
+    return WorkspaceListResponse(data=[workspace_response(w) for w in found], next_cursor=following)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=WorkspaceResponse)

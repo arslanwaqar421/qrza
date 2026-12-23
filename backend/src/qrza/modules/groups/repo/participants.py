@@ -16,6 +16,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
+
 # The role is derived the way app.is_group_manager decides it: Owners and Admins,
 # and the creator while they may still record expenses (never as a Viewer).
 _MANAGER = "(m.role IN ('owner', 'admin') OR (m.role = 'member' AND g.created_by = p.user_id))"
@@ -51,12 +53,30 @@ def _participant(row: Any) -> ParticipantRow:
     )
 
 
+_SORT = ("p.joined_at", "p.user_id")
+#: The cursor key of ``list_active``, in ``_SORT`` order.
+LIST_KEY: KeyShape = (datetime, uuid.UUID)
+
+
+def list_key(row: ParticipantRow) -> tuple[datetime, uuid.UUID]:
+    return (row.joined_at, row.user_id)
+
+
 async def list_active(
-    session: AsyncSession, group_id: uuid.UUID, limit: int, offset: int
+    session: AsyncSession,
+    group_id: uuid.UUID,
+    limit: int,
+    after: tuple[KeyValue, ...] | None = None,
 ) -> list[ParticipantRow]:
+    """``limit`` participants, first to join first, after the ``LIST_KEY`` key
+    ``after`` when given."""
+    sql = _SELECT
+    params: dict[str, Any] = {"g": group_id, "limit": limit}
+    if after is not None:
+        sql += " AND " + after_key(_SORT, descending=False)
+        params.update(after_params(after))
     rows = await session.execute(
-        text(f"{_SELECT} ORDER BY p.joined_at, p.user_id LIMIT :limit OFFSET :offset"),
-        {"g": group_id, "limit": limit, "offset": offset},
+        text(f"{sql} ORDER BY p.joined_at, p.user_id LIMIT :limit"), params
     )
     return [_participant(row) for row in rows]
 

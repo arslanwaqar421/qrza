@@ -25,7 +25,7 @@ const MEMBERS: Member[] = [
   { id: "u2", display_name: "Sana", role: "admin", status: "active", joined_at: "2026-12-02T00:00:00Z" },
   { id: "u3", display_name: "Bilal", role: "member", status: "active", joined_at: "2026-12-03T00:00:00Z" },
 ];
-const LIST = `GET /api/bff/workspaces/${WORKSPACE_ID}/members?limit=200`;
+const LIST = `GET /api/bff/workspaces/${WORKSPACE_ID}/members?limit=100`;
 const PENDING = `GET /api/bff/workspaces/${WORKSPACE_ID}/ownership-transfers/pending`;
 const noOffer = () => Response.json({ transfer: null });
 
@@ -40,7 +40,7 @@ function renderAs(ws: Workspace) {
 describe("members page", () => {
   it("lets the Owner change a role and never edit themselves", async () => {
     const calls = stubFetch({
-      [LIST]: () => Response.json({ items: MEMBERS, next_offset: null }),
+      [LIST]: () => Response.json({ data: MEMBERS, next_cursor: null }),
       [PENDING]: noOffer,
       [`PATCH /api/bff/workspaces/${WORKSPACE_ID}/members/u3`]: () => Response.json({ ...MEMBERS[2], role: "viewer" }),
     });
@@ -55,14 +55,22 @@ describe("members page", () => {
     expect(await screen.findByLabelText("New owner")).toBeTruthy();
   });
 
-  it("says when only the first 200 are shown", async () => {
-    stubFetch({ [LIST]: () => Response.json({ items: MEMBERS, next_offset: 200 }), [PENDING]: noOffer });
+  it("shows more members a page at a time", async () => {
+    stubFetch({
+      [LIST]: () => Response.json({ data: MEMBERS.slice(0, 1), next_cursor: "c1" }),
+      [`${LIST}&cursor=c1`]: () => Response.json({ data: MEMBERS.slice(1), next_cursor: null }),
+      [PENDING]: noOffer,
+    });
     renderAs(workspace());
-    expect(await screen.findByText("Showing the first 200.")).toBeTruthy();
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Show more" }));
+    expect(await screen.findByRole("cell", { name: MEMBERS[1].display_name })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+    // The ownership offer reads every page, not just those shown.
+    expect(screen.getByRole("option", { name: MEMBERS[1].display_name })).toBeTruthy();
   });
 
   it("shows an Admin only what they may change", async () => {
-    stubFetch({ [LIST]: () => Response.json({ items: MEMBERS, next_offset: null }), [PENDING]: noOffer });
+    stubFetch({ [LIST]: () => Response.json({ data: MEMBERS, next_cursor: null }), [PENDING]: noOffer });
     renderAs(workspace({ role: "admin" }));
     await screen.findByRole("cell", { name: "Bilal" });
     expect(screen.queryByLabelText("Role of Sana")).toBeNull();
@@ -74,7 +82,7 @@ describe("members page", () => {
   it("removes a member after confirming and shows the API's refusal", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     stubFetch({
-      [LIST]: () => Response.json({ items: MEMBERS, next_offset: null }),
+      [LIST]: () => Response.json({ data: MEMBERS, next_cursor: null }),
       [PENDING]: noOffer,
       [`DELETE /api/bff/workspaces/${WORKSPACE_ID}/members/u3`]: () =>
         Response.json({ code: "open_balances", detail: "Bilal still owes or is owed money." }, { status: 409 }),
@@ -86,7 +94,7 @@ describe("members page", () => {
   });
 
   it("reads the members again when the user's role changes", async () => {
-    const calls = stubFetch({ [LIST]: () => Response.json({ items: MEMBERS, next_offset: null }), [PENDING]: noOffer });
+    const calls = stubFetch({ [LIST]: () => Response.json({ data: MEMBERS, next_cursor: null }), [PENDING]: noOffer });
     const view = renderAs(workspace({ role: "admin" }));
     await screen.findByRole("cell", { name: "Bilal" });
     view.rerender(
@@ -94,6 +102,7 @@ describe("members page", () => {
         <MembersPage />
       </WorkspaceContext.Provider>,
     );
-    await waitFor(() => expect(calls.filter((c) => c.key === LIST)).toHaveLength(2));
+    // The list again, and every member for the Owner's ownership offer.
+    await waitFor(() => expect(calls.filter((c) => c.key === LIST)).toHaveLength(3));
   });
 });

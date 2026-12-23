@@ -122,7 +122,7 @@ async def test_an_outsider_is_invited_by_mail_and_joins_one_group(
 
     participants = f"{team.path}/groups/{trip}/participants"
     listed = await api.ok("GET", participants, team.member)
-    roles = {p["user_id"]: p["role"] for p in listed["items"]}
+    roles = {p["user_id"]: p["role"] for p in listed["data"]}
     assert roles == {
         str(team.member.id): "manager",
         str(team.other.id): "member",
@@ -142,14 +142,14 @@ async def test_an_outsider_is_invited_by_mail_and_joins_one_group(
     expense = recorded.json()
     assert {d["debtor_id"] for d in expense["debts"]} == {str(team.member.id)}
     listed_expenses = await api.ok("GET", expenses, team.outsider)
-    assert [e["id"] for e in listed_expenses["items"]] == [expense["id"]]
+    assert [e["id"] for e in listed_expenses["data"]] == [expense["id"]]
     detail = await api.ok("GET", f"{team.path}/expenses/{expense['id']}", team.outsider)
     assert detail["id"] == expense["id"]
     # The member sees it too.
     assert (await api.call("GET", f"{team.path}/expenses/{expense['id']}", team.member)).is_success
 
     statuses = await api.ok("GET", invitations_path(team, trip), team.member)
-    assert [i["status"] for i in statuses["items"]] == ["accepted"]
+    assert [i["status"] for i in statuses["data"]] == ["accepted"]
     # A used token is gone, for preview and for answering.
     assert codes(await preview(api, token)) == [(410, "invitation_invalid")]
     assert codes(await answer(api, "accept", team.outsider, token)) == [(410, "invitation_invalid")]
@@ -254,7 +254,7 @@ async def test_invitations_to_members_twice_or_to_bad_places_are_refused(
     assert (await api.call("POST", invitations_path(team, trip), team.member, {})).is_client_error
 
     mine = await api.ok("GET", "/workspaces", team.member)
-    (personal,) = [w for w in mine["items"] if w["type"] == "personal"]
+    (personal,) = [w for w in mine["data"] if w["type"] == "personal"]
     solo = await api.ok("POST", f"/workspaces/{personal['id']}/groups", team.member, {"name": "S"})
     refused = await api.call(
         "POST",
@@ -301,7 +301,7 @@ async def test_revoked_expired_rejected_and_unknown_tokens_are_gone(
 ) -> None:
     revoked = await invited_token(api, team, trip, team.member, team.outsider)
     listed = await api.ok("GET", invitations_path(team, trip), team.member)
-    (pending,) = listed["items"]
+    (pending,) = listed["data"]
     revoke = f"{invitations_path(team, trip)}/{pending['id']}"
     assert codes(await api.call("DELETE", revoke, team.other)) == [(403, "forbidden")]
     assert (await api.call("DELETE", revoke, team.member)).status_code == 204
@@ -328,7 +328,7 @@ async def test_revoked_expired_rejected_and_unknown_tokens_are_gone(
         (410, "invitation_invalid")
     ]
     statuses = await api.ok("GET", invitations_path(team, trip), team.member)
-    assert sorted(i["status"] for i in statuses["items"]) == ["expired", "rejected", "revoked"]
+    assert sorted(i["status"] for i in statuses["data"]) == ["expired", "rejected", "revoked"]
     # Nothing joined.
     assert codes(await api.call("GET", f"{team.path}/groups/{trip}", team.outsider)) == [
         (404, "not_found")
@@ -389,7 +389,7 @@ async def test_a_member_manager_learns_nothing_about_members_emails(
         (409, "already_workspace_member")
     ]
     statuses = await api.ok("GET", invitations_path(team, trip), team.member)
-    assert [i["status"] for i in statuses["items"]] == ["pending"]
+    assert [i["status"] for i in statuses["data"]] == ["pending"]
 
 
 @pytest.mark.usefixtures("one_window")
@@ -422,14 +422,14 @@ async def test_a_former_member_rejoins_their_group_as_external(
     assert accepted.status_code == 200, accepted.text
     participants = f"{team.path}/groups/{trip}/participants"
     roles = {
-        p["user_id"]: p["role"] for p in (await api.ok("GET", participants, team.member))["items"]
+        p["user_id"]: p["role"] for p in (await api.ok("GET", participants, team.member))["data"]
     }
     assert roles[str(team.other.id)] == "external"
     assert (await api.call("GET", f"{team.path}/groups/{trip}", team.other)).is_success
     # Only that group: the workspace itself stays closed to them.
     assert codes(await api.call("GET", f"{team.path}/members", team.other)) == [(404, "not_found")]
     statuses = await api.ok("GET", invitations_path(team, trip), team.member)
-    assert [i["status"] for i in statuses["items"]] == ["accepted"]
+    assert [i["status"] for i in statuses["data"]] == ["accepted"]
 
 
 async def test_an_external_with_open_balances_cannot_leave_or_be_removed(

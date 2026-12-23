@@ -2,7 +2,7 @@
 
 import { session } from "../auth/session";
 import { segment } from "./http";
-import type { Page } from "./paging";
+import type { CursorPage } from "./paging";
 
 export type ActivityItem = {
   id: string;
@@ -17,16 +17,17 @@ export type ActivityItem = {
 
 export const ACTIVITY_PAGE_LIMIT = 50;
 
+/** The newest page of a group's activity, or the one after `cursor` (a page's `next_cursor`). */
 export function listGroupActivity(
   workspaceId: string,
   groupId: string,
-  offset = 0,
+  cursor: string | null = null,
   signal?: AbortSignal,
-): Promise<Page<ActivityItem>> {
-  return session.authorized<Page<ActivityItem>>(
+): Promise<CursorPage<ActivityItem>> {
+  return session.authorized<CursorPage<ActivityItem>>(
     `/workspaces/${segment(workspaceId)}/groups/${segment(groupId)}/activity`,
     {
-      query: offset ? { limit: ACTIVITY_PAGE_LIMIT, offset } : { limit: ACTIVITY_PAGE_LIMIT },
+      query: cursor ? { limit: ACTIVITY_PAGE_LIMIT, cursor } : { limit: ACTIVITY_PAGE_LIMIT },
       signal,
     },
   );

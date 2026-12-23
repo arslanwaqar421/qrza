@@ -42,24 +42,24 @@ describe("settlements", () => {
 
   it("lists every page with the filters given, leaving out undefined ones", async () => {
     mockAuthorized
-      .mockResolvedValueOnce({ items: [{ id: "s1" }], next_offset: 200 })
-      .mockResolvedValueOnce({ items: [{ id: "s2" }], next_offset: null });
+      .mockResolvedValueOnce({ data: [{ id: "s1" }], next_cursor: "c1" })
+      .mockResolvedValueOnce({ data: [{ id: "s2" }], next_cursor: null });
     const controller = new AbortController();
     await expect(
       listSettlements("w1", controller.signal, { status: "pending", group_id: undefined }),
     ).resolves.toEqual([{ id: "s1" }, { id: "s2" }]);
     expect(mockAuthorized).toHaveBeenNthCalledWith(1, "/workspaces/w1/settlements", {
-      query: { status: "pending", limit: 200 },
+      query: { status: "pending", limit: 100 },
       signal: controller.signal,
     });
     expect(mockAuthorized).toHaveBeenNthCalledWith(2, "/workspaces/w1/settlements", {
-      query: { status: "pending", limit: 200, offset: 200 },
+      query: { status: "pending", limit: 100, cursor: "c1" },
       signal: controller.signal,
     });
   });
 
   it("reads the newest page of a group's payments", async () => {
-    mockAuthorized.mockResolvedValue({ items: [], next_offset: null });
+    mockAuthorized.mockResolvedValue({ data: [], next_cursor: null });
     await listSettlementsPage("w1", { group_id: "g1", role: undefined });
     expect(mockAuthorized).toHaveBeenCalledWith("/workspaces/w1/settlements", {
       query: { limit: 50, group_id: "g1" },
@@ -106,12 +106,12 @@ describe("settlements", () => {
 
 describe("debts and balances", () => {
   it("lists my debts with filters, every page", async () => {
-    mockAuthorized.mockResolvedValue({ items: [{ id: "d1" }], next_offset: null });
+    mockAuthorized.mockResolvedValue({ data: [{ id: "d1" }], next_cursor: null });
     await expect(listMyDebts("w#1", undefined, { group_id: "g1" })).resolves.toEqual([
       { id: "d1" },
     ]);
     expect(mockAuthorized).toHaveBeenCalledWith("/workspaces/w%231/debts", {
-      query: { group_id: "g1", limit: 200 },
+      query: { group_id: "g1", limit: 100 },
       signal: undefined,
     });
   });
@@ -120,45 +120,45 @@ describe("debts and balances", () => {
     const debt = (id: string, created_at: string, status: string) => ({ id, created_at, status });
     mockAuthorized.mockImplementation(async (_path: string, options: { query: { status: string } }) =>
       options.query.status === "open"
-        ? { items: [debt("d1", "2026-12-17T00:00:00Z", "open"), debt("d2", "2026-12-18T00:00:00Z", "open")], next_offset: null }
+        ? { data: [debt("d1", "2026-12-17T00:00:00Z", "open"), debt("d2", "2026-12-18T00:00:00Z", "open")], next_cursor: null }
         : {
             // d2 was partly paid between the two reads.
-            items: [debt("d2", "2026-12-18T00:00:00Z", "partially_settled"), debt("d3", "2026-12-16T00:00:00Z", "partially_settled")],
-            next_offset: null,
+            data: [debt("d2", "2026-12-18T00:00:00Z", "partially_settled"), debt("d3", "2026-12-16T00:00:00Z", "partially_settled")],
+            next_cursor: null,
           },
     );
     const found = await listMyOpenDebts("w1", undefined, { group_id: "g1" });
     expect(found.map((d) => d.id)).toEqual(["d2", "d1", "d3"]);
     expect(mockAuthorized).toHaveBeenCalledTimes(2);
     expect(mockAuthorized).toHaveBeenCalledWith("/workspaces/w1/debts", {
-      query: { group_id: "g1", status: "open", limit: 200 },
+      query: { group_id: "g1", status: "open", limit: 100 },
       signal: undefined,
     });
     expect(mockAuthorized).toHaveBeenCalledWith("/workspaces/w1/debts", {
-      query: { group_id: "g1", status: "partially_settled", limit: 200 },
+      query: { group_id: "g1", status: "partially_settled", limit: 100 },
       signal: undefined,
     });
   });
 
   it("refuses a list longer than the page limit instead of cutting it short", async () => {
-    mockAuthorized.mockImplementation(async (_path: string, options: { query: { offset?: number } }) => ({
-      items: [{ id: `d${String(options.query.offset ?? 0)}` }],
-      next_offset: (options.query.offset ?? 0) + 200,
+    mockAuthorized.mockImplementation(async (_path: string, options: { query: { cursor?: string } }) => ({
+      data: [{ id: `d${options.query.cursor ?? ""}` }],
+      next_cursor: `${options.query.cursor ?? ""}x`,
     }));
     const error = await listMyDebts("w1").catch((reason: unknown) => reason);
     expect(error).toBeInstanceOf(TooManyItemsError);
-    expect(mockAuthorized).toHaveBeenCalledTimes(10);
+    expect(mockAuthorized).toHaveBeenCalledTimes(20);
     expect(messageFor(error)).toBe(
       "This list is too long for the app to show in full, so it isn't shown.",
     );
   });
 
-  it("reads all ten pages when the last one ends", async () => {
-    mockAuthorized.mockImplementation(async (_path: string, options: { query: { offset?: number } }) => {
-      const offset = options.query.offset ?? 0;
-      return { items: [{ id: `d${String(offset)}` }], next_offset: offset < 1800 ? offset + 200 : null };
+  it("reads all twenty pages when the last one ends", async () => {
+    mockAuthorized.mockImplementation(async (_path: string, options: { query: { cursor?: string } }) => {
+      const page = Number(options.query.cursor ?? 0);
+      return { data: [{ id: `d${String(page)}` }], next_cursor: page < 19 ? String(page + 1) : null };
     });
-    await expect(listMyDebts("w1")).resolves.toHaveLength(10);
+    await expect(listMyDebts("w1")).resolves.toHaveLength(20);
   });
 
   it("reads one debt and my balances", async () => {

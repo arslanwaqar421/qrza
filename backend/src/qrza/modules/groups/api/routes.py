@@ -29,7 +29,7 @@ the workspace) reach only GET groups/{group_id}, its participants and activity,
 and leaving it,
 through ``GroupSession``; every other route here answers them 404.
 
-Lists take ``limit`` (1 to 200) and ``offset`` and answer ``next_offset``.
+Lists take ``limit`` (1 to 100) and ``cursor`` and answer ``{data, next_cursor}``.
 """
 
 import uuid
@@ -40,7 +40,7 @@ from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
 from qrza.core.money import Money
-from qrza.core.paging import Limit, Offset
+from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.audit.public import ActivityListResponse, activity_page
 from qrza.modules.groups.api.dependencies import GroupSession
@@ -120,15 +120,16 @@ def _balance(balance: ParticipantBalance) -> BalanceResponse:
 
 @router.get("/groups", response_model=GroupListResponse)
 async def list_groups(
-    scope: WorkspaceSession, limit: Limit = 50, offset: Offset = 0, oversight: Oversight = False
+    scope: WorkspaceSession,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
+    oversight: Oversight = False,
 ) -> GroupListResponse:
     try:
-        found, next_offset = await groups.list_groups(
-            scope, Page(limit, offset), oversight=oversight
-        )
+        found, following = await groups.list_groups(scope, Page(limit, cursor), oversight=oversight)
     except GroupsError as error:
         raise _api_error(error) from None
-    return GroupListResponse(items=[_group(g) for g in found], next_offset=next_offset)
+    return GroupListResponse(data=[_group(g) for g in found], next_cursor=following)
 
 
 @router.post("/groups", status_code=status.HTTP_201_CREATED, response_model=GroupResponse)
@@ -200,17 +201,17 @@ async def restore_group(
 async def list_participants(
     group_id: uuid.UUID,
     scope: GroupSession,
-    limit: Limit = 50,
-    offset: Offset = 0,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
     oversight: Oversight = False,
 ) -> ParticipantListResponse:
     try:
-        found, next_offset = await participants.list_participants(
-            scope, group_id, Page(limit, offset), oversight=oversight
+        found, following = await participants.list_participants(
+            scope, group_id, Page(limit, cursor), oversight=oversight
         )
     except GroupsError as error:
         raise _api_error(error) from None
-    return ParticipantListResponse(items=[_participant(p) for p in found], next_offset=next_offset)
+    return ParticipantListResponse(data=[_participant(p) for p in found], next_cursor=following)
 
 
 @router.post(
@@ -256,13 +257,13 @@ async def group_activity(
     group_id: uuid.UUID,
     scope: GroupSession,
     response: Response,
-    limit: Limit = 50,
-    offset: Offset = 0,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
     oversight: Oversight = False,
 ) -> ActivityListResponse:
     try:
         found, following = await groups.activity(
-            scope, group_id, Page(limit, offset), oversight=oversight
+            scope, group_id, limit, cursor, oversight=oversight
         )
     except GroupsError as error:
         raise _api_error(error) from None
@@ -286,10 +287,10 @@ async def group_balances(
 
 @router.get("/categories", response_model=CategoryListResponse)
 async def list_categories(
-    scope: WorkspaceSession, limit: Limit = 50, offset: Offset = 0
+    scope: WorkspaceSession, limit: PageLimit = CURSOR_PAGE_DEFAULT, cursor: PageCursor = None
 ) -> CategoryListResponse:
-    found, next_offset = await categories.list_categories(scope, Page(limit, offset))
-    return CategoryListResponse(items=[_category(c) for c in found], next_offset=next_offset)
+    found, following = await categories.list_categories(scope, Page(limit, cursor))
+    return CategoryListResponse(data=[_category(c) for c in found], next_cursor=following)
 
 
 @router.post("/categories", status_code=status.HTTP_201_CREATED, response_model=CategoryResponse)

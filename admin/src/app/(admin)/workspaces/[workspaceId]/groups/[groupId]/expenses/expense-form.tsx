@@ -4,12 +4,12 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { useAllPages } from "@/lib/client/all-pages";
 import { api } from "@/lib/client/api";
 import { amountPattern } from "@/lib/client/currencies";
 import { useGroup } from "@/lib/client/group";
 import { trimDecimal } from "@/lib/client/money";
-import type { Category, Expense, Page, Participant, SplitMethod } from "@/lib/client/types";
-import { useLoad } from "@/lib/client/use-load";
+import type { Category, Expense, Participant, SplitMethod } from "@/lib/client/types";
 import { useWorkspace } from "@/lib/client/workspace";
 
 /** What the API takes for a percentage or a share count (schemas.py _WEIGHT). */
@@ -56,21 +56,21 @@ export function ExpenseForm({ expense, userId }: { expense?: Expense; userId: st
   const { workspace } = useWorkspace();
   const { group } = useGroup();
   const router = useRouter();
-  const people = useLoad<Page<Participant>>(`/workspaces/${workspace.id}/groups/${group.id}/participants?limit=200`).load;
-  const categories = useLoad<Page<Category>>(`/workspaces/${workspace.id}/categories?limit=200`).load;
+  const people = useAllPages<Participant>(`/workspaces/${workspace.id}/groups/${group.id}/participants`).load;
+  const categories = useAllPages<Category>(`/workspaces/${workspace.id}/categories`).load;
 
   if (people.state === "loading" || categories.state === "loading") return <p className="muted">Loading…</p>;
   if (people.state === "failed") return <ErrorText error={people.error} />;
   if (categories.state === "failed") return <ErrorText error={categories.error} />;
 
-  const active = people.data.items.filter((p) => p.status === "active");
+  const active = people.data.filter((p) => p.status === "active");
   return (
     <Fields
       expense={expense}
       userId={userId}
       people={active}
-      everyone={people.data.items}
-      categories={categories.data.items}
+      everyone={people.data}
+      categories={categories.data}
       onSaved={(saved) => router.push(`/workspaces/${workspace.id}/groups/${group.id}/expenses/${saved.id}`)}
     />
   );

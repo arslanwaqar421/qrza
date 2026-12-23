@@ -207,8 +207,8 @@ class ExpenseResponse(ExpenseSummaryResponse):
 
 
 class ExpenseListResponse(BaseModel):
-    items: list[ExpenseSummaryResponse]
-    next_offset: int | None
+    data: list[ExpenseSummaryResponse]
+    next_cursor: str | None
 
 
 class RevisionResponse(BaseModel):

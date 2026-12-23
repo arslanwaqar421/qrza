@@ -2,7 +2,7 @@
 
 import { session } from "../auth/session";
 import { segment } from "./http";
-import type { Page } from "./paging";
+import { allPages } from "./paging";
 
 export type Role = "owner" | "admin" | "member" | "viewer";
 export type SettlementPolicy = "automatic" | "recipient_confirmation";
@@ -56,15 +56,9 @@ export type DetailChanges = Partial<Pick<NewWorkspace, "name" | "description">>;
 /** PATCH {ws}/settings: base currency (until locked) and settlement policy. */
 export type SettingChanges = Partial<Pick<NewWorkspace, "base_currency" | "settlement_policy">>;
 
-/** The API's largest page; more workspaces than this per person is not expected. */
-const LIST_LIMIT = 200;
-
-export async function listWorkspaces(signal?: AbortSignal): Promise<Workspace[]> {
-  const page = await session.authorized<Page<Workspace>>("/workspaces", {
-    query: { limit: LIST_LIMIT },
-    signal,
-  });
-  return page.items;
+/** Every workspace the signed-in person is in, the personal one first. */
+export function listWorkspaces(signal?: AbortSignal): Promise<Workspace[]> {
+  return allPages<Workspace>("/workspaces", signal);
 }
 
 export function getWorkspace(id: string, signal?: AbortSignal): Promise<Workspace> {

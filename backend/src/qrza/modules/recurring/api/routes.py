@@ -39,7 +39,7 @@ from fastapi import APIRouter, Header, Request, Response, status
 from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
-from qrza.core.paging import Limit, Offset
+from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.expenses.public import ExpenseError, api_error
 from qrza.modules.groups.public import GroupsError
@@ -127,15 +127,15 @@ async def list_recurring(
     group_id: uuid.UUID,
     scope: WorkspaceSession,
     response: Response,
-    limit: Limit = 50,
-    offset: Offset = 0,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
 ) -> RecurringListResponse:
     try:
-        found, following = await templates.list_templates(scope, group_id, limit, offset)
+        found, following = await templates.list_templates(scope, group_id, limit, cursor)
     except GroupsError as error:
         raise _api_error(error) from None
     response.headers["Cache-Control"] = _NO_STORE
-    return RecurringListResponse(items=[_body(t) for t in found], next_offset=following)
+    return RecurringListResponse(data=[_body(t) for t in found], next_cursor=following)
 
 
 @router.post(

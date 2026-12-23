@@ -28,7 +28,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.db import db_constraint, db_message, sqlstate
-from qrza.core.paging import split_page
+from qrza.core.paging import cursor_page, read_cursor
 from qrza.modules.expenses.public import ExpenseFields, expense_draft, validate_expense
 from qrza.modules.groups.public import GroupsError, visible_group, writable_group
 from qrza.modules.recurring.domain.errors import (
@@ -195,12 +195,14 @@ async def _changed(
 
 
 async def list_templates(
-    scope: WorkspaceScope, group_id: uuid.UUID, limit: int, offset: int
-) -> tuple[list[RecurringExpense], int | None]:
-    """A page of the group's templates, oldest first; 404 for a group not seen."""
+    scope: WorkspaceScope, group_id: uuid.UUID, limit: int, cursor: str | None = None
+) -> tuple[list[RecurringExpense], str | None]:
+    """A page of the group's templates, oldest first, and the next page's cursor;
+    404 for a group not seen, 400 for a cursor this list did not give out."""
+    after = read_cursor(cursor, repo.LIST_KEY)
     await visible_group(scope, group_id)
-    rows = await repo.list_for_group(scope.session, group_id, limit, offset)
-    page, following = split_page(rows, limit, offset)
+    rows = await repo.list_for_group(scope.session, group_id, limit, after)
+    page, following = cursor_page(rows, limit, repo.list_key)
     return [_view(r) for r in page], following
 
 

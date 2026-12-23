@@ -24,15 +24,15 @@ afterEach(cleanup);
 
 const API = `/api/bff/workspaces/${WORKSPACE_ID}`;
 const PEOPLE = {
-  items: [
+  data: [
     { user_id: "me", display_name: "Arslan", role: "manager", status: "active", joined_at: "2026-12-01T00:00:00Z" },
     { user_id: "u2", display_name: "Sana", role: "member", status: "active", joined_at: "2026-12-01T00:00:00Z" },
   ],
-  next_offset: null,
+  next_cursor: null,
 };
 const CATEGORIES = {
-  items: [{ id: "c1", name: "Food", icon: "food", color: "#FF0000", system: true }],
-  next_offset: null,
+  data: [{ id: "c1", name: "Food", icon: "food", color: "#FF0000", system: true }],
+  next_cursor: null,
 };
 
 function expense(overrides: Partial<Expense> = {}): Expense {
@@ -62,8 +62,8 @@ function expense(overrides: Partial<Expense> = {}): Expense {
 function routes(data: Expense = expense()) {
   return stubFetch({
     [`GET ${API}/expenses/${EXPENSE_ID}`]: () => Response.json(data),
-    [`GET ${API}/groups/${GROUP_ID}/participants?limit=200`]: () => Response.json(PEOPLE),
-    [`GET ${API}/categories?limit=200`]: () => Response.json(CATEGORIES),
+    [`GET ${API}/groups/${GROUP_ID}/participants?limit=100`]: () => Response.json(PEOPLE),
+    [`GET ${API}/categories?limit=100`]: () => Response.json(CATEGORIES),
   });
 }
 

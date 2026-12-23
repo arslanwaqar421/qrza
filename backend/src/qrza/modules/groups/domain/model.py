@@ -12,7 +12,8 @@ OVERSIGHT_ROLES = ("owner", "admin")
 @dataclass(frozen=True, slots=True)
 class Page:
     limit: int
-    offset: int = 0
+    #: Where the page starts: a cursor this list gave out, or None for the first.
+    cursor: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -17,6 +17,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from qrza.core.paging import KeyShape, KeyValue, after_key_first_descending, after_params
+
 _COLUMNS = "id, invitee_email, status, expires_at, created_by, created_at, responded_at"
 
 
@@ -100,16 +102,35 @@ async def expire_stale(session: AsyncSession, group_id: uuid.UUID, email: str) -
     )
 
 
+_SORT = ("created_at", "id")
+#: The cursor key of ``list_page``, in ``_SORT`` order.
+LIST_KEY: KeyShape = (datetime, uuid.UUID)
+
+
+def list_key(row: InvitationRow) -> tuple[datetime, uuid.UUID]:
+    return (row.created_at, row.id)
+
+
 async def list_page(
-    session: AsyncSession, group_id: uuid.UUID, limit: int, offset: int
+    session: AsyncSession,
+    group_id: uuid.UUID,
+    limit: int,
+    after: tuple[KeyValue, ...] | None = None,
 ) -> list[InvitationRow]:
+    """``limit`` invitations, newest first, after the ``LIST_KEY`` key ``after``
+    when given."""
+    keyset = ""
+    params: dict[str, Any] = {"g": group_id, "limit": limit}
+    if after is not None:
+        keyset = " AND " + after_key_first_descending(_SORT)
+        params.update(after_params(after))
     rows = await session.execute(
         text(
             f"SELECT {_COLUMNS} FROM group_invitations"  # noqa: S608 - fixed columns
             " WHERE group_id = :g AND workspace_id = app.current_workspace()"
-            " ORDER BY created_at DESC, id LIMIT :limit OFFSET :offset"
+            f"{keyset} ORDER BY created_at DESC, id LIMIT :limit"
         ),
-        {"g": group_id, "limit": limit, "offset": offset},
+        params,
     )
     return [_invitation(row) for row in rows]
 

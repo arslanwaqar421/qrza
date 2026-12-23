@@ -108,7 +108,7 @@ async def test_due_occurrences_post_as_the_creator_and_only_once(
     expenses = await api.ok(
         "GET", f"{team.path}/groups/{await group_of(seed, job)}/expenses", team.other
     )
-    assert [e["title"] for e in expenses["items"]] == ["Groceries"]
+    assert [e["title"] for e in expenses["data"]] == ["Groceries"]
 
 
 async def group_of(seed: AsyncEngine, job: Job) -> str:
@@ -243,7 +243,7 @@ async def test_a_creator_who_left_the_workspace_gets_it_paused(
     assert not [n for n in await inbox(api, team.member) if n["category"] == "recurring_failed"]
     # The group still sees it, paused, and an Owner can end it.
     page = await api.ok("GET", listing(team, group), team.owner)
-    assert [t["status"] for t in page["items"]] == ["paused"]
+    assert [t["status"] for t in page["data"]] == ["paused"]
     ended = await api.call("DELETE", one(team, str(job.recurring_id)), team.owner)
     assert ended.status_code == 204
 

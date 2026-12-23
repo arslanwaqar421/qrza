@@ -14,7 +14,7 @@ vi.mock("next/navigation", () => ({ usePathname: () => "/notifications" }));
 afterEach(cleanup);
 
 const EXPENSE = "9b2f4c1d-3e5a-4b6c-8d7e-0f1a2b3c4d5e";
-const FIRST = "GET /api/bff/me/notifications?limit=50&offset=0";
+const FIRST = "GET /api/bff/me/notifications?limit=50";
 const COUNT = "GET /api/bff/me/notifications/unread-count";
 
 function note(overrides: Partial<AppNotification> = {}): AppNotification {
@@ -46,7 +46,7 @@ function renderPage() {
 describe("notifications inbox", () => {
   it("lists notifications as text, linking those with a target", async () => {
     stubFetch({
-      [FIRST]: () => Response.json({ items: [note(), READ], next_offset: null }),
+      [FIRST]: () => Response.json({ data: [note(), READ], next_cursor: null }),
       [COUNT]: () => Response.json({ count: 1, more: false }),
     });
     renderPage();
@@ -64,7 +64,7 @@ describe("notifications inbox", () => {
   it("marks one read and reads the count again", async () => {
     let count = 1;
     const calls = stubFetch({
-      [FIRST]: () => Response.json({ items: [note()], next_offset: null }),
+      [FIRST]: () => Response.json({ data: [note()], next_cursor: null }),
       [COUNT]: () => Response.json({ count, more: false }),
       "POST /api/bff/me/notifications/n1/read": () => {
         count = 0;
@@ -79,7 +79,7 @@ describe("notifications inbox", () => {
 
   it("marks one read when it is opened", async () => {
     const calls = stubFetch({
-      [FIRST]: () => Response.json({ items: [note()], next_offset: null }),
+      [FIRST]: () => Response.json({ data: [note()], next_cursor: null }),
       [COUNT]: () => Response.json({ count: 1, more: false }),
       "POST /api/bff/me/notifications/n1/read": () => new Response(null, { status: 204 }),
     });
@@ -94,7 +94,7 @@ describe("notifications inbox", () => {
 
   it("keeps an opened notification unread when marking it fails", async () => {
     const calls = stubFetch({
-      [FIRST]: () => Response.json({ items: [note()], next_offset: null }),
+      [FIRST]: () => Response.json({ data: [note()], next_cursor: null }),
       [COUNT]: () => Response.json({ count: 1, more: false }),
       "POST /api/bff/me/notifications/n1/read": () => Response.json({ code: "rate_limited" }, { status: 429 }),
     });
@@ -112,7 +112,7 @@ describe("notifications inbox", () => {
     let unread = true;
     const calls = stubFetch({
       [FIRST]: () =>
-        Response.json({ items: [note({ read_at: unread ? null : "2026-12-18T12:00:00Z" })], next_offset: null }),
+        Response.json({ data: [note({ read_at: unread ? null : "2026-12-18T12:00:00Z" })], next_cursor: null }),
       [COUNT]: () => Response.json({ count: unread ? 1 : 0, more: false }),
       "POST /api/bff/me/notifications/read-all": () => {
         unread = false;
@@ -128,7 +128,7 @@ describe("notifications inbox", () => {
 
   it("shows an error when marking fails", async () => {
     stubFetch({
-      [FIRST]: () => Response.json({ items: [note()], next_offset: null }),
+      [FIRST]: () => Response.json({ data: [note()], next_cursor: null }),
       [COUNT]: () => Response.json({ count: 1, more: false }),
       "POST /api/bff/me/notifications/read-all": () => Response.json({ code: "rate_limited" }, { status: 429 }),
     });
@@ -139,9 +139,9 @@ describe("notifications inbox", () => {
 
   it("pages to older notifications", async () => {
     stubFetch({
-      [FIRST]: () => Response.json({ items: [note()], next_offset: 50 }),
-      "GET /api/bff/me/notifications?limit=50&offset=50": () =>
-        Response.json({ items: [note({ id: "n9", title: "Older one", read_at: "2026-12-01T00:00:00Z" })], next_offset: null }),
+      [FIRST]: () => Response.json({ data: [note()], next_cursor: "c1" }),
+      "GET /api/bff/me/notifications?limit=50&cursor=c1": () =>
+        Response.json({ data: [note({ id: "n9", title: "Older one", read_at: "2026-12-01T00:00:00Z" })], next_cursor: null }),
       [COUNT]: () => Response.json({ count: 1, more: false }),
     });
     renderPage();
@@ -151,7 +151,7 @@ describe("notifications inbox", () => {
 
   it("says when there are none", async () => {
     stubFetch({
-      [FIRST]: () => Response.json({ items: [], next_offset: null }),
+      [FIRST]: () => Response.json({ data: [], next_cursor: null }),
       [COUNT]: () => Response.json({ count: 0, more: false }),
     });
     renderPage();

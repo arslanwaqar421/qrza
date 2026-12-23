@@ -91,20 +91,22 @@ async def test_people_on_the_expense_comment_and_the_group_reads(api: Api, team:
 
     # The owner is in the group but not on the expense: reads, cannot post.
     page = await read(api, team, team.owner, spent)
-    assert [c["id"] for c in page["items"]] == [first["id"], reply]
-    assert page["items"][1]["parent_id"] == first["id"]
-    assert page["next_offset"] is None
+    assert [c["id"] for c in page["data"]] == [first["id"], reply]
+    assert page["data"][1]["parent_id"] == first["id"]
+    assert page["next_cursor"] is None
     assert codes(await say(api, team, team.owner, spent)) == [(403, "forbidden")]
     # Paging, oldest first.
     one = await read(api, team, team.member, spent, limit=1)
-    assert ([c["id"] for c in one["items"]], one["next_offset"]) == ([first["id"]], 1)
+    two = await read(api, team, team.member, spent, limit=1, cursor=one["next_cursor"])
+    assert [c["id"] for c in one["data"] + two["data"]] == [first["id"], reply]
+    assert two["next_cursor"] is None
 
     # Not in the group: not found, unless an Owner or Admin asks for oversight.
     missing = await api.call("GET", thread(team, spent), team.admin)
     assert codes(missing) == [(404, "expense_not_found")]
     assert codes(await say(api, team, team.admin, spent)) == [(404, "expense_not_found")]
     overseen = await read(api, team, team.admin, spent, oversight="true")
-    assert len(overseen["items"]) == 2
+    assert len(overseen["data"]) == 2
     refused = await api.call("GET", thread(team, spent), team.viewer, oversight="true")
     assert codes(refused) == [(403, "forbidden")]
     outsider = await api.call("GET", thread(team, spent), team.outsider)
@@ -119,7 +121,7 @@ async def test_a_viewer_on_the_expense_reads_but_cannot_post(api: Api, team: Tea
     spent = await expense(api, team, group, team.member, body(team.member, team.viewer))
     assert codes(await say(api, team, team.viewer, spent)) == [(403, "forbidden")]
     await said(api, team, team.member, spent)
-    assert len((await read(api, team, team.viewer, spent))["items"]) == 1
+    assert len((await read(api, team, team.viewer, spent))["data"]) == 1
 
 
 async def test_bodies_are_cleaned_and_bounded(api: Api, team: Team) -> None:
@@ -181,7 +183,7 @@ async def test_only_the_author_edits_or_deletes(api: Api, team: Team) -> None:
     gone = await delete(api, team, team.member, top)
     assert gone.status_code == 204, gone.text
     assert gone.headers["cache-control"] == NO_STORE
-    items = (await read(api, team, team.other, spent))["items"]
+    items = (await read(api, team, team.other, spent))["data"]
     assert [(c["id"], c["body"], c["deleted"]) for c in items] == [
         (top, None, True),
         (reply, "Paid in cash", False),
@@ -202,7 +204,7 @@ async def test_reversed_expenses_and_archived_groups_take_no_new_text(api: Api, 
     reversed_ = await api.http.post(path, json={"reason": "Duplicate"}, headers=headers)
     assert reversed_.status_code == 200, reversed_.text
 
-    assert len((await read(api, team, team.other, spent))["items"]) == 2
+    assert len((await read(api, team, team.other, spent))["data"]) == 2
     assert codes(await say(api, team, team.member, spent)) == [(409, "expense_reversed")]
     assert codes(await edit(api, team, team.member, kept, "Hi")) == [(409, "expense_reversed")]
     # Deleting one's own words stays possible.
@@ -216,7 +218,7 @@ async def test_reversed_expenses_and_archived_groups_take_no_new_text(api: Api, 
     assert codes(await edit(api, team, team.member, note, "Hi")) == [(409, "group_archived")]
     # Archived is read-only: deleting is refused too, and the comment stays.
     assert codes(await delete(api, team, team.member, note)) == [(409, "group_archived")]
-    [kept_note] = (await read(api, team, team.member, alone))["items"]
+    [kept_note] = (await read(api, team, team.member, alone))["data"]
     assert (kept_note["id"], kept_note["body"]) == (note, "Paid in cash")
 
 
@@ -231,7 +233,7 @@ async def test_an_archived_workspace_takes_no_comment_change(api: Api, team: Tea
 
     assert codes(await edit(api, elsewhere, me, note, "Hi")) == [(409, "group_archived")]
     assert codes(await delete(api, elsewhere, me, note)) == [(409, "group_archived")]
-    [kept] = (await read(api, elsewhere, me, spent))["items"]
+    [kept] = (await read(api, elsewhere, me, spent))["data"]
     assert (kept["id"], kept["body"]) == (note, "Paid in cash")
 
 
@@ -248,7 +250,7 @@ async def test_comments_of_another_workspace_are_not_found(api: Api, team: Team)
     assert codes(await say(api, team, me, there)) == [(404, "expense_not_found")]
     assert codes(await edit(api, elsewhere, me, here, "Hi")) == [(404, "comment_not_found")]
     assert codes(await delete(api, elsewhere, me, here)) == [(404, "comment_not_found")]
-    assert (await read(api, elsewhere, me, there))["items"] == []
+    assert (await read(api, elsewhere, me, there))["data"] == []
 
 
 async def test_a_comment_notifies_the_creator_and_the_people_on_the_expense(
@@ -322,7 +324,7 @@ async def test_an_external_participant_on_the_expense_comments(
 
     reply = await say(api, team, team.outsider, spent, "Thanks", parent_id=top)
     assert reply.status_code == 201, reply.text
-    items = (await read(api, team, team.outsider, spent))["items"]
+    items = (await read(api, team, team.outsider, spent))["data"]
     assert [c["author"]["display_name"] for c in items] == ["Member", "Outsider"]
     theirs = reply.json()["id"]
     assert (await edit(api, team, team.outsider, theirs, "Thank you")).status_code == 200
@@ -420,7 +422,7 @@ async def test_someone_out_of_the_group_reaches_no_comment_and_is_not_told(
     assert codes(await delete(api, team, team.other, theirs)) == [(404, "comment_not_found")]
     assert [n for n in await inbox(api, team.other) if n["category"] == "comment"] == []
     # Their comment is untouched.
-    [kept, _] = (await read(api, team, team.member, spent))["items"]
+    [kept, _] = (await read(api, team, team.member, spent))["data"]
     assert (kept["id"], kept["body"]) == (theirs, "Paid in cash")
 
 
@@ -440,7 +442,7 @@ async def test_an_external_of_one_group_reaches_no_comment_of_another(
     assert codes(await say(api, team, me, hidden)) == [(404, "expense_not_found")]
     assert codes(await edit(api, team, me, note, "Hi")) == [(404, "comment_not_found")]
     assert codes(await delete(api, team, me, note)) == [(404, "comment_not_found")]
-    assert len((await read(api, team, team.member, hidden))["items"]) == 1
+    assert len((await read(api, team, team.member, hidden))["data"]) == 1
 
 
 async def test_owners_outside_the_group_cannot_post_even_with_oversight(
@@ -458,5 +460,5 @@ async def test_owners_outside_the_group_cannot_post_even_with_oversight(
             )
             assert codes(changed) == [(404, "comment_not_found")], (who.name, params)
     # Oversight reads, and nothing was posted or changed.
-    [only] = (await read(api, team, team.owner, spent, oversight="true"))["items"]
+    [only] = (await read(api, team, team.owner, spent, oversight="true"))["data"]
     assert (only["id"], only["body"]) == (note, "Paid in cash")

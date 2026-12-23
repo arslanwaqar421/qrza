@@ -4,11 +4,14 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { ShowMore } from "@/components/show-more";
+import { useAllPages } from "@/lib/client/all-pages";
 import { api } from "@/lib/client/api";
 import { useCanManageGroup, useGroup } from "@/lib/client/group";
 import { useAccount } from "@/lib/client/session";
-import type { DirectoryEntry, Page, Participant, WorkspaceRole } from "@/lib/client/types";
-import { useLoad, type Load } from "@/lib/client/use-load";
+import type { DirectoryEntry, Participant, WorkspaceRole } from "@/lib/client/types";
+import { useCursorList } from "@/lib/client/use-cursor-list";
+import { type Load } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
 const ROLE_LABEL: Record<Participant["role"], string> = {
@@ -32,10 +35,11 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
   const manage = useCanManageGroup();
   const router = useRouter();
   const base = `/workspaces/${workspace.id}/groups/${group.id}`;
-  const query = readQuery ? `${readQuery}&limit=200` : "?limit=200";
-  const { load, reload } = useLoad<Page<Participant>>(`${base}/participants${query}`);
+  const query = readQuery ? `${readQuery}&limit=100` : "?limit=100";
+  const list = useCursorList<Participant>(`${base}/participants${query}`);
+  const { load, reload, items } = list;
   const directory = `/workspaces/${workspace.id}/directory`;
-  const members = useLoad<Page<DirectoryEntry>>(manage ? `${directory}?limit=200` : null).load;
+  const members = useAllPages<DirectoryEntry>(manage ? directory : null).load;
   const [error, setError] = useState<unknown>(null);
 
   async function run(call: () => Promise<unknown>) {
@@ -66,11 +70,11 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
     router.replace(`/workspaces/${workspace.id}/groups`);
   };
 
-  const active = load.state === "ready" ? load.data.items.filter((p) => p.status === "active") : [];
+  const active = items.filter((p) => p.status === "active");
   const takesPart = active.some((p) => p.user_id === account.id);
   const managers = active.filter((p) => p.role === "manager");
   const lastManager = managers.length === 1 && managers[0].user_id === account.id;
-  const workspaceRole = new Map(members.state === "ready" ? members.data.items.map((m) => [m.id, m.role]) : []);
+  const workspaceRole = new Map(members.state === "ready" ? members.data.map((m) => [m.id, m.role]) : []);
   const removable = (person: Participant) =>
     manage &&
     person.user_id !== account.id &&
@@ -101,7 +105,7 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
           ))}
         </ul>
       )}
-      {load.state === "ready" && load.data.next_offset !== null && <p className="muted">Showing the first 200.</p>}
+      <ShowMore list={list} />
       {manage && load.state === "ready" && members.state === "ready" && (
         <AddParticipant
           directory={directory}
@@ -123,8 +127,7 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
 
 /**
  * The people picker: active workspace members (GET {ws}/directory) who are not
- * in the group yet. Searching asks the API by name, so it also finds people
- * past the first 200.
+ * in the group yet, every page of them. Searching asks the API by name.
  */
 function AddParticipant({
   directory,
@@ -133,19 +136,17 @@ function AddParticipant({
   onAdd,
 }: {
   directory: string;
-  everyone: Page<DirectoryEntry>;
+  everyone: DirectoryEntry[];
   inGroup: ReadonlySet<string>;
   onAdd: (userId: string) => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
-  const found = useLoad<Page<DirectoryEntry>>(
-    query ? `${directory}?${new URLSearchParams({ limit: "200", q: query })}` : null,
-  ).load;
-  const people: Load<Page<DirectoryEntry>> = query ? found : { state: "ready", data: everyone };
-  const candidates = people.state === "ready" ? people.data.items.filter((m) => !inGroup.has(m.id)) : [];
+  const found = useAllPages<DirectoryEntry>(query ? `${directory}?${new URLSearchParams({ q: query })}` : null).load;
+  const people: Load<DirectoryEntry[]> = query ? found : { state: "ready", data: everyone };
+  const candidates = people.state === "ready" ? people.data.filter((m) => !inGroup.has(m.id)) : [];
 
-  if (!query && everyone.next_offset === null && candidates.length === 0) {
+  if (!query && candidates.length === 0) {
     return <p className="muted">Everyone in the workspace is already in this group.</p>;
   }
 
@@ -199,9 +200,6 @@ function AddParticipant({
             </button>
           </form>
         ))}
-      {people.state === "ready" && people.data.next_offset !== null && (
-        <p className="muted">Showing the first 200; search to narrow it down.</p>
-      )}
     </div>
   );
 }

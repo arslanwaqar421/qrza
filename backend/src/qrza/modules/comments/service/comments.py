@@ -15,7 +15,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.db import db_message, sqlstate
-from qrza.core.paging import split_page
+from qrza.core.paging import cursor_page, read_cursor
 from qrza.modules.comments.domain.comments import Comment
 from qrza.modules.comments.domain.errors import (
     CommentDeletedError,
@@ -68,16 +68,24 @@ def _view(row: repo.CommentRow) -> Comment:
 
 
 async def list_comments(
-    scope: WorkspaceScope, expense_id: uuid.UUID, limit: int, offset: int, *, oversight: bool
-) -> tuple[list[Comment], int | None]:
-    """A page of the expense's comments, oldest first; deleted ones as placeholders."""
+    scope: WorkspaceScope,
+    expense_id: uuid.UUID,
+    limit: int,
+    cursor: str | None = None,
+    *,
+    oversight: bool,
+) -> tuple[list[Comment], str | None]:
+    """A page of the expense's comments, oldest first, deleted ones as
+    placeholders, and the next page's cursor. A cursor this list did not give
+    out is a 400."""
+    after = read_cursor(cursor, repo.LIST_KEY)
     async with oversight_reading(scope, oversight) as read:
         group_id = await repo.expense_group(scope.session, expense_id)
         if group_id is None:
             raise ExpenseNotFoundError
         read.about(group_id, "expense", expense_id, part="comments")
-        rows = await repo.list_for(scope.session, expense_id, limit, offset)
-    page, following = split_page(rows, limit, offset)
+        rows = await repo.list_for(scope.session, expense_id, limit, after)
+    page, following = cursor_page(rows, limit, repo.list_key)
     return [_view(r) for r in page], following
 
 

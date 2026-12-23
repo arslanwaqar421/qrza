@@ -45,5 +45,5 @@ class CommentResponse(BaseModel):
 
 
 class CommentListResponse(BaseModel):
-    items: list[CommentResponse]
-    next_offset: int | None
+    data: list[CommentResponse]
+    next_cursor: str | None

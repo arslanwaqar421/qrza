@@ -38,7 +38,7 @@ async def activity(api: Api, team: Team, group: str, who: Person, **params: Any)
 
 
 def actions(page: dict[str, Any]) -> list[str]:
-    return [e["action"] for e in page["items"]]
+    return [e["action"] for e in page["data"]]
 
 
 async def test_the_log_records_who_did_what_newest_first(api: Api, team: Team) -> None:
@@ -61,7 +61,7 @@ async def test_the_log_records_who_did_what_newest_first(api: Api, team: Team) -
         "participant.added",
         "participant.added",
     ]
-    role, edit, made = page["items"][:3]
+    role, edit, made = page["data"][:3]
     assert role["summary"] == "Owner changed Viewer's role from viewer to member"
     assert (role["before"], role["after"]) == ({"role": "viewer"}, {"role": "member"})
     assert role["actor"] == {"id": str(team.owner.id), "display_name": "Owner"}
@@ -90,9 +90,16 @@ async def test_the_log_records_who_did_what_newest_first(api: Api, team: Team) -
     assert edit["after"]["reason"] == "Wrong total"
     assert (edit["group_id"], edit["entity_id"]) == (group, expense["id"])
     assert made["summary"] == 'Member added "Groceries" (PKR 300.00)'
-    assert page["next_offset"] == 5
+    # The next page goes on where this one stopped, by cursor.
+    rest = await log(api, team, team.owner, limit=5, cursor=page["next_cursor"])
+    ten = await log(api, team, team.owner, limit=10)
+    assert actions(page) + actions(rest) == actions(ten)
+    assert [e["id"] for e in page["data"] + rest["data"]] == [e["id"] for e in ten["data"]]
+    bad = await api.call("GET", f"{team.path}/audit-events", team.owner, cursor="W10")
+    assert bad.status_code == 400
+    assert bad.json()["code"] == "invalid_cursor"
     # The workspace's own history goes back to the members joining.
-    everything = await log(api, team, team.owner, limit=200)
+    everything = await log(api, team, team.owner, limit=100)
     assert "member.joined" in actions(everything)
     assert "group.created" in actions(everything)
 
@@ -105,8 +112,8 @@ async def test_only_owners_and_admins_read_the_log(api: Api, team: Team) -> None
     assert codes(outsider) == [(404, "not_found")]
     # Nothing of another workspace shows.
     mine = await api.ok("POST", "/workspaces", team.outsider, {"name": "Elsewhere"})
-    page = await log(api, team, team.owner, limit=200)
-    assert all(e["entity_id"] != mine["id"] for e in page["items"])
+    page = await log(api, team, team.owner, limit=100)
+    assert all(e["entity_id"] != mine["id"] for e in page["data"])
 
 
 async def test_filters_narrow_the_log(api: Api, team: Team) -> None:
@@ -119,7 +126,7 @@ async def test_filters_narrow_the_log(api: Api, team: Team) -> None:
     by_entity = await log(api, team, team.owner, entity_type="expense", entity_id=expense_id)
     assert actions(by_entity) == ["expense.created"]
     by_action = await log(api, team, team.owner, action="group.created")
-    assert [e["entity_id"] for e in by_action["items"]] == [group]
+    assert [e["entity_id"] for e in by_action["data"]] == [group]
     in_group = await log(api, team, team.owner, group_id=group)
     assert actions(in_group) == [
         "expense.created",
@@ -128,8 +135,8 @@ async def test_filters_narrow_the_log(api: Api, team: Team) -> None:
         "group.created",
     ]
     later = (datetime.now(UTC) + timedelta(minutes=5)).isoformat()
-    assert (await log(api, team, team.owner, **{"from": later}))["items"] == []
-    assert len((await log(api, team, team.owner, to=later))["items"]) > 0
+    assert (await log(api, team, team.owner, **{"from": later}))["data"] == []
+    assert len((await log(api, team, team.owner, to=later))["data"]) > 0
     early = (datetime.now(UTC) - timedelta(days=1)).isoformat()
     backwards = await api.call(
         "GET", f"{team.path}/audit-events", team.owner, **{"from": later, "to": early}
@@ -161,7 +168,7 @@ async def test_settlements_write_offs_and_invitations_are_recorded(api: Api, tea
         "debt.written_off",
         "settlement.recorded",
     ]
-    revoked, made, off_event, settled = page["items"]
+    revoked, made, off_event, settled = page["data"]
     assert made["summary"] == "Owner invited f***@example.test as member"
     assert made["after"]["email"] == "f***@example.test"
     assert "friend.person" not in str(page).lower()
@@ -187,7 +194,7 @@ async def test_the_group_timeline_is_for_people_who_see_the_group(api: Api, team
         "participant.added",
         "group.created",
     ]
-    assert set(page["items"][0]) == {
+    assert set(page["data"][0]) == {
         "id",
         "actor",
         "action",
@@ -196,13 +203,14 @@ async def test_the_group_timeline_is_for_people_who_see_the_group(api: Api, team
         "summary",
         "created_at",
     }
-    assert [e["summary"] for e in page["items"][1:]] == [
+    assert [e["summary"] for e in page["data"][1:]] == [
         "Owner added Other to the group",
         "Owner added Member to the group",
         'Owner created the group "Trip"',
     ]
     one = await activity(api, team, group, team.member, limit=1)
-    assert (len(one["items"]), one["next_offset"]) == (1, 1)
+    two = await activity(api, team, group, team.member, limit=1, cursor=one["next_cursor"])
+    assert [e["id"] for e in one["data"] + two["data"]] == [e["id"] for e in page["data"][:2]]
 
     # Not in the group: the same 404 as for no group; an outsider sees nothing.
     for who, code in ((team.admin, "not_found"), (team.viewer, "not_found")):
@@ -224,13 +232,13 @@ async def test_oversight_reads_are_audited_and_visible_to_the_group(api: Api, te
     await api.ok("GET", f"{team.path}/groups", team.admin, oversight="true")
 
     page = await log(api, team, team.owner, action="oversight.read")
-    assert [(e["entity_type"], e["entity_id"]) for e in page["items"]] == [
+    assert [(e["entity_type"], e["entity_id"]) for e in page["data"]] == [
         ("workspace", team.ws),
         ("group", group),
         ("group", group),
     ]
-    assert page["items"][0]["summary"] == "Admin viewed the workspace's groups with oversight"
-    assert page["items"][1]["summary"] == "Admin viewed the group Trip with oversight"
+    assert page["data"][0]["summary"] == "Admin viewed the workspace's groups with oversight"
+    assert page["data"][1]["summary"] == "Admin viewed the group Trip with oversight"
     # The group's people see who looked at it, the read of the activity included.
     seen = await activity(api, team, group, team.member)
     assert actions(seen)[:2] == ["oversight.read", "oversight.read"]
@@ -239,7 +247,7 @@ async def test_oversight_reads_are_audited_and_visible_to_the_group(api: Api, te
         "GET", f"{team.path}/groups/{uuid.uuid4()}", team.admin, oversight="true"
     )
     assert codes(missing) == [(404, "not_found")]
-    assert len((await log(api, team, team.owner, action="oversight.read"))["items"]) == 3
+    assert len((await log(api, team, team.owner, action="oversight.read"))["data"]) == 3
 
 
 async def test_oversight_reads_of_one_record_name_its_group_and_the_record(
@@ -262,7 +270,7 @@ async def test_oversight_reads_of_one_record_name_its_group_and_the_record(
     page = await log(api, team, team.owner, action="oversight.read")
     in_trip = "in the group Trip with oversight"
     assert [
-        (e["group_id"], e["entity_type"], e["entity_id"], e["summary"]) for e in page["items"]
+        (e["group_id"], e["entity_type"], e["entity_id"], e["summary"]) for e in page["data"]
     ] == [
         (group, "debt", debt_id, f"Admin viewed a debt {in_trip}"),
         (group, "expense", expense_id, f"Admin viewed the comments on an expense {in_trip}"),
@@ -273,7 +281,7 @@ async def test_oversight_reads_of_one_record_name_its_group_and_the_record(
     assert actions(seen)[:4] == ["oversight.read"] * 4
     # Without oversight a participant's own reads record nothing.
     await api.ok("GET", base, team.member)
-    assert len((await log(api, team, team.owner, action="oversight.read"))["items"]) == 4
+    assert len((await log(api, team, team.owner, action="oversight.read"))["data"]) == 4
 
 
 async def test_a_handover_is_recorded_as_one_not_as_an_addition(api: Api, team: Team) -> None:
@@ -282,7 +290,7 @@ async def test_a_handover_is_recorded_as_one_not_as_an_addition(api: Api, team: 
     group = await create_group(api, team, team.member, "Flat")
     await add(api, team, group, team.member, team.other)
     assert (await api.call("POST", f"{team.path}/leave", team.member)).status_code == 204
-    events = (await activity(api, team, group, team.owner))["items"]
+    events = (await activity(api, team, group, team.owner))["data"]
     handed = [e for e in events if e["action"] == "participant.handed_over"]
     assert len(handed) == 1
     assert handed[0]["entity_id"] == str(team.owner.id)
@@ -305,7 +313,7 @@ async def test_a_handover_is_recorded_as_one_not_as_an_addition(api: Api, team: 
     ).status_code == 204
     path = f"{team.path}/members/{team.other.id}"
     assert (await api.call("DELETE", path, team.admin)).status_code == 204
-    events = (await activity(api, team, again, team.owner))["items"]
+    events = (await activity(api, team, again, team.owner))["data"]
     assert events[0]["action"] == "participant.handed_over"
     assert events[0]["summary"] == (
         "The group had no manager left, so it was handed to Owner, the workspace Owner"
@@ -329,7 +337,7 @@ async def test_oversight_needs_the_owners_switch(api: Api, team: Team) -> None:
         await api.call("GET", f"{team.path}/groups/{group}", team.admin, oversight="true")
     ).status_code == 200
     page = await log(api, team, team.admin, action="workspace.oversight_changed")
-    assert [e["summary"] for e in page["items"]] == [
+    assert [e["summary"] for e in page["data"]] == [
         "Owner turned oversight on",
         "Owner turned oversight off",
         "Owner turned oversight on",
@@ -354,7 +362,7 @@ async def test_the_owner_switches_oversight_through_the_api(api: Api, team: Team
     refused = await api.call("GET", f"{path}/groups/{group}", team.admin, oversight="true")
     assert codes(refused) == [(403, "oversight_disabled")]
     page = await log(api, team, team.admin, action="workspace.oversight_changed")
-    assert page["items"][0]["summary"] == "Owner turned oversight off"
+    assert page["data"][0]["summary"] == "Owner turned oversight off"
 
 
 async def test_the_log_is_no_way_round_oversight(api: Api, team: Team) -> None:
@@ -367,17 +375,17 @@ async def test_the_log_is_no_way_round_oversight(api: Api, team: Team) -> None:
     )
     assert created.status_code == 201, created.text
     for who in (team.owner, team.admin):
-        page = await log(api, team, who, limit=200)
-        assert all(e["group_id"] != private for e in page["items"]), who
+        page = await log(api, team, who, limit=100)
+        assert all(e["group_id"] != private for e in page["data"]), who
         filtered = await log(api, team, who, group_id=private)
-        assert filtered["items"] == [], who
+        assert filtered["data"] == [], who
         hidden = await api.call("GET", f"{team.path}/groups/{private}/activity", who)
         assert codes(hidden) == [(404, "not_found")], who
     overseen = await activity(api, team, private, team.admin, oversight="true")
     assert "expense.created" in actions(overseen)
     # The read itself shows to every Owner and Admin, though the group's other events do not.
-    page = await log(api, team, team.owner, limit=200)
-    reads = [e for e in page["items"] if e["group_id"] == private]
+    page = await log(api, team, team.owner, limit=100)
+    reads = [e for e in page["data"] if e["group_id"] == private]
     assert [e["action"] for e in reads] == ["oversight.read"]
     assert reads[0]["summary"] == "Admin viewed the group Private with oversight"
 
@@ -450,8 +458,8 @@ async def test_external_participants_read_their_groups_timeline(api: Api, team: 
     )
     assert removed.status_code == 204, removed.text
     page = await activity(api, team, group, team.member)
-    assert page["items"][0]["summary"] == "Owner removed Admin from the group"
-    assert page["items"][0]["action"] == "participant.removed"
+    assert page["data"][0]["summary"] == "Owner removed Admin from the group"
+    assert page["data"][0]["action"] == "participant.removed"
 
 
 async def test_reversals_removals_and_ownership_transfers_are_recorded(
@@ -475,7 +483,7 @@ async def test_reversals_removals_and_ownership_transfers_are_recorded(
 
     page = await log(api, team, team.owner, limit=6)  # now an Admin, still in the group
     # Events of one transaction keep the order they were written in.
-    assert [e["summary"] for e in page["items"]] == [
+    assert [e["summary"] for e in page["data"]] == [
         "Owner handed over ownership and is now admin",
         "Admin became the owner of the workspace",
         "Admin accepted ownership of the workspace",
@@ -483,6 +491,6 @@ async def test_reversals_removals_and_ownership_transfers_are_recorded(
         "Owner removed Viewer from the workspace",  # named, though no longer a member
         'Owner reversed "Groceries"',
     ]
-    reversal = next(e for e in page["items"] if e["action"] == "expense.reversed")
+    reversal = next(e for e in page["data"] if e["action"] == "expense.reversed")
     assert reversal["after"]["reason"] == "Duplicate"
     assert reversal["group_id"] == group

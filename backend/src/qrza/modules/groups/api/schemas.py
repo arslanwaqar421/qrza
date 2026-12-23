@@ -88,8 +88,8 @@ class GroupResponse(BaseModel):
 
 
 class GroupListResponse(BaseModel):
-    items: list[GroupResponse]
-    next_offset: int | None
+    data: list[GroupResponse]
+    next_cursor: str | None
 
 
 # ---------------------------------------------------------------- participants
@@ -108,8 +108,8 @@ class ParticipantResponse(BaseModel):
 
 
 class ParticipantListResponse(BaseModel):
-    items: list[ParticipantResponse]
-    next_offset: int | None
+    data: list[ParticipantResponse]
+    next_cursor: str | None
 
 
 class BalanceResponse(BaseModel):
@@ -162,8 +162,8 @@ class CategoryResponse(BaseModel):
 
 
 class CategoryListResponse(BaseModel):
-    items: list[CategoryResponse]
-    next_offset: int | None
+    data: list[CategoryResponse]
+    next_cursor: str | None
 
 
 # ---------------------------------------------------------------- invitations
@@ -207,8 +207,8 @@ class GroupInvitationResponse(BaseModel):
 
 
 class GroupInvitationListResponse(BaseModel):
-    items: list[GroupInvitationResponse]
-    next_offset: int | None
+    data: list[GroupInvitationResponse]
+    next_cursor: str | None
 
 
 class GroupInvitationTokenRequest(_Body):

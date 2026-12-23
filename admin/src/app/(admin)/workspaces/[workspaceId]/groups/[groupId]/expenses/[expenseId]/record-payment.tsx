@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { useAllPages } from "@/lib/client/all-pages";
 import { api, ApiError } from "@/lib/client/api";
 import { amountPattern, currencyExponent } from "@/lib/client/currencies";
 import { useCanRecordExpense, useParticipantNames } from "@/lib/client/group";
@@ -10,8 +11,7 @@ import { newIdempotencyKey } from "@/lib/client/ids";
 import { SETTLEMENT_METHOD_LABEL } from "@/lib/client/labels";
 import { formatAmount, fromMinor, toMinor } from "@/lib/client/money";
 import { useAccount } from "@/lib/client/session";
-import type { Expense, ExpenseDebt, Page, Settlement, SettlementMethod } from "@/lib/client/types";
-import { useLoad } from "@/lib/client/use-load";
+import type { Expense, ExpenseDebt, Settlement, SettlementMethod } from "@/lib/client/types";
 import { useWorkspace } from "@/lib/client/workspace";
 
 import { PayeeAccounts } from "./payee-accounts";
@@ -90,12 +90,10 @@ function PaymentForm({
   const debt = debts.find((d) => d.id === debtId) ?? debts[0];
   // Payments waiting for confirmation already count against the debt (backend
   // settlements service), so the default is what is left after them.
-  const pending = useLoad<Page<Settlement>>(
-    `/workspaces/${workspace.id}/settlements?debt_id=${debt.id}&status=pending&limit=200`,
-  );
+  const pending = useAllPages<Settlement>(`/workspaces/${workspace.id}/settlements?debt_id=${debt.id}&status=pending`);
   const exponent = currencyExponent(currency);
   const left =
-    pending.load.state === "ready" ? unclaimed(debt.outstanding, pending.load.data.items, exponent) : debt.outstanding;
+    pending.load.state === "ready" ? unclaimed(debt.outstanding, pending.load.data, exponent) : debt.outstanding;
   const waiting = (toMinor(left, exponent) ?? BigInt(1)) <= BigInt(0);
   const value = amount ?? left;
   const describe = (d: ExpenseDebt) =>

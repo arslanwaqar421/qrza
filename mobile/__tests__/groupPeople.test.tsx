@@ -95,22 +95,22 @@ function serve(group: Group, extra?: Handler, role: Role = "member") {
       if (path === "/workspaces/w1") return workspaceAs(role);
       if (path === "/workspaces/w1/groups/g1") return group;
       if (path === "/workspaces/w1/groups/g1/participants") {
-        return { items: roster, next_offset: null };
+        return { data: roster, next_cursor: null };
       }
       if (path === "/workspaces/w1/groups/g1/balances") return balances;
-      if (path === "/workspaces/w1/groups/g1/expenses") return { items: [], next_offset: null };
-      if (path === "/workspaces/w1/settlements") return { items: [], next_offset: null };
+      if (path === "/workspaces/w1/groups/g1/expenses") return { data: [], next_cursor: null };
+      if (path === "/workspaces/w1/settlements") return { data: [], next_cursor: null };
       if (path === "/workspaces/w1/directory") {
         return {
-          items: [
+          data: [
             { id: "u1", display_name: "Ayesha", role: "owner" },
             { id: "u3", display_name: "Sana", role: "member" },
             { id: "u4", display_name: "Omar", role: "viewer" },
           ],
-          next_offset: null,
+          next_cursor: null,
         };
       }
-      if (path === "/workspaces/w1/groups") return { items: [group], next_offset: null };
+      if (path === "/workspaces/w1/groups") return { data: [group], next_cursor: null };
     }
     throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
   };
@@ -266,7 +266,7 @@ describe("adding people", () => {
     });
     serve(trip, (path, options) => {
       if (path === "/workspaces/w1/directory" && options.query?.q === "zara") {
-        return { items: [{ id: "u9", display_name: "Zara", role: "viewer" }], next_offset: null };
+        return { data: [{ id: "u9", display_name: "Zara", role: "viewer" }], next_cursor: null };
       }
       if (path === "/workspaces/w1/directory" && options.query?.q === "nobody") return nobody;
       return undefined;
@@ -277,14 +277,14 @@ describe("adding people", () => {
     await fireEvent(search, "submitEditing");
     expect(await screen.findByText("Zara")).toBeTruthy();
     expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/directory", {
-      query: { q: "zara", limit: 200 },
+      query: { q: "zara", limit: 100 },
       signal: expect.anything(),
     });
     await fireEvent.changeText(search, "nobody");
     await fireEvent(search, "submitEditing");
     expect(await screen.findByText("Searching…")).toBeTruthy();
     expect(screen.getByText("Zara")).toBeTruthy();
-    await act(async () => answer({ items: [], next_offset: null }));
+    await act(async () => answer({ data: [], next_cursor: null }));
     expect(await screen.findByText("No one else matches that name.")).toBeTruthy();
     expect(screen.queryByText("Searching…")).toBeNull();
   });

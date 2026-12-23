@@ -3,11 +3,12 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { ShowMore } from "@/components/show-more";
 import { api, ApiError } from "@/lib/client/api";
 import { useCanManageGroup, useGroup } from "@/lib/client/group";
 import { canInviteToGroup, seesGroupInvitations } from "@/lib/client/permissions";
-import type { GroupInvitation, Page } from "@/lib/client/types";
-import { useLoad } from "@/lib/client/use-load";
+import type { GroupInvitation } from "@/lib/client/types";
+import { useCursorList } from "@/lib/client/use-cursor-list";
 import { useWorkspace } from "@/lib/client/workspace";
 
 const STATUS_LABEL: Record<GroupInvitation["status"], string> = {
@@ -19,7 +20,6 @@ const STATUS_LABEL: Record<GroupInvitation["status"], string> = {
 };
 
 const PAGE_SIZE = 50;
-const MOST = 200;
 
 /** Only a pending or expired invitation has an expiry worth showing. */
 function expiresLabel(invitation: GroupInvitation): string {
@@ -42,8 +42,8 @@ export function GroupInvitations() {
   const shown = !oversight && group.is_manager && seesGroupInvitations(workspace);
   const invite = canInviteToGroup(workspace, manage);
   const base = `/workspaces/${workspace.id}/groups/${group.id}/invitations`;
-  const [limit, setLimit] = useState(PAGE_SIZE);
-  const { load, reload } = useLoad<Page<GroupInvitation>>(shown ? `${base}?limit=${limit}` : null);
+  const list = useCursorList<GroupInvitation>(shown ? `${base}?limit=${PAGE_SIZE}` : null);
+  const { load, reload, items } = list;
   const [error, setError] = useState<unknown>(null);
   const [sent, setSent] = useState<string | null>(null);
 
@@ -81,7 +81,7 @@ export function GroupInvitations() {
       {load.state === "loading" && <p className="muted">Loading…</p>}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" &&
-        (load.data.items.length === 0 ? (
+        (items.length === 0 ? (
           <p className="muted">No one from outside the workspace has been invited.</p>
         ) : (
           <table>
@@ -96,7 +96,7 @@ export function GroupInvitations() {
               </tr>
             </thead>
             <tbody>
-              {load.data.items.map((invitation) => (
+              {items.map((invitation) => (
                 <tr key={invitation.id}>
                   <td>{invitation.email}</td>
                   <td>{STATUS_LABEL[invitation.status]}</td>
@@ -113,15 +113,7 @@ export function GroupInvitations() {
             </tbody>
           </table>
         ))}
-      {load.state === "ready" &&
-        load.data.next_offset !== null &&
-        (limit < MOST ? (
-          <button type="button" className="secondary" onClick={() => setLimit((l) => Math.min(l + PAGE_SIZE, MOST))}>
-            Show more
-          </button>
-        ) : (
-          <p className="muted">Showing the {MOST} newest.</p>
-        ))}
+      <ShowMore list={list} />
     </section>
   );
 }

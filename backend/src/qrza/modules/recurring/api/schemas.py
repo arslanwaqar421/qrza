@@ -71,5 +71,5 @@ class RecurringExpenseResponse(BaseModel):
 
 
 class RecurringListResponse(BaseModel):
-    items: list[RecurringExpenseResponse]
-    next_offset: int | None
+    data: list[RecurringExpenseResponse]
+    next_cursor: str | None

@@ -28,6 +28,15 @@ export function useLoad<T>(
   path: string | null,
   refreshKey: unknown = null,
 ): { load: Load<T>; reload: () => void; answers: number } {
+  return useRead<T>(path, refreshKey, api as (path: string) => Promise<T>);
+}
+
+/** ``useLoad`` with its own ``read`` of the path; ``read`` must not change between renders. */
+export function useRead<T>(
+  path: string | null,
+  refreshKey: unknown,
+  read: (path: string) => Promise<T>,
+): { load: Load<T>; reload: () => void; answers: number } {
   const [result, setResult] = useState<{ path: string; refreshKey: unknown; load: Load<T>; answers: number } | null>(
     null,
   );
@@ -37,7 +46,7 @@ export function useLoad<T>(
   useEffect(() => {
     if (path === null) return;
     let cancelled = false;
-    api<T>(path)
+    read(path)
       .then((data) => {
         if (!cancelled) setResult((prev) => ({ path, refreshKey, load: { state: "ready", data }, answers: count(prev) }));
       })
@@ -47,7 +56,7 @@ export function useLoad<T>(
     return () => {
       cancelled = true;
     };
-  }, [path, round, refreshKey]);
+  }, [path, round, refreshKey, read]);
 
   const fresh = result !== null && result.path === path && Object.is(result.refreshKey, refreshKey);
   return { load: fresh && result !== null ? result.load : LOADING, reload, answers: result?.answers ?? 0 };

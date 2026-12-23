@@ -102,7 +102,7 @@ export default function Notifications() {
   const load = useCallback((signal: AbortSignal) => listNotifications(signal), []);
   const query = useQuery(load);
   // Older pages, appended below the first; dropped whenever the first reloads.
-  const [older, setOlder] = useState<{ base: unknown; items: AppNotification[]; next: number | null }>({
+  const [older, setOlder] = useState<{ base: unknown; items: AppNotification[]; next: string | null }>({
     base: null,
     items: [],
     next: null,
@@ -114,8 +114,8 @@ export default function Notifications() {
 
   const first = query.data;
   const extra = older.base === first ? older : null;
-  const items = [...(first?.items ?? []), ...(extra?.items ?? [])];
-  const next = extra ? extra.next : (first?.next_offset ?? null);
+  const items = [...(first?.data ?? []), ...(extra?.items ?? [])];
+  const next = extra ? extra.next : (first?.next_cursor ?? null);
   const isUnread = (item: AppNotification) => item.read_at === null && !readIds.has(item.id);
   const anyUnread = items.some(isUnread);
 
@@ -155,8 +155,8 @@ export default function Notifications() {
       const page = await listNotifications(undefined, next);
       // Newer notifications shift the pages, so one already shown may come again.
       const shown = new Set(items.map((item) => item.id));
-      const fresh = page.items.filter((item) => !shown.has(item.id));
-      setOlder({ base: first, items: [...(extra?.items ?? []), ...fresh], next: page.next_offset });
+      const fresh = page.data.filter((item) => !shown.has(item.id));
+      setOlder({ base: first, items: [...(extra?.items ?? []), ...fresh], next: page.next_cursor });
     } catch (error) {
       setNotice(messageFor(error));
     } finally {

@@ -39,7 +39,7 @@ describe("group invitations", () => {
   it("invites an email and lists the group's invitations", async () => {
     let items = INVITATIONS;
     const calls = stubFetch({
-      [LIST]: () => Response.json({ items, next_offset: null }),
+      [LIST]: () => Response.json({ data: items, next_cursor: null }),
       [`POST ${BASE}`]: () => {
         const created: GroupInvitation = {
           id: "i3",
@@ -66,7 +66,7 @@ describe("group invitations", () => {
   it("revokes only a pending invitation, after confirming", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const calls = stubFetch({
-      [LIST]: () => Response.json({ items: INVITATIONS, next_offset: null }),
+      [LIST]: () => Response.json({ data: INVITATIONS, next_cursor: null }),
       [`DELETE ${BASE}/i1`]: () => new Response(null, { status: 204 }),
     });
     renderWith();
@@ -80,7 +80,7 @@ describe("group invitations", () => {
 
   it("tells the manager when the email is a workspace member's", async () => {
     stubFetch({
-      [LIST]: () => Response.json({ items: [], next_offset: null }),
+      [LIST]: () => Response.json({ data: [], next_cursor: null }),
       [`POST ${BASE}`]: () =>
         Response.json(
           { code: "already_workspace_member", detail: "This person is a member of the workspace." },
@@ -98,7 +98,7 @@ describe("group invitations", () => {
   it("clears the earlier success when the next invitation is refused", async () => {
     let first = true;
     stubFetch({
-      [LIST]: () => Response.json({ items: [], next_offset: null }),
+      [LIST]: () => Response.json({ data: [], next_cursor: null }),
       [`POST ${BASE}`]: () => {
         if (first) {
           first = false;
@@ -127,7 +127,7 @@ describe("group invitations", () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     let items = INVITATIONS;
     stubFetch({
-      [LIST]: () => Response.json({ items, next_offset: null }),
+      [LIST]: () => Response.json({ data: items, next_cursor: null }),
       [`DELETE ${BASE}/i1`]: () => {
         items = [{ ...INVITATIONS[0], status: "accepted" }, INVITATIONS[1]];
         return Response.json({ code: "invitation_not_pending", detail: "Only pending." }, { status: 409 });
@@ -141,20 +141,20 @@ describe("group invitations", () => {
 
   it("shows an expiry only where it still matters, and more on request", async () => {
     const calls = stubFetch({
-      [LIST]: () => Response.json({ items: INVITATIONS, next_offset: 50 }),
-      [`GET ${BASE}?limit=100`]: () => Response.json({ items: INVITATIONS, next_offset: null }),
+      [LIST]: () => Response.json({ data: INVITATIONS.slice(1), next_cursor: "c1" }),
+      [`${LIST}&cursor=c1`]: () => Response.json({ data: INVITATIONS.slice(0, 1), next_cursor: null }),
     });
     renderWith();
     const accepted = (await screen.findByText("driver@example.com")).closest("tr");
     expect(accepted?.textContent).toContain("—");
     await userEvent.setup().click(screen.getByRole("button", { name: "Show more" }));
-    await waitFor(() => expect(calls.some((c) => c.key === `GET ${BASE}?limit=100`)).toBe(true));
+    await waitFor(() => expect(calls.some((c) => c.key === `${LIST}&cursor=c1`)).toBe(true));
     await screen.findByText("guide@example.com");
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
   it("shows an archived group's invitations read-only", async () => {
-    stubFetch({ [LIST]: () => Response.json({ items: INVITATIONS, next_offset: null }) });
+    stubFetch({ [LIST]: () => Response.json({ data: INVITATIONS, next_cursor: null }) });
     renderWith(group({ status: "archived" }));
     expect(await screen.findByText("guide@example.com")).toBeTruthy();
     expect(screen.queryByLabelText("Invite by email")).toBeNull();

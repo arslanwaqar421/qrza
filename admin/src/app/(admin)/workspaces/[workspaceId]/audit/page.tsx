@@ -3,10 +3,11 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
-import { Pager } from "@/components/pager";
+import { Pager, usePageTrail } from "@/components/pager";
+import { useAllPages } from "@/lib/client/all-pages";
 import { actorName, AUDIT_ACTIONS, auditQuery, localDateTime, NO_FILTERS, type AuditFilters } from "@/lib/client/audit";
 import { canReadAuditLog } from "@/lib/client/permissions";
-import type { AuditEvent, Group, Member, Page } from "@/lib/client/types";
+import type { AuditEvent, CursorPage, Group, Member } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
@@ -22,16 +23,16 @@ export default function AuditLogPage() {
 function AuditLog() {
   const { workspace } = useWorkspace();
   const [filters, setFilters] = useState<AuditFilters>(NO_FILTERS);
-  const [offset, setOffset] = useState(0);
+  const trail = usePageTrail();
   const base = `/workspaces/${workspace.id}`;
-  const { load } = useLoad<Page<AuditEvent>>(`${base}/audit-events?${auditQuery(filters, offset)}`);
-  const members = useLoad<Page<Member>>(`${base}/members?limit=200`).load;
-  const groups = useLoad<Page<Group>>(`${base}/groups?limit=200`).load;
-  const groupNames = new Map(groups.state === "ready" ? groups.data.items.map((g) => [g.id, g.name]) : []);
+  const { load } = useLoad<CursorPage<AuditEvent>>(`${base}/audit-events?${auditQuery(filters, trail.cursor)}`);
+  const members = useAllPages<Member>(`${base}/members`).load;
+  const groups = useAllPages<Group>(`${base}/groups`).load;
+  const groupNames = new Map(groups.state === "ready" ? groups.data.map((g) => [g.id, g.name]) : []);
 
   function apply(next: AuditFilters) {
     setFilters(next);
-    setOffset(0);
+    trail.reset();
   }
 
   return (
@@ -41,18 +42,18 @@ function AuditLog() {
         their Activity tab, read through oversight. Account numbers, tokens and email addresses are masked.
       </p>
       <FilterForm
-        members={members.state === "ready" ? members.data.items : []}
-        groups={groups.state === "ready" ? groups.data.items : []}
+        members={members.state === "ready" ? members.data : []}
+        groups={groups.state === "ready" ? groups.data : []}
         onApply={apply}
       />
       {load.state === "loading" && <p className="muted">Loading…</p>}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" &&
-        (load.data.items.length === 0 ? (
-          <p className="muted">{offset === 0 ? "No events match." : "No older events."}</p>
+        (load.data.data.length === 0 ? (
+          <p className="muted">{trail.cursor === null ? "No events match." : "No older events."}</p>
         ) : (
           <ol className="list" aria-label="Audit events">
-            {load.data.items.map((event) => (
+            {load.data.data.map((event) => (
               <li key={event.id} className="stack">
                 <span>{event.summary}</span>
                 <span className="muted">
@@ -65,11 +66,7 @@ function AuditLog() {
             ))}
           </ol>
         ))}
-      <Pager
-        offset={offset}
-        nextOffset={load.state === "ready" ? load.data.next_offset : null}
-        onChange={setOffset}
-      />
+      <Pager trail={trail} next={load.state === "ready" ? load.data.next_cursor : null} />
     </section>
   );
 }
