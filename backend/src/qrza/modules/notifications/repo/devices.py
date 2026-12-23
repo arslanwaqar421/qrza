@@ -55,7 +55,7 @@ async def register(
             text(
                 "UPDATE push_devices SET created_at = CASE WHEN user_id = app.current_user_id()"
                 " THEN created_at ELSE now() END, id = CASE WHEN user_id = app.current_user_id()"
-                " THEN id ELSE gen_random_uuid() END, user_id = app.current_user_id(),"
+                " THEN id ELSE app.uuid_v7() END, user_id = app.current_user_id(),"
                 " session_id = :sid, platform = :platform, app_version = :version,"
                 " updated_at = now() WHERE expo_push_token = :token"
                 " RETURNING id, platform, app_version, created_at"
@@ -77,7 +77,7 @@ async def register(
                     " platform = EXCLUDED.platform, app_version = EXCLUDED.app_version,"
                     " updated_at = now(),"
                     " id = CASE WHEN push_devices.user_id = EXCLUDED.user_id"
-                    " THEN push_devices.id ELSE gen_random_uuid() END,"
+                    " THEN push_devices.id ELSE app.uuid_v7() END,"
                     " created_at = CASE WHEN push_devices.user_id = EXCLUDED.user_id"
                     " THEN push_devices.created_at ELSE now() END"
                     " RETURNING id, platform, app_version, created_at"
@@ -96,7 +96,7 @@ async def _reuse_removed(session: AsyncSession, values: dict[str, object]) -> Ro
         async with session.begin_nested():
             result = await session.execute(
                 text(
-                    "UPDATE push_devices SET id = gen_random_uuid(), session_id = :sid,"
+                    "UPDATE push_devices SET id = app.uuid_v7(), session_id = :sid,"
                     " expo_push_token = :token, platform = :platform, app_version = :version,"
                     " created_at = now(), updated_at = now(), removed_at = NULL"
                     " WHERE id = (SELECT id FROM push_devices"

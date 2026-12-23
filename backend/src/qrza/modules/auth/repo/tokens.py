@@ -16,6 +16,8 @@ from typing import Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from qrza.core.ids import uuid7
+
 Purpose = Literal["email_verification", "password_reset"]
 EMAIL_VERIFICATION: Purpose = "email_verification"
 PASSWORD_RESET: Purpose = "password_reset"  # noqa: S105 - a purpose, not a secret
@@ -59,7 +61,7 @@ async def insert(
             "INSERT INTO auth_tokens (id, user_id, purpose, token_hash, email)"
             " VALUES (:id, app.current_user_id(), :purpose, :hash, :email)"
         ),
-        {"id": uuid.uuid4(), "purpose": purpose, "hash": token_hash, "email": email},
+        {"id": uuid7(), "purpose": purpose, "hash": token_hash, "email": email},
     )
 
 

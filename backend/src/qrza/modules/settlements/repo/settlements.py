@@ -17,6 +17,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from qrza.core.ids import uuid7
+
 
 @dataclass(frozen=True, slots=True)
 class DebtRow:
@@ -164,7 +166,7 @@ async def insert(
     """Record a payment against ``debt`` by the caller. The trigger fills in the
     recorder, policy, status and times; the values given for them here are
     placeholders it overwrites."""
-    settlement_id = uuid.uuid4()
+    settlement_id = uuid7()
     await session.execute(
         text(
             "INSERT INTO settlements (id, workspace_id, group_id, debt_id, payer_user_id,"

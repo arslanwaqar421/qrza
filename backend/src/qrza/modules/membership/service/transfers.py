@@ -24,6 +24,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy.exc import IntegrityError
 
 from qrza.core.db import db_constraint
+from qrza.core.ids import uuid7
 from qrza.core.logging import get_logger
 from qrza.modules.membership.domain.errors import (
     ForbiddenError,
@@ -94,7 +95,7 @@ async def offer(scope: WorkspaceScope, to_user_id: uuid.UUID) -> OwnershipTransf
                 # Its target is no longer a member (the database normally ends it
                 # then): it no longer stands in the way.
                 await repo.respond(scope.session, current.id, "cancelled")
-    transfer_id = uuid.uuid4()
+    transfer_id = uuid7()
     try:
         with translated():
             await repo.insert(scope.session, transfer_id, to_user_id, EXPIRES_IN)

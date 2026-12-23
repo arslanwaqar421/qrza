@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.db import TenantContext, db_constraint, tenant_session
+from qrza.core.ids import uuid7
 from qrza.core.logging import get_logger
 from qrza.core.mail import AppLinks, Mailer
 from qrza.core.signing_keys import SigningKeys
@@ -82,7 +83,7 @@ async def _start_session(
     profile = await accounts_repo.own_profile(session)
     if profile is None or profile.status != "active":
         raise InvalidCredentialsError
-    session_id = uuid.uuid4()
+    session_id = uuid7()
     refresh_token, refresh_hash = tokens.new_refresh_token()
     refresh_expires_at = datetime.now(UTC) + tokens.REFRESH_TOKEN_TTL
     await sessions_repo.create_session(
@@ -127,13 +128,11 @@ async def register(
     """Create the user, their personal PKR workspace and a first session, all or
     nothing, then mail the link that verifies their email."""
     password_hash = await work.hash(password)
-    user_id = uuid.uuid4()
+    user_id = uuid7()
     try:
         async with tenant_session(sessions, _context(user_id)) as session:
             await accounts_repo.insert_user(session, user_id, email, password_hash, display_name)
-            await accounts_repo.insert_personal_workspace(
-                session, uuid.uuid4(), PERSONAL_WORKSPACE_NAME
-            )
+            await accounts_repo.insert_personal_workspace(session, uuid7(), PERSONAL_WORKSPACE_NAME)
             signed_in, session_id = await _start_session(session, keys, client)
             token = await verification.issue_email_verification(session, email)
     except IntegrityError as error:
@@ -213,18 +212,18 @@ async def sign_in_with_provider(
         if existing is not None:
             log.info("provider_login_needs_link", provider=account.provider)
             raise AccountExistsLinkRequiredError
-        user_id = uuid.uuid4()
+        user_id = uuid7()
         try:
             async with tenant_session(sessions, _context(user_id)) as session:
                 await accounts_repo.insert_user(
                     session, user_id, account.email, None, account.display_name
                 )
                 await identities_repo.insert_identity(
-                    session, uuid.uuid4(), account.provider, account.subject, account.email
+                    session, uuid7(), account.provider, account.subject, account.email
                 )
                 await accounts_repo.mark_email_verified(session)
                 await accounts_repo.insert_personal_workspace(
-                    session, uuid.uuid4(), PERSONAL_WORKSPACE_NAME
+                    session, uuid7(), PERSONAL_WORKSPACE_NAME
                 )
                 signed_in, session_id = await _start_session(session, keys, client)
         except IntegrityError as error:
