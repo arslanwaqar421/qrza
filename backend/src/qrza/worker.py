@@ -40,6 +40,14 @@ from qrza.core.mail import (
     MailDeliveryError,
     SmtpSender,
 )
+from qrza.core.outbox import (
+    RELAY_EVERY_SECONDS,
+    RELAY_QUEUE,
+    RELAY_TASK,
+    OutboxEvent,
+    first_delivery,
+    relay,
+)
 from qrza.core.push import ExpoPushClient, PushTransientError
 from qrza.core.storage import S3ObjectStorage, StorageError
 from qrza.modules.attachments.public import CHECK_QUEUE, CHECK_TASK, CheckRequest, check_upload
@@ -95,8 +103,14 @@ celery_app.conf.update(
         RUN_TASK: {"queue": RECURRING_QUEUE},
         OCCURRENCE_TASK: {"queue": RECURRING_QUEUE},
         BUILD_TASK: {"queue": EXPORT_QUEUE},
+        RELAY_TASK: {"queue": RELAY_QUEUE},
     },
     beat_schedule={
+        "outbox-relay": {
+            "task": RELAY_TASK,
+            "schedule": RELAY_EVERY_SECONDS,
+            "options": {"queue": RELAY_QUEUE},
+        },
         "recurring-expenses": {
             "task": RUN_TASK,
             "schedule": RUN_EVERY_SECONDS,
@@ -190,12 +204,57 @@ def send_email(self: Task[..., None], to: str, subject: str, body: str) -> None:
 PUSH_MAX_RETRIES = 5
 
 
-async def _deliver(notification_id: uuid.UUID, user_id: uuid.UUID, *, email: bool) -> None:
+# What the relay queues for each outbox event type: the task, its queue, and its
+# arguments (ids only).
+OUTBOX_ROUTES = {"notification.created": (DELIVER_TASK, DELIVERY_QUEUE)}
+
+
+async def _publish(event: OutboxEvent) -> None:
+    task, queue = OUTBOX_ROUTES[event.event_type]
+    celery_app.send_task(
+        task,
+        kwargs={
+            "notification_id": str(event.aggregate_id),
+            "user_id": str(event.user_id),
+            "event_id": event.id,
+        },
+        queue=queue,
+        argsrepr="()",
+        kwargsrepr="{...}",
+    )
+
+
+async def _relay() -> int:
+    engine = create_engine(settings)
+    try:
+        return await relay(create_session_factory(engine), _publish)
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(name=RELAY_TASK, ignore_result=True)
+def relay_outbox() -> None:
+    """Queue the work outbox events hold (nudged after a commit that wrote some,
+    and run by Beat every few seconds); a failed publish waits for a later pass."""
+    published = asyncio.run(_relay())
+    if published:
+        log.info("outbox_relayed", published=published)
+
+
+async def _deliver(
+    notification_id: uuid.UUID, user_id: uuid.UUID, event_id: int | None, *, email: bool
+) -> None:
     # A new event loop per task, so the engine is made and disposed in it.
     engine = create_engine(settings)
     try:
+        sessions = create_session_factory(engine)
+        # A second delivery of the same event (the relay published it twice) does
+        # nothing; a retry of this task is not a second delivery.
+        if event_id is not None and email and not await first_delivery(sessions, event_id, user_id):
+            log.info("outbox_event_already_processed", event_id=event_id)
+            return
         await deliver(
-            create_session_factory(engine),
+            sessions,
             notification_id,
             user_id,
             push=ExpoPushClient.from_settings(settings) if settings.push_on else None,
@@ -208,9 +267,12 @@ async def _deliver(notification_id: uuid.UUID, user_id: uuid.UUID, *, email: boo
 
 
 @celery_app.task(name=DELIVER_TASK, bind=True, max_retries=PUSH_MAX_RETRIES, ignore_result=True)
-def deliver_notification(self: Task[..., None], notification_id: str, user_id: str) -> None:
+def deliver_notification(
+    self: Task[..., None], notification_id: str, user_id: str, event_id: int | None = None
+) -> None:
     """Push and mail one notification to its recipient, reading it as them (queued
-    by the API after the transaction that caused it committed).
+    by the outbox relay for the event the transaction that caused it wrote; tasks
+    queued before the outbox carry no ``event_id``).
 
     The mail is queued as its own ``qrza.send_email`` task on the first attempt
     only; a retry, after a push failed in a way that may pass, pushes again. The
@@ -218,7 +280,9 @@ def deliver_notification(self: Task[..., None], notification_id: str, user_id: s
     """
     retries: int = self.request.retries
     try:
-        asyncio.run(_deliver(uuid.UUID(notification_id), uuid.UUID(user_id), email=retries == 0))
+        asyncio.run(
+            _deliver(uuid.UUID(notification_id), uuid.UUID(user_id), event_id, email=retries == 0)
+        )
     except PushTransientError as error:
         if retries >= PUSH_MAX_RETRIES:
             log.error("push_send_gave_up", error=str(error), attempts=retries + 1)

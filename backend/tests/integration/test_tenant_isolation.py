@@ -174,6 +174,10 @@ DEFINER_EXECUTE = {
         "Google sign-in: the user a linked identity of a provider and subject belongs to,"
         " before any user is known; nothing else about it."
     ),
+    "app.outbox_pending_recipients": (
+        "The outbox relay, before any user is known: which recipients have events ready,"
+        " ids only; their events are then claimed as them, under RLS."
+    ),
     "app.due_recurring_expenses": (
         "The scheduler, before any user is known: the id, workspace and creator of each"
         " active recurring expense due by today; read-only, no other column. Each one is"
@@ -212,6 +216,7 @@ NOT_FOR_REPORTS = {
     "app.auth_session_for_refresh",
     "app.auth_token_owner",
     "app.auth_identity_owner",
+    "app.outbox_pending_recipients",
     "app.due_recurring_expenses",
     "app.recurring_workspace_full",
 }
@@ -245,6 +250,8 @@ OWNERSHIP = {
     "push_devices": Ownership("user_id = ANY(:users)", own="user_id = :me"),
     # A user's own accounts anywhere; another's only in a workspace where one owes them.
     "payment_accounts": Ownership("user_id = ANY(:users)", own="user_id = :me"),
+    # Work queued for a recipient, theirs alone whatever workspace it is about.
+    "outbox_events": Ownership("user_id = ANY(:users)", own="user_id = :me"),
 }
 
 
@@ -592,6 +599,17 @@ async def build_tenant(sessions: Sessions, seed: AsyncEngine) -> Tenant:
     edited = await post_expense(sessions, team, owner, even_split(owner, ali, sara, "30.00"))
     second = replace(even_split(owner, ali, sara, "20.00"), expense_id=edited)
     edited_revision = await revise(sessions, team, owner, second)
+    # The app writes events only through app.notifications_caused (from a commit
+    # hook these sessions do not have), so the seed role writes one per user here.
+    async with seed.begin() as conn:
+        for who in (owner, ali):
+            await conn.execute(
+                text(
+                    "INSERT INTO qrza.outbox_events (user_id, workspace_id, event_type,"
+                    " aggregate_id) VALUES (:u, :ws, 'notification.created', gen_random_uuid())"
+                ),
+                {"u": who, "ws": ws},
+            )
     recurring = uuid.uuid4()
     async with tenant_session(sessions, TenantContext(user_id=owner, workspace_id=ws)) as s:
         await exec_sql(s, RECURRING.format(id=":id"), id=recurring, ws=ws, g=group, me=owner)
@@ -673,6 +691,7 @@ async def test_every_table_has_rows_for_each_tenant(
         "report_exports",
         "audit_events",
         "payment_accounts",
+        "outbox_events",
     }
     for t in world.values():
         async with seed.connect() as conn:
@@ -1050,6 +1069,15 @@ INSERTS = {
         " VALUES (:uid, :ws, 'security', 'Forged', 'Forged')",
         {"actor": DENIED, "workspace": DENIED, "parent": DENIED},
         lambda t: {"uid": t.ali},
+        control=DENIED,
+    ),
+    # Only the database writes events, for notifications the caller just caused
+    # (app.notifications_caused); never by hand, for anyone.
+    "outbox_events": InsertCase(
+        "INSERT INTO qrza.outbox_events (user_id, workspace_id, event_type, aggregate_id)"
+        " VALUES (:uid, :ws, 'notification.created', gen_random_uuid())",
+        {"actor": DENIED, "workspace": DENIED, "parent": DENIED},
+        lambda t: {"uid": t.owner},
         control=DENIED,
     ),
     "notification_preferences": InsertCase(
