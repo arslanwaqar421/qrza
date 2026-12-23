@@ -21,6 +21,7 @@ from qrza.modules.attachments.api import routes
 from qrza.modules.attachments.public import CheckRequest, check_upload
 from qrza.modules.attachments.service import uploads
 
+from ..images import FORMATS, SECRET, image_bytes, opened
 from .helpers import Sessions, run
 from .test_groups_api import Api, Person, Team, api, codes, team
 from .test_workspaces_api import execute
@@ -29,9 +30,9 @@ pytestmark = pytest.mark.integration
 
 __all__ = ["api", "team"]  # fixtures used by name
 
-JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"\x01" * 200
-PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + b"\x02" * 200
-WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"\x03" * 200
+JPEG = image_bytes("image/jpeg")
+PNG = image_bytes("image/png")
+WEBP = image_bytes("image/webp")
 FILES = {"image/jpeg": JPEG, "image/png": PNG, "image/webp": WEBP}
 
 
@@ -222,7 +223,10 @@ async def test_an_upload_is_requested_completed_checked_and_downloaded(
     assert await check_upload(app_sessions, fakes.storage, request) == "ready"
     assert await status(app_sessions, request) == ("ready", len(PNG))
     # The checked version moved to the file's own key; the upload key is gone.
-    assert set(fakes.storage.objects) == {f"ws/{team.ws}/{file_id}"}
+    assert set(fakes.storage.objects) == {
+        f"ws/{team.ws}/{file_id}",
+        f"thumbs/ws/{team.ws}/{file_id}",
+    }
 
     link = await api.call("GET", url, team.member)
     assert link.status_code == 200, link.text
@@ -403,8 +407,25 @@ async def test_good_images_become_ready(
     request = await uploaded(api, team, fakes, team.member, content_type)
     assert await check_upload(app_sessions, fakes.storage, request) == "ready"
     assert await status(app_sessions, request) == ("ready", len(FILES[content_type]))
-    final = fakes.storage.objects[f"ws/{team.ws}/{request.file_id}"]
-    assert (final.data, final.content_type) == (FILES[content_type], content_type)
+    key = f"ws/{team.ws}/{request.file_id}"
+    final = fakes.storage.objects[key]
+    # What is served is a re-encoded copy: same picture, no EXIF or GPS.
+    assert final.content_type == content_type
+    assert SECRET.encode() not in final.data
+    picture = opened(final.data)
+    assert (picture.format, picture.size) == (FORMATS[content_type], (800, 600))
+    assert dict(picture.getexif()) == {}
+    thumb = fakes.storage.objects[f"thumbs/{key}"]
+    assert thumb.content_type == content_type
+    assert max(opened(thumb.data).size) == 512
+    [(sha256,)] = await run(
+        app_sessions,
+        "SELECT sha256 FROM files WHERE id = :id",
+        user=team.member.id,
+        workspace=team.ws,
+        id=request.file_id,
+    )
+    assert sha256 == hashlib.sha256(final.data).digest()
 
 
 @pytest.mark.parametrize(
@@ -415,6 +436,7 @@ async def test_good_images_become_ready(
             ("image/webp", b"RIFF\x00\x00\x00\x00AVI LIST" + b"\x00" * 50, None), id="riff"
         ),
         pytest.param(("image/jpeg", b"<html><script>", None), id="html"),
+        pytest.param(("image/png", b"\x89PNG\r\n\x1a\n" + b"\x02" * 200, None), id="corrupt"),
         pytest.param(("image/png", PNG, "text/html"), id="wrong-stored-type"),
     ],
 )
@@ -470,9 +492,11 @@ async def test_bytes_replaced_after_the_copy_are_never_checked_or_served(
     fakes.storage.replace_after_copy = b"<html>not an image</html>"
     assert await check_upload(app_sessions, fakes.storage, request) == "ready"
     assert await status(app_sessions, request) == ("ready", len(PNG))
-    # What was checked and is served is the copy; the replaced upload is gone.
-    assert set(fakes.storage.objects) == {f"ws/{team.ws}/{request.file_id}"}
-    assert fakes.storage.objects[f"ws/{team.ws}/{request.file_id}"].data == PNG
+    # What was checked and is served is (a clean copy of) the copy; the replaced
+    # upload is gone.
+    key = f"ws/{team.ws}/{request.file_id}"
+    assert set(fakes.storage.objects) == {key, f"thumbs/{key}"}
+    assert opened(fakes.storage.objects[key].data).format == "PNG"
 
 
 async def test_a_member_made_viewer_can_neither_complete_nor_be_checked(
@@ -568,7 +592,8 @@ async def test_a_workspace_holds_at_most_its_storage_quota(
         a=pending["file_id"],
         b=last["file_id"],
     )
-    bad = await uploaded(api, team, fakes, team.member, data=JPEG, stored_type="image/png")
+    # (a WEBP sent as a PNG: wrong signature, and small enough to fit)
+    bad = await uploaded(api, team, fakes, team.member, data=WEBP, stored_type="image/png")
     assert await check_upload(app_sessions, fakes.storage, bad) == "quarantined"
     await request_upload(api, team, team.member, ask())
 
@@ -647,5 +672,5 @@ async def test_two_checks_of_one_file_run_one_after_the_other(
     # The second waited for the first, then found the file checked already.
     assert await second is None
     assert fakes.storage.copies == [(source, target)]
-    assert fakes.storage.objects[target].data == PNG
+    assert opened(fakes.storage.objects[target].data).format == "PNG"
     assert await status(app_sessions, request) == ("ready", len(PNG))

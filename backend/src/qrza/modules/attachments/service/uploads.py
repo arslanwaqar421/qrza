@@ -64,6 +64,7 @@ from qrza.modules.attachments.domain.files import (
     upload_key,
     verdict,
 )
+from qrza.modules.attachments.domain.images import clean_image, thumbnail_key
 from qrza.modules.attachments.repo import files as repo
 from qrza.modules.groups.public import oversight_reading
 from qrza.modules.tenancy.public import WorkspaceScope
@@ -227,9 +228,10 @@ async def check_upload(
         if row is None or row.status != "uploaded":
             return None
         allowed = await repo.caller_role(session) in _UPLOADERS
-        facts, ready = await _inspect(storage, row, allowed=allowed)
+        facts, sha256 = await _inspect(storage, row, allowed=allowed)
+        ready = sha256 is not None
         moved = await repo.mark_checked(
-            session, row.id, ready=ready, actual_size=_recorded(facts.size)
+            session, row.id, sha256=sha256, actual_size=_recorded(facts.size)
         )
     status = "ready" if ready else "quarantined"
     if ready:
@@ -255,15 +257,18 @@ def _recorded(size: int | None) -> int | None:
 
 async def _inspect(
     storage: ObjectStorage, row: repo.FileRow, *, allowed: bool
-) -> tuple[StoredFacts, bool]:
+) -> tuple[StoredFacts, bytes | None]:
     """Look at the uploaded object and decide. Unless the uploader may still
     upload, nothing is read. The posted object's size and type are read first,
     so one that is too large or of another type is never copied; otherwise it
     is copied (only if its ETag is still the one read) to the file's own key,
     which only the server writes, and that copy is checked: what is checked is
-    exactly what is served, whatever happens under ``uploads/``. A refused file
-    has both objects deleted before the verdict is recorded, so if recording
-    fails the retry finds no object and quarantines the file again."""
+    exactly what is served, whatever happens under ``uploads/``. A copy that
+    passes is then re-encoded (``clean_image``: no EXIF, GPS or other metadata)
+    and written back over itself with its thumbnail, so only clean bytes are
+    ever served; the SHA-256 of those bytes is returned (None: refused). A
+    refused file has its objects deleted before the verdict is recorded, so if
+    recording fails the retry finds no object and quarantines the file again."""
     source = upload_key(row.object_key)
     target = row.object_key
     posted = await _off_loop(lambda: storage.head(source)) if allowed else None
@@ -287,8 +292,17 @@ async def _inspect(
             content_type=stored.content_type if stored else None,
             head=head,
         )
-    ready = stored is not None and verdict(row.content_type, row.size_bytes, facts)
-    if not ready:
+    clean = None
+    if stored is not None and verdict(row.content_type, row.size_bytes, facts):
+        size = stored.size
+        data = await _off_loop(lambda: storage.read_prefix(target, size))
+        clean = await _off_loop(lambda: clean_image(data, row.content_type))
+    if clean is None:
         await _off_loop(lambda: storage.delete(target))
+        await _off_loop(lambda: storage.delete(thumbnail_key(target)))
         await _off_loop(lambda: storage.delete(source))
-    return facts, ready
+        return facts, None
+    content_type = row.content_type
+    await _off_loop(lambda: storage.put(target, clean.data, content_type))
+    await _off_loop(lambda: storage.put(thumbnail_key(target), clean.thumbnail, content_type))
+    return facts, clean.sha256

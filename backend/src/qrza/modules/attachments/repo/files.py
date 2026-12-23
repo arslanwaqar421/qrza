@@ -152,16 +152,22 @@ async def mark_uploaded(session: AsyncSession, file_id: uuid.UUID) -> None:
 
 
 async def mark_checked(
-    session: AsyncSession, file_id: uuid.UUID, *, ready: bool, actual_size: int | None
+    session: AsyncSession, file_id: uuid.UUID, *, sha256: bytes | None, actual_size: int | None
 ) -> bool:
-    """Record the worker's verdict on an uploaded file. The guard admits this move
+    """Record the worker's verdict on an uploaded file: ready, with the SHA-256 of
+    its clean copy, or quarantined (``sha256`` None). The guard admits this move
     only with ``app.file_check`` on in the transaction, which nothing else sets."""
     await session.execute(text("SELECT set_config('app.file_check', 'on', true)"))
     result = await session.execute(
         text(
-            "UPDATE files SET status = :status, actual_size_bytes = :size"
+            "UPDATE files SET status = :status, actual_size_bytes = :size, sha256 = :sha256"
             " WHERE id = :id AND status = 'uploaded' RETURNING id"
         ),
-        {"id": file_id, "status": "ready" if ready else "quarantined", "size": actual_size},
+        {
+            "id": file_id,
+            "status": "quarantined" if sha256 is None else "ready",
+            "size": actual_size,
+            "sha256": sha256,
+        },
     )
     return result.first() is not None

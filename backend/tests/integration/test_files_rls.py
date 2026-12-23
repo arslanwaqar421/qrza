@@ -115,7 +115,10 @@ async def test_a_client_cannot_mark_a_file_checked(
 ) -> None:
     ws, ali = world["ws"], world["ali"]
     file_id = await new_file(app_sessions, ali, ws)
-    ready = "UPDATE files SET status = 'ready', actual_size_bytes = 100 WHERE id = :id"
+    ready = (
+        "UPDATE files SET status = 'ready', actual_size_bytes = 100,"
+        " sha256 = sha256('x') WHERE id = :id"
+    )
     assert await refused(app_sessions, ready, ali, ws, id=file_id) == DENIED
     await run(
         app_sessions,
@@ -157,7 +160,10 @@ async def test_the_marker_cannot_skip_the_upload(
         async with tenant_session(app_sessions, TenantContext(ali, ws)) as s:
             await s.execute(text("SELECT set_config('app.file_check', 'on', true)"))
             await s.execute(
-                text("UPDATE files SET status = 'ready', actual_size_bytes = 1 WHERE id = :id"),
+                text(
+                    "UPDATE files SET status = 'ready', actual_size_bytes = 1,"
+                    " sha256 = sha256('x') WHERE id = :id"
+                ),
                 {"id": file_id},
             )
     assert sqlstate(caught.value) == DENIED
@@ -231,7 +237,8 @@ async def test_the_workspace_total_counts_every_uploaders_live_files(
         await conn.execute(text("SET LOCAL session_replication_role = replica"))
         await conn.execute(
             text(
-                "UPDATE qrza.files SET status = 'ready', actual_size_bytes = 60 WHERE id = :ready"
+                "UPDATE qrza.files SET status = 'ready', actual_size_bytes = 60,"
+                " sha256 = sha256('x') WHERE id = :ready"
             ),
             {"ready": ready},
         )

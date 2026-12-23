@@ -436,7 +436,10 @@ async def ready_file(
     )
     await s.execute(text("SELECT set_config('app.file_check', 'on', true)"))
     await s.execute(
-        text("UPDATE qrza.files SET status = 'ready', actual_size_bytes = 100 WHERE id = :id"),
+        text(
+            "UPDATE qrza.files SET status = 'ready', actual_size_bytes = 100,"
+            " sha256 = sha256('x') WHERE id = :id"
+        ),
         {"id": file_id},
     )
     return uuid.UUID(str(file_id))

@@ -20,6 +20,7 @@ dependencies = [
     "argon2-cffi>=25.1.0",
     "pyjwt[crypto]>=2.15.1",
     "cryptography>=44",
+    "pillow>=11",
 ]
 
 [dependency-groups]
