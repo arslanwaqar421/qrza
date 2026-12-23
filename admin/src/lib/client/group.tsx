@@ -3,7 +3,7 @@
 import { createContext, useContext } from "react";
 
 import { canRecordExpense } from "./permissions";
-import type { Group, Page, Participant } from "./types";
+import type { CursorPage, Group, Participant } from "./types";
 import { useLoad } from "./use-load";
 import { useWorkspace } from "./workspace";
 
@@ -67,8 +67,10 @@ export function useCanRecordExpense(): boolean {
 export function useParticipantNames(): Map<string, string> | null {
   const { workspace } = useWorkspace();
   const { group, readQuery } = useGroup();
-  const query = readQuery ? `${readQuery}&limit=200` : "?limit=200";
-  const { load } = useLoad<Page<Participant>>(`/workspaces/${workspace.id}/groups/${group.id}/participants${query}`);
+  const query = readQuery ? `${readQuery}&limit=100` : "?limit=100";
+  const { load } = useLoad<CursorPage<Participant>>(
+    `/workspaces/${workspace.id}/groups/${group.id}/participants${query}`,
+  );
   if (load.state !== "ready") return null;
-  return new Map(load.data.items.map((p) => [p.user_id, p.display_name]));
+  return new Map(load.data.data.map((p) => [p.user_id, p.display_name]));
 }

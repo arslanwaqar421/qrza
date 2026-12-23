@@ -136,11 +136,11 @@ function serve({ role = "member", group = trip, current = expense(), extra }: Se
       if (path === "/workspaces/w1") return workspaceAs(role);
       if (path === "/workspaces/w1/groups/g1") return group;
       if (path === "/workspaces/w1/groups/g1/participants") {
-        return { items: [person("u1", "Ayesha"), person("u3", "Sana")], next_offset: null };
+        return { data: [person("u1", "Ayesha"), person("u3", "Sana")], next_cursor: null };
       }
-      if (path === "/workspaces/w1/categories") return { items: categories, next_offset: null };
+      if (path === "/workspaces/w1/categories") return { data: categories, next_cursor: null };
       if (path === "/workspaces/w1/groups/g1/balances") return { currency: "PKR", items: [] };
-      if (path === "/workspaces/w1/groups/g1/expenses") return { items: [], next_offset: null };
+      if (path === "/workspaces/w1/groups/g1/expenses") return { data: [], next_cursor: null };
       if (path === "/workspaces/w1/expenses/e1") return current;
       if (path === "/workspaces/w1/expenses/e7") return expense({ id: "e7" });
       if (path.endsWith("/history")) return { items: [] };
@@ -425,7 +425,7 @@ describe("adding an expense", () => {
     serve({
       extra: (path, options) =>
         path === "/workspaces/w1/groups/g1/participants" && !options.method
-          ? { items: [person("u3", "Sana")], next_offset: null }
+          ? { data: [person("u3", "Sana")], next_cursor: null }
           : undefined,
     });
     await renderRouter("src/app", { initialUrl: newUrl });
@@ -616,7 +616,7 @@ describe("editing an expense", () => {
   describe("for an Owner who isn't in the group", () => {
     const elsewhere: Handler = (path, options) =>
       path === "/workspaces/w1/groups/g1/participants" && !options.method
-        ? { items: [person("u3", "Sana")], next_offset: null }
+        ? { data: [person("u3", "Sana")], next_cursor: null }
         : undefined;
 
     it("isn't offered on the expense, though reversing is", async () => {

@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.db import TenantContext, apply_tenant_context, sqlstate, tenant_session
 from qrza.core.logging import get_logger
-from qrza.core.paging import split_page
+from qrza.core.paging import cursor_page, read_cursor
 from qrza.modules.auth.public import get_own_profile
 from qrza.modules.groups.domain.errors import (
     AlreadyWorkspaceMemberError,
@@ -99,12 +99,14 @@ async def create_invitation(
 
 async def list_invitations(
     scope: WorkspaceScope, group_id: uuid.UUID, page: Page
-) -> tuple[list[GroupInvitation], int | None]:
-    """The group's invitations, newest first; never a token or its hash."""
+) -> tuple[list[GroupInvitation], str | None]:
+    """The group's invitations, newest first; never a token or its hash. A
+    cursor this list did not give out is a 400."""
+    after = read_cursor(page.cursor, repo.LIST_KEY)
     group = await visible(scope, group_id)
     require_manager(scope, group)
-    rows = await repo.list_page(scope.session, group_id, page.limit + 1, page.offset)
-    found, following = split_page(rows, page.limit, page.offset)
+    rows = await repo.list_page(scope.session, group_id, page.limit + 1, after)
+    found, following = cursor_page(rows, page.limit, repo.list_key)
     return [_invitation(r) for r in found], following
 
 

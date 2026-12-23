@@ -86,8 +86,8 @@ describe("debt list", () => {
       [`GET ${API}/debts?limit=100`]: () =>
         Response.json({ data: [debt({ debtor: { id: "me", display_name: "Arslan" } })], next_cursor: null }),
       [`GET ${API}/debts?limit=100&role=creditor`]: () => Response.json({ data: [], next_cursor: null }),
-      [`GET ${API}/groups?limit=200`]: () =>
-        Response.json({ items: [{ id: GROUP_ID, name: "Hunza trip" }], next_offset: null }),
+      [`GET ${API}/groups?limit=100`]: () =>
+        Response.json({ data: [{ id: GROUP_ID, name: "Hunza trip" }], next_cursor: null }),
     });
     render(wrap(<DebtList />));
     const link = await screen.findByRole("link", { name: "You owe Bilal" });

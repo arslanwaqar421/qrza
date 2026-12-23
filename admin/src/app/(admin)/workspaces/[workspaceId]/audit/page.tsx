@@ -26,8 +26,8 @@ function AuditLog() {
   const base = `/workspaces/${workspace.id}`;
   const { load } = useLoad<CursorPage<AuditEvent>>(`${base}/audit-events?${auditQuery(filters, trail.cursor)}`);
   const members = useLoad<Page<Member>>(`${base}/members?limit=200`).load;
-  const groups = useLoad<Page<Group>>(`${base}/groups?limit=200`).load;
-  const groupNames = new Map(groups.state === "ready" ? groups.data.items.map((g) => [g.id, g.name]) : []);
+  const groups = useLoad<CursorPage<Group>>(`${base}/groups?limit=100`).load;
+  const groupNames = new Map(groups.state === "ready" ? groups.data.data.map((g) => [g.id, g.name]) : []);
 
   function apply(next: AuditFilters) {
     setFilters(next);
@@ -42,7 +42,7 @@ function AuditLog() {
       </p>
       <FilterForm
         members={members.state === "ready" ? members.data.items : []}
-        groups={groups.state === "ready" ? groups.data.items : []}
+        groups={groups.state === "ready" ? groups.data.data : []}
         onApply={apply}
       />
       {load.state === "loading" && <p className="muted">Loading…</p>}

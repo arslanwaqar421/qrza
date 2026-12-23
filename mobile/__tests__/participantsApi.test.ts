@@ -23,8 +23,8 @@ afterEach(() => mockAuthorized.mockReset());
 describe("participants API", () => {
   it("lists only active participants", async () => {
     mockAuthorized.mockResolvedValue({
-      items: [person("u1", "active"), person("u2", "left"), person("u3", "removed")],
-      next_offset: null,
+      data: [person("u1", "active"), person("u2", "left"), person("u3", "removed")],
+      next_cursor: null,
     });
     const found = await listParticipants("w1", "g1");
     expect(found.map((p) => p.user_id)).toEqual(["u1"]);

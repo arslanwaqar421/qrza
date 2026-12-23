@@ -14,7 +14,7 @@ afterEach(cleanup);
 
 const GROUP = group();
 
-const LIST = `GET /api/bff/workspaces/${WORKSPACE_ID}/groups?limit=200`;
+const LIST = `GET /api/bff/workspaces/${WORKSPACE_ID}/groups?limit=100`;
 
 function renderAs(ws: Workspace) {
   render(
@@ -25,17 +25,22 @@ function renderAs(ws: Workspace) {
 }
 
 describe("groups page", () => {
-  it("says when only the first 200 are shown", async () => {
-    stubFetch({ [LIST]: () => Response.json({ items: [GROUP], next_offset: 200 }) });
+  it("shows more groups a page at a time", async () => {
+    stubFetch({
+      [LIST]: () => Response.json({ data: [GROUP], next_cursor: "c1" }),
+      [`${LIST}&cursor=c1`]: () => Response.json({ data: [{ ...GROUP, id: "g2", name: "Office lunch" }], next_cursor: null }),
+    });
     renderAs(workspace());
-    expect(await screen.findByText("Showing the first 200.")).toBeTruthy();
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Show more" }));
+    expect(await screen.findByRole("link", { name: "Office lunch" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
   it("lists my groups and lets an Admin switch to every group", async () => {
     stubFetch({
-      [LIST]: () => Response.json({ items: [GROUP], next_offset: null }),
+      [LIST]: () => Response.json({ data: [GROUP], next_cursor: null }),
       [`${LIST}&oversight=true`]: () =>
-        Response.json({ items: [GROUP, { ...GROUP, id: "g2", name: "Office lunch", is_manager: false }], next_offset: null }),
+        Response.json({ data: [GROUP, { ...GROUP, id: "g2", name: "Office lunch", is_manager: false }], next_cursor: null }),
     });
     renderAs(workspace({ role: "admin", oversight_enabled: true }));
     await screen.findByText("Hunza trip");
@@ -46,7 +51,7 @@ describe("groups page", () => {
   });
 
   it("tells an Admin that oversight is off instead of offering it", async () => {
-    const calls = stubFetch({ [LIST]: () => Response.json({ items: [GROUP], next_offset: null }) });
+    const calls = stubFetch({ [LIST]: () => Response.json({ data: [GROUP], next_cursor: null }) });
     renderAs(workspace({ role: "admin", oversight_enabled: false }));
     await screen.findByText("Hunza trip");
     expect(screen.queryByLabelText(/Show every group/)).toBeNull();
@@ -56,7 +61,7 @@ describe("groups page", () => {
 
   it("explains a refusal when oversight was turned off meanwhile", async () => {
     stubFetch({
-      [LIST]: () => Response.json({ items: [GROUP], next_offset: null }),
+      [LIST]: () => Response.json({ data: [GROUP], next_cursor: null }),
       [`${LIST}&oversight=true`]: () => Response.json({ code: "oversight_disabled" }, { status: 403 }),
     });
     renderAs(workspace({ role: "admin", oversight_enabled: true }));
@@ -66,7 +71,7 @@ describe("groups page", () => {
   });
 
   it("hides oversight and group creation from a viewer", async () => {
-    stubFetch({ [LIST]: () => Response.json({ items: [], next_offset: null }) });
+    stubFetch({ [LIST]: () => Response.json({ data: [], next_cursor: null }) });
     renderAs(workspace({ role: "viewer" }));
     await screen.findByText("No groups yet.");
     expect(screen.queryByLabelText(/Show every group/)).toBeNull();
@@ -75,7 +80,7 @@ describe("groups page", () => {
 
   it("creates a group", async () => {
     const calls = stubFetch({
-      [LIST]: () => Response.json({ items: [], next_offset: null }),
+      [LIST]: () => Response.json({ data: [], next_cursor: null }),
       [`POST /api/bff/workspaces/${WORKSPACE_ID}/groups`]: () => Response.json(GROUP, { status: 201 }),
     });
     renderAs(workspace({ role: "member" }));
@@ -88,7 +93,7 @@ describe("groups page", () => {
   });
 
   it("takes the description on one line, as the API refuses line breaks there", async () => {
-    stubFetch({ [LIST]: () => Response.json({ items: [], next_offset: null }) });
+    stubFetch({ [LIST]: () => Response.json({ data: [], next_cursor: null }) });
     renderAs(workspace({ role: "member" }));
     await screen.findByText("No groups yet.");
     expect(screen.getByLabelText("Description").tagName).toBe("INPUT");

@@ -12,7 +12,7 @@ import uuid
 from dataclasses import asdict
 
 from qrza.core.logging import get_logger
-from qrza.core.paging import split_page
+from qrza.core.paging import cursor_page, read_cursor
 from qrza.modules.debts.public import group_balances as ledger_balances
 from qrza.modules.groups.domain.errors import (
     AlreadyParticipantError,
@@ -42,12 +42,14 @@ def _participant(row: repo.ParticipantRow) -> Participant:
 
 async def list_participants(
     scope: WorkspaceScope, group_id: uuid.UUID, page: Page, *, oversight: bool = False
-) -> tuple[list[Participant], int | None]:
-    """Active participants with their name, derived role and status; never an email."""
+) -> tuple[list[Participant], str | None]:
+    """Active participants with their name, derived role and status; never an
+    email. A cursor this list did not give out is a 400."""
+    after = read_cursor(page.cursor, repo.LIST_KEY)
     async with reading(scope, oversight, group_id=group_id):
         await visible(scope, group_id)
-        rows = await repo.list_active(scope.session, group_id, page.limit + 1, page.offset)
-    found, following = split_page(rows, page.limit, page.offset)
+        rows = await repo.list_active(scope.session, group_id, page.limit + 1, after)
+    found, following = cursor_page(rows, page.limit, repo.list_key)
     return [_participant(r) for r in found], following
 
 

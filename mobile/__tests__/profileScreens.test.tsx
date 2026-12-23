@@ -213,7 +213,7 @@ describe("workspace switcher", () => {
   it("remembers a workspace once it opens", async () => {
     mockApi.handler = (path, options) => {
       if (path === "/workspaces/w1" && !options.method) return flat;
-      if (path === "/workspaces/w1/groups") return { items: [], next_offset: null };
+      if (path === "/workspaces/w1/groups") return { data: [], next_cursor: null };
       if (path === "/me/active-workspace" && options.method === "PUT") return undefined;
       throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
     };
@@ -245,7 +245,7 @@ describe("workspace switcher", () => {
     mockState.user.last_active_workspace_id = "w1";
     mockApi.handler = (path, options) => {
       if (path === "/workspaces/w1" && !options.method) return flat;
-      if (path === "/workspaces/w1/groups") return { items: [], next_offset: null };
+      if (path === "/workspaces/w1/groups") return { data: [], next_cursor: null };
       throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
     };
     await renderRouter("src/app", { initialUrl: "/workspaces/w1" });

@@ -188,13 +188,13 @@ async def test_members_create_groups_and_become_their_manager(api: Api, team: Te
         1,
     )
     listed = await api.ok("GET", f"{team.path}/groups", team.member)
-    assert [g["id"] for g in listed["items"]] == [group["id"]]
-    assert listed["next_offset"] is None
+    assert [g["id"] for g in listed["data"]] == [group["id"]]
+    assert listed["next_cursor"] is None
 
     participants = await api.ok(
         "GET", f"{team.path}/groups/{group['id']}/participants", team.member
     )
-    assert [(p["user_id"], p["role"], p["status"]) for p in participants["items"]] == [
+    assert [(p["user_id"], p["role"], p["status"]) for p in participants["data"]] == [
         (str(team.member.id), "manager", "active")
     ]
     for who in (team.owner, team.admin):
@@ -220,7 +220,7 @@ async def test_group_input_is_checked(api: Api, team: Team) -> None:
     for body in ({}, {"name": None}, {"status": "archived"}, {"version": 9}, {"name": ""}):
         response = await api.call("PATCH", f"{team.path}/groups/{group}", team.member, body)
         assert response.status_code == 422, body
-    for params in ({"limit": 0}, {"limit": 201}, {"offset": -1}):
+    for params in ({"limit": 0}, {"limit": 101}):
         response = await api.call("GET", f"{team.path}/groups", team.member, **params)
         assert response.status_code == 422, params
 
@@ -252,7 +252,7 @@ async def test_groups_are_private_to_their_participants(api: Api, team: Team) ->
         if who is team.outsider:
             assert listed.status_code == 404
         else:
-            assert listed.json()["items"] == []
+            assert listed.json()["data"] == []
 
 
 async def test_owner_and_admin_read_every_group_with_oversight_only(
@@ -263,10 +263,10 @@ async def test_owner_and_admin_read_every_group_with_oversight_only(
     base = f"{team.path}/groups/{group}"
     for who in (team.owner, team.admin):
         listed = await api.ok("GET", f"{team.path}/groups", who, oversight="true")
-        assert [(g["id"], g["is_manager"]) for g in listed["items"]] == [(group, False)]
+        assert [(g["id"], g["is_manager"]) for g in listed["data"]] == [(group, False)]
         assert (await api.ok("GET", base, who, oversight="true"))["id"] == group
         people = await api.ok("GET", f"{base}/participants", who, oversight="true")
-        assert {p["user_id"] for p in people["items"]} == {str(team.member.id), str(team.other.id)}
+        assert {p["user_id"] for p in people["data"]} == {str(team.member.id), str(team.other.id)}
         balances = await api.ok("GET", f"{base}/balances", who, oversight="true")
         assert {b["net"] for b in balances["items"]} == {"0.00"}
         # Oversight is off unless asked for.
@@ -345,7 +345,7 @@ async def test_managers_restore_an_archived_group_and_others_cannot(api: Api, te
     activity = await api.ok("GET", f"{base}/activity", team.other)
     assert "group.restored" in [a["action"] for a in activity["data"]]
     listed = await api.ok("GET", f"{team.path}/groups", team.other)
-    assert {g["id"]: g["status"] for g in listed["items"]}[group] == "active"
+    assert {g["id"]: g["status"] for g in listed["data"]}[group] == "active"
 
 
 async def test_archived_groups_are_read_only(api: Api, team: Team) -> None:
@@ -364,7 +364,7 @@ async def test_archived_groups_are_read_only(api: Api, team: Team) -> None:
     assert codes(*refused) == [(409, "group_archived")] * len(refused)
     # Reading still works.
     assert (await api.ok("GET", base, team.other))["status"] == "archived"
-    assert len((await api.ok("GET", f"{base}/participants", team.other))["items"]) == 2
+    assert len((await api.ok("GET", f"{base}/participants", team.other))["data"]) == 2
     assert (await api.ok("GET", f"{base}/balances", team.other))["items"]
 
 
@@ -387,18 +387,20 @@ async def test_an_archived_workspace_refuses_every_group_write(api: Api, team: T
     ]
     assert codes(*refused) == [(409, "workspace_archived")] * len(refused)
     assert (await api.ok("GET", base, team.member))["status"] == "active"
-    assert (await api.ok("GET", f"{team.path}/categories", team.member))["items"]
+    assert (await api.ok("GET", f"{team.path}/categories", team.member))["data"]
 
 
 async def test_groups_list_pages(api: Api, team: Team) -> None:
     made = [await create_group(api, team, team.member, f"Group {n}") for n in range(3)]
     first = await api.ok("GET", f"{team.path}/groups", team.member, limit=2)
-    assert len(first["items"]) == 2
-    assert first["next_offset"] == 2
-    rest = await api.ok("GET", f"{team.path}/groups", team.member, limit=2, offset=2)
-    assert rest["next_offset"] is None
-    seen = [g["id"] for g in first["items"] + rest["items"]]
+    assert len(first["data"]) == 2
+    path = f"{team.path}/groups"
+    rest = await api.ok("GET", path, team.member, limit=2, cursor=first["next_cursor"])
+    assert rest["next_cursor"] is None
+    seen = [g["id"] for g in first["data"] + rest["data"]]
     assert seen == list(reversed(made))  # newest first
+    bad = await api.call("GET", path, team.member, cursor=first["next_cursor"] + "A")
+    assert codes(bad) == [(400, "invalid_cursor")]
 
 
 # ---------------------------------------------------------------- participants
@@ -409,7 +411,7 @@ async def test_participants_show_names_and_roles_but_no_emails(api: Api, team: T
     await add(api, team, group, team.member, team.owner, team.admin, team.other, team.viewer)
     response = await api.call("GET", f"{team.path}/groups/{group}/participants", team.viewer)
     assert response.status_code == 200
-    items = response.json()["items"]
+    items = response.json()["data"]
     assert {(p["user_id"], p["display_name"], p["role"]) for p in items} == {
         (str(team.member.id), "Member", "manager"),
         (str(team.owner.id), "Owner", "manager"),
@@ -420,10 +422,11 @@ async def test_participants_show_names_and_roles_but_no_emails(api: Api, team: T
     assert set(items[0]) == {"user_id", "display_name", "role", "status", "joined_at"}
     for who in (team.owner, team.admin, team.member, team.other, team.viewer):
         assert who.email not in response.text
-    paged = await api.ok(
-        "GET", f"{team.path}/groups/{group}/participants", team.viewer, limit=2, offset=4
-    )
-    assert (len(paged["items"]), paged["next_offset"]) == (1, None)
+    path = f"{team.path}/groups/{group}/participants"
+    first = await api.ok("GET", path, team.viewer, limit=3)
+    rest = await api.ok("GET", path, team.viewer, limit=3, cursor=first["next_cursor"])
+    assert (len(rest["data"]), rest["next_cursor"]) == (2, None)
+    assert [p["user_id"] for p in first["data"] + rest["data"]] == [p["user_id"] for p in items]
 
 
 async def test_only_managers_add_and_only_workspace_members(api: Api, team: Team) -> None:
@@ -469,7 +472,7 @@ async def test_managers_remove_others_and_can_bring_them_back(api: Api, team: Te
     assert removed.status_code == 204
     assert (await api.call("GET", base, team.other)).status_code == 404
     people = await api.ok("GET", f"{base}/participants", team.member)
-    assert str(team.other.id) not in {p["user_id"] for p in people["items"]}
+    assert str(team.other.id) not in {p["user_id"] for p in people["data"]}
     again = await api.call("DELETE", f"{base}/participants/{team.other.id}", team.member)
     assert again.status_code == 404
 
@@ -494,7 +497,7 @@ async def test_anyone_leaves_but_the_last_manager(api: Api, team: Team) -> None:
     assert (await api.call("POST", f"{base}/leave", team.member)).status_code == 204
     assert (await api.call("GET", base, team.member)).status_code == 404
     listed = await api.ok("GET", f"{team.path}/groups", team.owner, oversight="true")
-    assert [g["id"] for g in listed["items"]] == [group]
+    assert [g["id"] for g in listed["data"]] == [group]
     # The admin is now the last manager.
     assert codes(await api.call("POST", f"{base}/leave", team.admin)) == [(409, "last_manager")]
 
@@ -558,7 +561,7 @@ async def test_a_creator_demoted_to_viewer_no_longer_manages(api: Api, team: Tea
     ]
     assert codes(*refused) == [(403, "forbidden")] * len(refused)
     people = await api.ok("GET", f"{base}/participants", team.admin)
-    roles = {p["user_id"]: p["role"] for p in people["items"]}
+    roles = {p["user_id"]: p["role"] for p in people["data"]}
     assert roles[str(team.member.id)] == "viewer"
     # Promoted back to Member, they manage it again.
     await api.ok("PATCH", f"{team.path}/members/{team.member.id}", team.owner, {"role": "member"})
@@ -585,7 +588,7 @@ async def test_leaving_the_workspace_ends_every_participation(
     removed = await api.call("DELETE", f"{team.path}/members/{team.other.id}", team.admin)
     assert removed.status_code == 204
     people = await api.ok("GET", f"{team.path}/groups/{group}/participants", team.owner)
-    assert {p["user_id"] for p in people["items"]} == {str(team.owner.id), str(team.viewer.id)}
+    assert {p["user_id"] for p in people["data"]} == {str(team.owner.id), str(team.viewer.id)}
     statuses = await run(
         app_sessions,
         "SELECT group_id, user_id, status FROM group_participants WHERE user_id IN (:m, :o)",
@@ -605,7 +608,7 @@ async def test_leaving_the_workspace_ends_every_participation(
     await api.join(team.ws, team.owner, team.member, "member")
     await api.join(team.ws, team.owner, team.other, "member")
     for who in (team.member, team.other):
-        assert (await api.ok("GET", f"{team.path}/groups", who))["items"] == []
+        assert (await api.ok("GET", f"{team.path}/groups", who))["data"] == []
         assert (await api.call("GET", f"{team.path}/groups/{group}", who)).status_code == 404
         assert (await api.call("GET", f"{team.path}/groups/{archived}", who)).status_code == 404
 
@@ -791,11 +794,11 @@ async def test_ids_from_other_workspaces_and_groups_are_not_found(api: Api, team
 async def test_categories_list_the_system_set_then_the_workspace_s_own(
     api: Api, team: Team
 ) -> None:
-    listed = await api.ok("GET", f"{team.path}/categories", team.viewer, limit=200)
-    assert len(listed["items"]) == 12
-    assert all(c["system"] for c in listed["items"])
-    assert "Food & Dining" in {c["name"] for c in listed["items"]}
-    assert set(listed["items"][0]) == {"id", "name", "icon", "color", "system"}
+    listed = await api.ok("GET", f"{team.path}/categories", team.viewer, limit=100)
+    assert len(listed["data"]) == 12
+    assert all(c["system"] for c in listed["data"])
+    assert "Food & Dining" in {c["name"] for c in listed["data"]}
+    assert set(listed["data"][0]) == {"id", "name", "icon", "color", "system"}
 
     created = await api.call(
         "POST",
@@ -813,17 +816,21 @@ async def test_categories_list_the_system_set_then_the_workspace_s_own(
     )
     defaults = await api.ok("POST", f"{team.path}/categories", team.admin, {"name": "x" * 50})
     assert (defaults["icon"], defaults["color"]) == ("tag", "#64748B")
-    listed = await api.ok("GET", f"{team.path}/categories", team.viewer, limit=200)
-    names = [c["name"] for c in listed["items"]]
+    listed = await api.ok("GET", f"{team.path}/categories", team.viewer, limit=100)
+    names = [c["name"] for c in listed["data"]]
     assert names[12:] == ["Office supplies", "x" * 50]
-    paged = await api.ok("GET", f"{team.path}/categories", team.viewer, limit=10, offset=10)
-    assert (len(paged["items"]), paged["next_offset"]) == (4, None)
+    # System first, then by name ignoring case, page after page.
+    path = f"{team.path}/categories"
+    first = await api.ok("GET", path, team.viewer, limit=10)
+    rest = await api.ok("GET", path, team.viewer, limit=10, cursor=first["next_cursor"])
+    assert (len(rest["data"]), rest["next_cursor"]) == (4, None)
+    assert [c["name"] for c in first["data"] + rest["data"]] == names
 
     # Another workspace does not see them.
     elsewhere = (await api.ok("POST", "/workspaces", team.owner, {"name": "Office"}))["id"]
     await set_oversight(api, elsewhere, team.owner, True)
-    theirs = await api.ok("GET", f"/workspaces/{elsewhere}/categories", team.owner, limit=200)
-    assert len(theirs["items"]) == 12
+    theirs = await api.ok("GET", f"/workspaces/{elsewhere}/categories", team.owner, limit=100)
+    assert len(theirs["data"]) == 12
     outsider = await api.call("GET", f"{team.path}/categories", team.outsider)
     assert outsider.status_code == 404
 

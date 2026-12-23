@@ -81,7 +81,7 @@ function serve(workspace: Workspace, groups: Group[], extra?: Handler) {
     if (answer !== undefined) return answer;
     if (!options.method) {
       if (path === "/workspaces/w1") return workspace;
-      if (path === "/workspaces/w1/groups") return { items: groups, next_offset: null };
+      if (path === "/workspaces/w1/groups") return { data: groups, next_cursor: null };
       const match = /^\/workspaces\/w1\/groups\/([^/]+)$/.exec(path);
       if (match) {
         const found = groups.find((g) => g.id === match[1]);
@@ -116,27 +116,26 @@ describe("groups API and rules", () => {
     let calls = 0;
     mockApi.handler = (_path, options) => {
       calls += 1;
-      const offset = Number(options.query?.offset ?? 0);
-      return offset === 0
-        ? { items: [trip], next_offset: 200 }
-        : { items: [{ ...trip, id: "g2" }], next_offset: null };
+      return options.query?.cursor === undefined
+        ? { data: [trip], next_cursor: "c1" }
+        : { data: [{ ...trip, id: "g2" }], next_cursor: null };
     };
     const found = await listGroups("w/1");
     expect(found.map((g) => g.id)).toEqual(["g1", "g2"]);
     expect(calls).toBe(2);
     expect(mockSession.authorized.mock.calls[0][0]).toBe("/workspaces/w%2F1/groups");
-    // The first page asks for no offset; the next one starts where the server said.
-    expect(mockSession.authorized.mock.calls[0][1]?.query).toEqual({ limit: 200 });
-    expect(mockSession.authorized.mock.calls[1][1]?.query).toEqual({ limit: 200, offset: 200 });
+    // The first page asks for no cursor; the next one starts where the server said.
+    expect(mockSession.authorized.mock.calls[0][1]?.query).toEqual({ limit: 100 });
+    expect(mockSession.authorized.mock.calls[1][1]?.query).toEqual({ limit: 100, cursor: "c1" });
   });
 
-  it("stops after 10 pages with an error when the next page never ends", async () => {
+  it("stops after 20 pages with an error when the next page never ends", async () => {
     mockApi.handler = (_path, options) => ({
-      items: [{ ...trip, id: `g${String(options.query?.offset)}` }],
-      next_offset: Number(options.query?.offset ?? 0) + 200,
+      data: [{ ...trip, id: `g${String(options.query?.cursor)}` }],
+      next_cursor: `${String(options.query?.cursor ?? "")}x`,
     });
     await expect(listGroups("w1")).rejects.toBeInstanceOf(TooManyItemsError);
-    expect(mockSession.authorized).toHaveBeenCalledTimes(10);
+    expect(mockSession.authorized).toHaveBeenCalledTimes(20);
   });
 
   it("offers group actions by role", () => {

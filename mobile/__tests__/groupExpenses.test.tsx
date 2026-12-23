@@ -177,8 +177,8 @@ function serve({ role = "member", expense = detail(), pages, extra }: Setup = {}
       if (path === "/workspaces/w1/groups/g1") return trip;
       if (path === "/workspaces/w1/groups/g1/participants") {
         return {
-          items: [person("u1", "Ayesha"), person("u3", "Sana")],
-          next_offset: null,
+          data: [person("u1", "Ayesha"), person("u3", "Sana")],
+          next_cursor: null,
         };
       }
       if (path === "/workspaces/w1/groups/g1/balances") return { currency: "PKR", items: [] };

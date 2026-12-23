@@ -32,7 +32,7 @@ from redis.asyncio import Redis
 from qrza.core.errors import ApiError
 from qrza.core.logging import get_logger
 from qrza.core.mail import AppLinks, Mailer
-from qrza.core.paging import Limit, Offset
+from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, client_key, enforce, refund, reserve
 from qrza.modules.auth.public import CurrentUser
 from qrza.modules.groups.api.schemas import (
@@ -147,17 +147,17 @@ async def list_invitations(
     group_id: uuid.UUID,
     scope: WorkspaceSession,
     response: Response,
-    limit: Limit = 50,
-    offset: Offset = 0,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
 ) -> GroupInvitationListResponse:
     try:
-        found, following = await invitations.list_invitations(scope, group_id, Page(limit, offset))
+        found, following = await invitations.list_invitations(scope, group_id, Page(limit, cursor))
     except GroupsError as error:
         raise _api_error(error) from None
     _no_store(response)
     now = datetime.now(UTC)
     return GroupInvitationListResponse(
-        items=[_invitation(i, now) for i in found], next_offset=following
+        data=[_invitation(i, now) for i in found], next_cursor=following
     )
 
 

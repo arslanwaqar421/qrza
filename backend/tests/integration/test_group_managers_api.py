@@ -21,7 +21,7 @@ __all__ = ["api", "team"]  # fixtures used by name
 
 async def participants(api: Api, team: Team, group: str, who: Person) -> dict[str, str]:
     listed = await api.ok("GET", f"{team.path}/groups/{group}/participants", who)
-    return {p["user_id"]: p["role"] for p in listed["items"]}
+    return {p["user_id"]: p["role"] for p in listed["data"]}
 
 
 async def manages(api: Api, team: Team, group: str, who: Person) -> bool:
@@ -93,7 +93,7 @@ async def test_a_group_with_another_manager_or_nobody_left_is_not_handed_over(
     assert await manages(api, team, managed, team.admin)
     # Nobody is left in the other one, so there is nothing to manage.
     listed = await api.ok("GET", f"{team.path}/groups", team.owner)
-    assert alone not in [g["id"] for g in listed["items"]]
+    assert alone not in [g["id"] for g in listed["data"]]
 
 
 async def test_an_archived_group_is_handed_over_too(api: Api, team: Team) -> None:

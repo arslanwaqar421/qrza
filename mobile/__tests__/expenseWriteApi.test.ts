@@ -79,15 +79,15 @@ describe("adding and editing expenses", () => {
 
   it("lists every page of a workspace's categories", async () => {
     mockAuthorized
-      .mockResolvedValueOnce({ items: [{ id: "c1" }], next_offset: 200 })
-      .mockResolvedValueOnce({ items: [{ id: "c2" }], next_offset: null });
+      .mockResolvedValueOnce({ data: [{ id: "c1" }], next_cursor: "c1" })
+      .mockResolvedValueOnce({ data: [{ id: "c2" }], next_cursor: null });
     await expect(listCategories("w/1")).resolves.toEqual([{ id: "c1" }, { id: "c2" }]);
     expect(mockAuthorized).toHaveBeenNthCalledWith(1, "/workspaces/w%2F1/categories", {
-      query: { limit: 200 },
+      query: { limit: 100 },
       signal: undefined,
     });
     expect(mockAuthorized).toHaveBeenNthCalledWith(2, "/workspaces/w%2F1/categories", {
-      query: { limit: 200, offset: 200 },
+      query: { limit: 100, cursor: "c1" },
       signal: undefined,
     });
   });

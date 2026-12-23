@@ -21,12 +21,12 @@ afterEach(() => {
 
 const API = `/api/bff/workspaces/${WORKSPACE_ID}`;
 const PEOPLE = {
-  items: [
+  data: [
     { user_id: "me", display_name: "Arslan", role: "manager", status: "active", joined_at: "2026-12-01T00:00:00Z" },
     { user_id: "u2", display_name: "Sana", role: "member", status: "active", joined_at: "2026-12-01T00:00:00Z" },
     { user_id: "u3", display_name: "Bilal", role: "member", status: "active", joined_at: "2026-12-01T00:00:00Z" },
   ],
-  next_offset: null,
+  next_cursor: null,
 };
 
 function debt(overrides: Partial<ExpenseDebt> = {}): ExpenseDebt {
@@ -106,7 +106,7 @@ function pendingOn(debtId: string, amounts: () => string[]) {
 }
 
 const people = {
-  [`GET ${API}/groups/${GROUP_ID}/participants?limit=200`]: () => Response.json(PEOPLE),
+  [`GET ${API}/groups/${GROUP_ID}/participants?limit=100`]: () => Response.json(PEOPLE),
   ...pendingOn("d1", () => []),
   ...pendingOn("d2", () => []),
 };
@@ -317,7 +317,7 @@ describe("record a payment", () => {
   it("works in whole yen for a JPY debt", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const calls = stubFetch({
-      [`GET ${API}/groups/${GROUP_ID}/participants?limit=200`]: () => Response.json(PEOPLE),
+      [`GET ${API}/groups/${GROUP_ID}/participants?limit=100`]: () => Response.json(PEOPLE),
       [`GET ${API}/settlements?debt_id=d1&status=pending&limit=100`]: () =>
         Response.json({
           data: [{ ...settlement("pending"), amount: { amount: "500", currency: "JPY" } }],
@@ -362,7 +362,7 @@ describe("record a payment", () => {
       [expense([debt()], { status: "reversed" }), workspace(), false, group()],
     ];
     for (const [data, ws, oversight, g] of cases) {
-      stubFetch({ ...people, [`GET ${API}/groups/${GROUP_ID}/participants?oversight=true&limit=200`]: () => Response.json(PEOPLE) });
+      stubFetch({ ...people, [`GET ${API}/groups/${GROUP_ID}/participants?oversight=true&limit=100`]: () => Response.json(PEOPLE) });
       const { container } = render(wrap(<RecordPayment expense={data} onRecorded={vi.fn()} />, ws, oversight, g));
       expect(container.innerHTML).toBe("");
       cleanup();

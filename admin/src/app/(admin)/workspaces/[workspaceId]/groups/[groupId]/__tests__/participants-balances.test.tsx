@@ -34,7 +34,7 @@ const MEMBERS = [
   { id: "u3", display_name: "Bilal", role: "member", status: "active", joined_at: "2026-12-01T00:00:00Z" },
 ];
 
-const PARTICIPANTS = `GET ${BASE}/participants?limit=200`;
+const PARTICIPANTS = `GET ${BASE}/participants?limit=100`;
 const MEMBER_LIST = `GET /api/bff/workspaces/${WORKSPACE_ID}/members?limit=200`;
 
 function wrap(children: ReactNode, g: Group = group(), oversight = false, ws: Workspace = workspace()) {
@@ -51,7 +51,7 @@ describe("participants", () => {
   it("adds a workspace member who isn't in the group yet", async () => {
     const onChanged = vi.fn();
     const calls = stubFetch({
-      [`GET ${BASE}/participants?limit=200`]: () => Response.json({ items: PEOPLE, next_offset: null }),
+      [`GET ${BASE}/participants?limit=100`]: () => Response.json({ data: PEOPLE, next_cursor: null }),
       [`GET /api/bff/workspaces/${WORKSPACE_ID}/members?limit=200`]: () => Response.json({ items: MEMBERS, next_offset: null }),
       [`POST ${BASE}/participants`]: () => Response.json(PEOPLE[1], { status: 201 }),
     });
@@ -70,7 +70,7 @@ describe("participants", () => {
 
   it("offers no changes through oversight", async () => {
     stubFetch({
-      [`GET ${BASE}/participants?oversight=true&limit=200`]: () => Response.json({ items: PEOPLE, next_offset: null }),
+      [`GET ${BASE}/participants?oversight=true&limit=100`]: () => Response.json({ data: PEOPLE, next_cursor: null }),
     });
     render(wrap(<Participants onChanged={vi.fn()} />, group(), true));
     await screen.findByText("Sana");
@@ -84,7 +84,7 @@ describe("participants", () => {
     let refuse = true;
     stubFetch({
       [PARTICIPANTS]: () =>
-        Response.json({ items: [{ ...PEOPLE[0], role: "member" }, { ...PEOPLE[1], role: "manager" }], next_offset: null }),
+        Response.json({ data: [{ ...PEOPLE[0], role: "member" }, { ...PEOPLE[1], role: "manager" }], next_cursor: null }),
       [`POST ${BASE}/leave`]: () =>
         refuse ? Response.json({ code: "group_has_debts" }, { status: 409 }) : new Response(null, { status: 204 }),
     });
@@ -101,7 +101,7 @@ describe("participants", () => {
 
   it("does not offer the last manager to leave", async () => {
     stubFetch({
-      [PARTICIPANTS]: () => Response.json({ items: PEOPLE, next_offset: null }),
+      [PARTICIPANTS]: () => Response.json({ data: PEOPLE, next_cursor: null }),
       [MEMBER_LIST]: () => Response.json({ items: MEMBERS, next_offset: null }),
     });
     render(wrap(<Participants onChanged={vi.fn()} />));
@@ -113,12 +113,12 @@ describe("participants", () => {
     stubFetch({
       [PARTICIPANTS]: () =>
         Response.json({
-          items: [
+          data: [
             PEOPLE[0],
             { ...PEOPLE[1], role: "manager" },
             { user_id: "u3", display_name: "Bilal", role: "member", status: "active", joined_at: "2026-12-02T00:00:00Z" },
           ],
-          next_offset: null,
+          next_cursor: null,
         }),
       [MEMBER_LIST]: () =>
         Response.json({
@@ -134,10 +134,19 @@ describe("participants", () => {
     expect(screen.getByRole("button", { name: "Leave group" })).toBeTruthy();
   });
 
-  it("says when only the first 200 are shown", async () => {
-    stubFetch({ [PARTICIPANTS]: () => Response.json({ items: PEOPLE, next_offset: 200 }) });
+  it("shows later participants a page at a time", async () => {
+    stubFetch({
+      [PARTICIPANTS]: () => Response.json({ data: PEOPLE, next_cursor: "c1" }),
+      [`${PARTICIPANTS}&cursor=c1`]: () =>
+        Response.json({
+          data: [{ user_id: "u3", display_name: "Bilal", role: "member", status: "active", joined_at: "2026-12-02T00:00:00Z" }],
+          next_cursor: null,
+        }),
+    });
     render(wrap(<Participants onChanged={vi.fn()} />, group({ is_manager: false })));
-    expect(await screen.findByText("Showing the first 200.")).toBeTruthy();
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Show more" }));
+    expect(await screen.findByText("Bilal")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 });
 

@@ -9,7 +9,7 @@ import { localDate } from "@/lib/client/dates";
 import { DEBT_STATUS_LABEL } from "@/lib/client/labels";
 import { formatAmount } from "@/lib/client/money";
 import { useAccount } from "@/lib/client/session";
-import type { Debt, DebtStatus, Group, Page, Person } from "@/lib/client/types";
+import type { CursorPage, Debt, DebtStatus, Group, Person } from "@/lib/client/types";
 import { useCursorList } from "@/lib/client/use-cursor-list";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
@@ -41,9 +41,9 @@ export function DebtList({ groupId, round = 0 }: { groupId?: string; round?: num
   const list = useCursorList<Debt>(`/workspaces/${workspace.id}/debts?${query}`, round);
   const { load, items } = list;
   // Group names for the workspace-wide list; a group page already says which group.
-  const groups = useLoad<Page<Group>>(groupId ? null : `/workspaces/${workspace.id}/groups?limit=200`);
+  const groups = useLoad<CursorPage<Group>>(groupId ? null : `/workspaces/${workspace.id}/groups?limit=100`);
   const groupName = (id: string) =>
-    groups.load.state === "ready" ? groups.load.data.items.find((g) => g.id === id)?.name : undefined;
+    groups.load.state === "ready" ? groups.load.data.data.find((g) => g.id === id)?.name : undefined;
 
   const name = (person: Person) =>
     person.id === account.id ? "You" : (person.display_name ?? "Former member");

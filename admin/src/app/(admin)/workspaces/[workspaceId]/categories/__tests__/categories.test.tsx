@@ -26,14 +26,19 @@ function renderAs(ws: Workspace) {
 }
 
 describe("categories page", () => {
-  it("says when only the first 200 are shown", async () => {
-    stubFetch({ [`GET ${BASE}?limit=200`]: () => Response.json({ items: ITEMS, next_offset: 200 }) });
+  it("shows more categories a page at a time", async () => {
+    stubFetch({
+      [`GET ${BASE}?limit=100`]: () => Response.json({ data: ITEMS.slice(0, 1), next_cursor: "c1" }),
+      [`GET ${BASE}?limit=100&cursor=c1`]: () => Response.json({ data: ITEMS.slice(1), next_cursor: null }),
+    });
     renderAs(workspace());
-    expect(await screen.findByText("Showing the first 200.")).toBeTruthy();
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Show more" }));
+    expect(await screen.findByText("Fuel")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
   it("lists built-in and own categories and only uses safe colours", async () => {
-    stubFetch({ [`GET ${BASE}?limit=200`]: () => Response.json({ items: ITEMS, next_offset: null }) });
+    stubFetch({ [`GET ${BASE}?limit=100`]: () => Response.json({ data: ITEMS, next_cursor: null }) });
     renderAs(workspace({ role: "viewer" }));
     await screen.findByText("Fuel");
     expect(screen.getByText("· built in")).toBeTruthy();
@@ -44,7 +49,7 @@ describe("categories page", () => {
 
   it("adds a category", async () => {
     const calls = stubFetch({
-      [`GET ${BASE}?limit=200`]: () => Response.json({ items: [], next_offset: null }),
+      [`GET ${BASE}?limit=100`]: () => Response.json({ data: [], next_cursor: null }),
       [`POST ${BASE}`]: () => Response.json(ITEMS[1], { status: 201 }),
     });
     renderAs(workspace({ role: "member" }));

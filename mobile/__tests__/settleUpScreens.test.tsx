@@ -218,12 +218,12 @@ function serve({
       }
       if (path === "/workspaces/w1/debts/d1") return debt;
       if (path === "/workspaces/w1/groups") {
-        return { items: [group("g1", "Hunza trip"), group("g2", "Flat")], next_offset: null };
+        return { data: [group("g1", "Hunza trip"), group("g2", "Flat")], next_cursor: null };
       }
       if (path === "/workspaces/w1/groups/g1") return group("g1", "Hunza trip");
       if (path === "/workspaces/w1/groups/g1/participants") {
         return {
-          items: [
+          data: [
             {
               user_id: "u1",
               display_name: "Ayesha",
@@ -239,7 +239,7 @@ function serve({
               joined_at: "2026-12-18T00:00:00Z",
             },
           ],
-          next_offset: null,
+          next_cursor: null,
         };
       }
       if (path === "/workspaces/w1/groups/g1/balances") return { currency: "PKR", items: [] };

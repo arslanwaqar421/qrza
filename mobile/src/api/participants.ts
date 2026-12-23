@@ -2,7 +2,7 @@
 
 import { session } from "../auth/session";
 import { segment } from "./http";
-import { allOffsetPages } from "./paging";
+import { allPages } from "./paging";
 
 export type GroupRole = "manager" | "member" | "viewer" | "external";
 
@@ -31,7 +31,7 @@ export async function listParticipants(
   groupId: string,
   signal?: AbortSignal,
 ): Promise<Participant[]> {
-  const found = await allOffsetPages<Participant>(
+  const found = await allPages<Participant>(
     `${groupPath(workspaceId, groupId)}/participants`,
     signal,
   );

@@ -3,17 +3,19 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { ShowMore } from "@/components/show-more";
 import { api } from "@/lib/client/api";
 import { canCreateCategory } from "@/lib/client/permissions";
-import type { Category, Page } from "@/lib/client/types";
-import { useLoad } from "@/lib/client/use-load";
+import type { Category } from "@/lib/client/types";
+import { useCursorList } from "@/lib/client/use-cursor-list";
 import { useWorkspace } from "@/lib/client/workspace";
 
 const HEX = /^#[0-9A-F]{6}$/i;
 
 export default function CategoriesPage() {
   const { workspace } = useWorkspace();
-  const { load, reload } = useLoad<Page<Category>>(`/workspaces/${workspace.id}/categories?limit=200`);
+  const list = useCursorList<Category>(`/workspaces/${workspace.id}/categories?limit=100`);
+  const { load, reload, items } = list;
 
   return (
     <section className="stack">
@@ -21,7 +23,7 @@ export default function CategoriesPage() {
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" && (
         <ul className="list">
-          {load.data.items.map((category) => (
+          {items.map((category) => (
             <li key={category.id} className="row">
               {/* Only a validated #RRGGBB value ever reaches the style attribute. */}
               <span
@@ -35,7 +37,7 @@ export default function CategoriesPage() {
           ))}
         </ul>
       )}
-      {load.state === "ready" && load.data.next_offset !== null && <p className="muted">Showing the first 200.</p>}
+      <ShowMore list={list} />
       {canCreateCategory(workspace) && <CreateCategory onCreated={reload} />}
     </section>
   );

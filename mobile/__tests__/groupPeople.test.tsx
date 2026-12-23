@@ -94,7 +94,7 @@ function serve(group: Group, extra?: Handler, role: Role = "member") {
       if (path === "/workspaces/w1") return workspaceAs(role);
       if (path === "/workspaces/w1/groups/g1") return group;
       if (path === "/workspaces/w1/groups/g1/participants") {
-        return { items: roster, next_offset: null };
+        return { data: roster, next_cursor: null };
       }
       if (path === "/workspaces/w1/groups/g1/balances") return balances;
       if (path === "/workspaces/w1/groups/g1/expenses") return { data: [], next_cursor: null };
@@ -109,7 +109,7 @@ function serve(group: Group, extra?: Handler, role: Role = "member") {
           next_offset: null,
         };
       }
-      if (path === "/workspaces/w1/groups") return { items: [group], next_offset: null };
+      if (path === "/workspaces/w1/groups") return { data: [group], next_cursor: null };
     }
     throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
   };

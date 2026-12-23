@@ -4,10 +4,12 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { ShowMore } from "@/components/show-more";
 import { api } from "@/lib/client/api";
 import { useCanManageGroup, useGroup } from "@/lib/client/group";
 import { useAccount } from "@/lib/client/session";
 import type { Member, Page, Participant, WorkspaceRole } from "@/lib/client/types";
+import { useCursorList } from "@/lib/client/use-cursor-list";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
@@ -32,8 +34,9 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
   const manage = useCanManageGroup();
   const router = useRouter();
   const base = `/workspaces/${workspace.id}/groups/${group.id}`;
-  const query = readQuery ? `${readQuery}&limit=200` : "?limit=200";
-  const { load, reload } = useLoad<Page<Participant>>(`${base}/participants${query}`);
+  const query = readQuery ? `${readQuery}&limit=100` : "?limit=100";
+  const list = useCursorList<Participant>(`${base}/participants${query}`);
+  const { load, reload, items } = list;
   const members = useLoad<Page<Member>>(manage ? `/workspaces/${workspace.id}/members?limit=200` : null).load;
   const [error, setError] = useState<unknown>(null);
 
@@ -65,7 +68,7 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
     router.replace(`/workspaces/${workspace.id}/groups`);
   };
 
-  const active = load.state === "ready" ? load.data.items.filter((p) => p.status === "active") : [];
+  const active = items.filter((p) => p.status === "active");
   const takesPart = active.some((p) => p.user_id === account.id);
   const managers = active.filter((p) => p.role === "manager");
   const lastManager = managers.length === 1 && managers[0].user_id === account.id;
@@ -101,7 +104,7 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
           ))}
         </ul>
       )}
-      {load.state === "ready" && load.data.next_offset !== null && <p className="muted">Showing the first 200.</p>}
+      <ShowMore list={list} />
       {manage && load.state === "ready" && members.state === "ready" && (
         <AddParticipant
           candidates={activeMembers.filter((m) => !active.some((p) => p.user_id === m.id))}

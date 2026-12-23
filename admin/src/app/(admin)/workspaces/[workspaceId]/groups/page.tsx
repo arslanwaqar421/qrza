@@ -5,10 +5,11 @@ import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
 import { isOversightOff, OversightOff } from "@/components/oversight-off";
+import { ShowMore } from "@/components/show-more";
 import { api } from "@/lib/client/api";
 import { canCreateGroup, canOversee } from "@/lib/client/permissions";
-import type { Group, Page } from "@/lib/client/types";
-import { useLoad } from "@/lib/client/use-load";
+import type { Group } from "@/lib/client/types";
+import { useCursorList } from "@/lib/client/use-cursor-list";
 import { useWorkspace } from "@/lib/client/workspace";
 
 export default function GroupsPage() {
@@ -17,7 +18,8 @@ export default function GroupsPage() {
   // Never ask for oversight once the Owner has turned it off.
   const oversight = wantsOversight && workspace.oversight_enabled && canOversee(workspace);
   const query = oversight ? "&oversight=true" : "";
-  const { load, reload } = useLoad<Page<Group>>(`/workspaces/${workspace.id}/groups?limit=200${query}`);
+  const list = useCursorList<Group>(`/workspaces/${workspace.id}/groups?limit=100${query}`);
+  const { load, reload, items } = list;
   const base = `/workspaces/${workspace.id}/groups`;
 
   return (
@@ -38,11 +40,11 @@ export default function GroupsPage() {
       {load.state === "failed" &&
         (isOversightOff(load.error) ? <OversightOff workspace={workspace} /> : <ErrorText error={load.error} />)}
       {load.state === "ready" &&
-        (load.data.items.length === 0 ? (
+        (items.length === 0 ? (
           <p className="muted">No groups yet.</p>
         ) : (
           <ul className="list">
-            {load.data.items.map((group) => (
+            {items.map((group) => (
               <li key={group.id}>
                 <Link href={`${base}/${group.id}${oversight ? "?view=oversight" : ""}`}>{group.name}</Link>
                 {group.status === "archived" && <span className="muted"> · archived</span>}
@@ -51,7 +53,7 @@ export default function GroupsPage() {
             ))}
           </ul>
         ))}
-      {load.state === "ready" && load.data.next_offset !== null && <p className="muted">Showing the first 200.</p>}
+      <ShowMore list={list} />
       {canCreateGroup(workspace) && <CreateGroup onCreated={reload} />}
     </section>
   );

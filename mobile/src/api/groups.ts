@@ -2,7 +2,7 @@
 
 import { session } from "../auth/session";
 import { segment } from "./http";
-import { allOffsetPages } from "./paging";
+import { allPages } from "./paging";
 import { getWorkspace, type Workspace } from "./workspaces";
 
 export type Group = {
@@ -31,7 +31,7 @@ const groupPath = (workspaceId: string, groupId: string) =>
 
 /** The groups the signed-in person is in. */
 export function listGroups(workspaceId: string, signal?: AbortSignal): Promise<Group[]> {
-  return allOffsetPages<Group>(groupsOf(workspaceId), signal);
+  return allPages<Group>(groupsOf(workspaceId), signal);
 }
 
 export function getGroup(workspaceId: string, groupId: string, signal?: AbortSignal) {

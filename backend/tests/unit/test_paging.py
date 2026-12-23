@@ -17,6 +17,7 @@ from qrza.core.paging import (
     Limit,
     Offset,
     after_key,
+    after_key_first_descending,
     after_params,
     cursor_page,
     next_offset,
@@ -122,3 +123,15 @@ def test_the_keyset_condition_binds_every_column() -> None:
     assert after_key(["e.a", "e.id"], descending=True) == "(e.a, e.id) < (:after_0, :after_1)"
     assert after_key(["e.a"], descending=False) == "(e.a) > (:after_0)"
     assert after_params(("x", 1)) == {"after_0": "x", "after_1": 1}
+
+
+def test_the_keyset_condition_for_a_descending_lead_then_ascending_columns() -> None:
+    assert after_key_first_descending(["g.at", "g.id"]) == (
+        "(g.at < :after_0 OR (g.at = :after_0 AND (g.id) > (:after_1)))"
+    )
+    shaped = after_key_first_descending(
+        ["s", "lower(n)", "id"], marks=[":after_0", "lower(:after_1)", ":after_2"]
+    )
+    assert shaped == (
+        "(s < :after_0 OR (s = :after_0 AND (lower(n), id) > (lower(:after_1), :after_2)))"
+    )

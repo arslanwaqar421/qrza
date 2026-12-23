@@ -21,8 +21,8 @@ const PEOPLE = {
       items: [{ id: ACTOR, display_name: "Ayesha", role: "admin", status: "active", joined_at: "2026-12-01T00:00:00Z" }],
       next_offset: null,
     }),
-  [`GET ${BASE}/groups?limit=200`]: () =>
-    Response.json({ items: [{ id: GROUP_ID, name: "Hunza trip", is_manager: true }], next_offset: null }),
+  [`GET ${BASE}/groups?limit=100`]: () =>
+    Response.json({ data: [{ id: GROUP_ID, name: "Hunza trip", is_manager: true }], next_cursor: null }),
 };
 
 function event(overrides: Partial<AuditEvent> = {}): AuditEvent {

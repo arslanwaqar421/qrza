@@ -120,6 +120,21 @@ def after_key(columns: Sequence[str], *, descending: bool) -> str:
     return f"({', '.join(columns)}) {'<' if descending else '>'} ({marks})"
 
 
+def after_key_first_descending(
+    columns: Sequence[str], *, marks: Sequence[str] | None = None
+) -> str:
+    """The keyset condition for rows after the cursor when the sort's first
+    column runs descending and the rest ascending (``ORDER BY a DESC, b, c``);
+    binds ``:after_0`` and on. ``marks``, one per column, put an expression of a
+    bound value in its place, such as ``lower(:after_1)`` for a sort on
+    ``lower(name)`` whose cursor keeps the name as stored."""
+    if marks is None:
+        marks = [f":after_{i}" for i in range(len(columns))]
+    lead, rest = columns[0], ", ".join(columns[1:])
+    mark, later = marks[0], ", ".join(marks[1:])
+    return f"({lead} < {mark} OR ({lead} = {mark} AND ({rest}) > ({later})))"
+
+
 def after_params(key: tuple[KeyValue, ...]) -> dict[str, KeyValue]:
     return {f"after_{i}": v for i, v in enumerate(key)}
 
