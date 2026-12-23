@@ -26,6 +26,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.db import TenantContext, apply_tenant_context, sqlstate, tenant_session
+from qrza.core.ids import uuid7
 from qrza.core.logging import get_logger
 from qrza.core.paging import split_page
 from qrza.modules.auth.public import get_own_profile
@@ -83,9 +84,7 @@ async def create_invitation(
     with translated():
         # A pending invitation past its expiry no longer holds the email's slot.
         await repo.expire_stale(scope.session, group_id, email)
-        row = await repo.insert(
-            scope.session, uuid.uuid4(), group_id, email=email, token_hash=hashed
-        )
+        row = await repo.insert(scope.session, uuid7(), group_id, email=email, token_hash=hashed)
     invitation = _invitation(row)
     log.info(
         "group_invitation_created",

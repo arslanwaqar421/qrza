@@ -15,6 +15,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.db import TenantContext, db_message, sqlstate, tenant_session
+from qrza.core.ids import uuid7
 from qrza.core.paging import split_page
 from qrza.modules.tenancy.domain.errors import (
     CurrencyLockedError,
@@ -66,7 +67,7 @@ async def list_workspaces(
 
 async def create_workspace(sessions: Sessions, user_id: uuid.UUID, new: NewWorkspace) -> Workspace:
     """A new organization workspace; the caller becomes its Owner."""
-    workspace_id = uuid.uuid4()
+    workspace_id = uuid7()
     async with tenant_session(sessions, TenantContext(user_id=user_id)) as session:
         await repo.insert_organization(
             session,

@@ -25,6 +25,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.db import TenantContext, apply_tenant_context, sqlstate, tenant_session
+from qrza.core.ids import uuid7
 from qrza.core.logging import get_logger
 from qrza.modules.auth.public import get_own_profile
 from qrza.modules.membership.domain import rules
@@ -79,7 +80,7 @@ async def create_invitation(scope: WorkspaceScope, new: NewInvitation) -> Issued
     with translated():
         row = await repo.insert(
             scope.session,
-            uuid.uuid4(),
+            uuid7(),
             kind=new.kind,
             email=new.email if new.kind == "email" else None,
             token_hash=hashed,
