@@ -23,7 +23,7 @@ export function OversightOff({ workspace }: { workspace: Workspace }) {
       </p>
       {canSwitchOversight(workspace) ? (
         <p>
-          <Link href={`/workspaces/${workspace.id}`}>Turn oversight on in Settings</Link>
+          <Link href={`/workspaces/${workspace.id}/settings`}>Turn oversight on in Settings</Link>
         </p>
       ) : (
         <p className="muted">Only the workspace Owner can turn it on.</p>

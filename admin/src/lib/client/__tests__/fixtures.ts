@@ -17,6 +17,7 @@ export function workspace(overrides: Partial<Workspace> = {}): Workspace {
     created_at: "2026-12-18T00:00:00Z",
     updated_at: "2026-12-18T00:00:00Z",
     role: "owner",
+    currency_locked: false,
     ...overrides,
   };
 }
