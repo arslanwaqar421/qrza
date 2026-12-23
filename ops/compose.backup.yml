@@ -1,0 +1,33 @@
+# Production overlay for the postgres service: WAL archiving and pgBackRest
+# (SAD 10.2). Use it with the production compose file:
+#
+#   docker compose -f <production compose file> -f ops/compose.backup.yml up -d postgres
+#
+# Relative paths resolve against the first file's directory, the repository root.
+#
+# Host prerequisites (docs/runbooks/backups.md):
+#   QRZA_BACKUP_DIR      the second disk's mount point, owned by uid 70 (postgres in Alpine)
+#   QRZA_PGBACKREST_ENV  root-only env file holding PGBACKREST_REPO1_CIPHER_PASS
+
+services:
+  postgres:
+    build:
+      context: ./ops/postgres
+    image: qrza-postgres:16-pgbackrest
+    env_file:
+      - path: ${QRZA_PGBACKREST_ENV:?set QRZA_PGBACKREST_ENV to the root-only pgBackRest env file}
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=pgbackrest --stanza=qrza archive-push %p
+      # A WAL segment at least every 5 minutes, even when quiet: the 5-minute RPO.
+      - -c
+      - archive_timeout=300
+      - -c
+      - max_wal_senders=3
+    volumes:
+      - ${QRZA_BACKUP_DIR:?set QRZA_BACKUP_DIR to the backup disk mount point}:/var/lib/pgbackrest
