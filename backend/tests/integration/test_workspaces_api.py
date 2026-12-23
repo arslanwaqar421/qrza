@@ -385,7 +385,7 @@ async def test_the_dashboard_shows_what_each_member_owes_and_is_owed(
         {"settlement_policy": "recipient_confirmation", "oversight_enabled": True},
     )
     await owe(app_sessions, team)
-    [debt] = (await api.call("GET", f"/workspaces/{team.ws}/debts", team.member)).json()["items"]
+    [debt] = (await api.call("GET", f"/workspaces/{team.ws}/debts", team.member)).json()["data"]
     paid = await api.http.post(
         f"{API}/workspaces/{team.ws}/settlements",
         json={

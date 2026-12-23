@@ -28,7 +28,7 @@ async def test_people_list_only_their_own_debts(api: Api, team: Team) -> None:
     mine = await api.call("GET", f"{team.path}/debts", team.member)
     assert mine.status_code == 200, mine.text
     assert mine.headers["cache-control"] == "private, no-store"
-    [listed] = mine.json()["items"]
+    [listed] = mine.json()["data"]
     assert listed["id"] == debt["id"]
     assert listed["group_id"] == group
     assert listed["expense_title"] == "Groceries"
@@ -37,11 +37,11 @@ async def test_people_list_only_their_own_debts(api: Api, team: Team) -> None:
     assert listed["original"] == {"amount": "150.00", "currency": "PKR"}
     assert listed["outstanding"] == {"amount": "150.00", "currency": "PKR"}
     assert listed["status"] == "open"
-    assert [d["id"] for d in (await api.ok("GET", f"{team.path}/debts", team.other))["items"]] == [
+    assert [d["id"] for d in (await api.ok("GET", f"{team.path}/debts", team.other))["data"]] == [
         debt["id"]
     ]
     # The owner is in the group but is on neither side of the debt.
-    assert (await api.ok("GET", f"{team.path}/debts", team.owner))["items"] == []
+    assert (await api.ok("GET", f"{team.path}/debts", team.owner))["data"] == []
     assert (await api.call("GET", f"{team.path}/debts", team.outsider)).status_code == 404
 
 
@@ -55,7 +55,7 @@ async def test_filters_narrow_the_list(api: Api, team: Team) -> None:
     path = f"{team.path}/debts"
 
     async def ids(**params: Any) -> list[str]:
-        return [d["id"] for d in (await api.ok("GET", path, team.member, **params))["items"]]
+        return [d["id"] for d in (await api.ok("GET", path, team.member, **params))["data"]]
 
     assert set(await ids()) == {debt["id"], back["id"]}
     assert await ids(role="creditor") == [debt["id"]]
@@ -65,24 +65,27 @@ async def test_filters_narrow_the_list(api: Api, team: Team) -> None:
     assert await ids(group_id=str(uuid.uuid4())) == []
     assert await ids(status="settled") == []
     paged = await api.ok("GET", path, team.member, limit=1)
-    assert len(paged["items"]) == 1
-    assert paged["next_offset"] == 1
-    for bad in ({"role": "judge"}, {"status": "lost"}, {"limit": 0}, {"offset": -1}):
+    rest = await api.ok("GET", path, team.member, limit=1, cursor=paged["next_cursor"])
+    assert [d["id"] for d in paged["data"] + rest["data"]] == await ids()
+    assert rest["next_cursor"] is None
+    for bad in ({"role": "judge"}, {"status": "lost"}, {"limit": 0}, {"limit": 101}):
         assert (await api.call("GET", path, team.member, **bad)).status_code == 422
+    stale = await api.call("GET", path, team.member, cursor="W10")
+    assert codes(stale) == [(400, "invalid_cursor")]
 
 
 async def test_superseded_debts_are_hidden_unless_asked_for(api: Api, team: Team) -> None:
     _, debt = await owing(api, team)
-    [shown] = (await api.ok("GET", f"{team.path}/debts", team.member))["items"]
+    [shown] = (await api.ok("GET", f"{team.path}/debts", team.member))["data"]
     await edit(
         api, team, shown["expense_id"], body(team.member, team.member, team.other, amount="200.00")
     )
     listed = await api.ok("GET", f"{team.path}/debts", team.member)
-    [current] = listed["items"]
+    [current] = listed["data"]
     assert current["id"] != debt["id"]
     assert current["outstanding"]["amount"] == "100.00"
     old = await api.ok("GET", f"{team.path}/debts", team.member, status="superseded")
-    assert [d["id"] for d in old["items"]] == [debt["id"]]
+    assert [d["id"] for d in old["data"]] == [debt["id"]]
 
 
 async def test_a_debt_shows_its_ledger_and_payments(api: Api, team: Team) -> None:
@@ -124,7 +127,7 @@ async def test_debts_never_cross_workspaces(api: Api, team: Team) -> None:
         "GET", f"/workspaces/{elsewhere}/debts/{debt['id']}", team.outsider, oversight="true"
     )
     assert codes(oversight) == [(404, "debt_not_found")]
-    assert (await api.ok("GET", f"/workspaces/{elsewhere}/debts", team.outsider))["items"] == []
+    assert (await api.ok("GET", f"/workspaces/{elsewhere}/debts", team.outsider))["data"] == []
     off = await api.call(
         "POST", f"/workspaces/{elsewhere}/debts/{debt['id']}/write-off", team.outsider
     )

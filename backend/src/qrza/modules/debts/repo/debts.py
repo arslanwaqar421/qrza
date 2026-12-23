@@ -19,6 +19,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
+
 
 @dataclass(frozen=True, slots=True)
 class DebtRow:
@@ -91,7 +93,10 @@ _FILTERS = {
     "counterparty_id": " AND :counterparty_id IN (d.debtor_user_id, d.creditor_user_id)",
 }
 _NOT_SUPERSEDED = " AND d.status <> 'superseded'"
+_SORT = ("d.created_at", "d.id")
 _ORDER = " ORDER BY d.created_at DESC, d.id DESC"
+#: The cursor key of ``list_mine``, in ``_SORT`` order.
+LIST_KEY: KeyShape = (datetime, uuid.UUID)
 
 
 def _row(r: Any) -> DebtRow:
@@ -114,14 +119,25 @@ def _row(r: Any) -> DebtRow:
     )
 
 
+def list_key(row: DebtRow) -> tuple[datetime, uuid.UUID]:
+    return (row.created_at, row.id)
+
+
 async def list_mine(
-    session: AsyncSession, filters: Mapping[str, Any], limit: int, offset: int
+    session: AsyncSession,
+    filters: Mapping[str, Any],
+    limit: int,
+    after: tuple[KeyValue, ...] | None = None,
 ) -> list[DebtRow]:
-    """Up to ``limit + 1`` of the caller's own debts, newest first. ``filters`` maps
-    ``role`` and names in ``_FILTERS`` to values; None means not filtered, and with
-    no status superseded debts are left out."""
+    """Up to ``limit + 1`` of the caller's own debts, newest first, after the
+    ``LIST_KEY`` key ``after`` when given. ``filters`` maps ``role`` and names in
+    ``_FILTERS`` to values; None means not filtered, and with no status superseded
+    debts are left out."""
     sql = _SELECT + _MINE
-    params: dict[str, Any] = {"limit": limit + 1, "offset": offset}
+    params: dict[str, Any] = {"limit": limit + 1}
+    if after is not None:
+        sql += " AND " + after_key(_SORT, descending=True)
+        params.update(after_params(after))
     for name, value in filters.items():
         if value is None:
             continue
@@ -132,7 +148,7 @@ async def list_mine(
             params[name] = value
     if filters.get("status") is None:
         sql += _NOT_SUPERSEDED
-    sql += _ORDER + " LIMIT :limit OFFSET :offset"
+    sql += _ORDER + " LIMIT :limit"
     rows = await session.execute(text(sql), params)
     return [_row(r) for r in rows]
 

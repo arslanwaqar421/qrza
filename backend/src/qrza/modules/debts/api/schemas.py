@@ -57,8 +57,8 @@ class DebtDetailResponse(DebtResponse):
 
 
 class DebtListResponse(BaseModel):
-    items: list[DebtResponse]
-    next_offset: int | None
+    data: list[DebtResponse]
+    next_cursor: str | None
 
 
 class PersonNetResponse(BaseModel):

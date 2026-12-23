@@ -4,11 +4,13 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { ShowMore } from "@/components/show-more";
 import { localDate } from "@/lib/client/dates";
 import { DEBT_STATUS_LABEL } from "@/lib/client/labels";
 import { formatAmount } from "@/lib/client/money";
 import { useAccount } from "@/lib/client/session";
 import type { Debt, DebtStatus, Group, Page, Person } from "@/lib/client/types";
+import { useCursorList } from "@/lib/client/use-cursor-list";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
@@ -36,7 +38,8 @@ export function DebtList({ groupId, round = 0 }: { groupId?: string; round?: num
   if (role) query.set("role", role);
   if (status) query.set("status", status);
   if (groupId) query.set("group_id", groupId);
-  const { load } = useLoad<Page<Debt>>(`/workspaces/${workspace.id}/debts?${query}`, round);
+  const list = useCursorList<Debt>(`/workspaces/${workspace.id}/debts?${query}`, round);
+  const { load, items } = list;
   // Group names for the workspace-wide list; a group page already says which group.
   const groups = useLoad<Page<Group>>(groupId ? null : `/workspaces/${workspace.id}/groups?limit=200`);
   const groupName = (id: string) =>
@@ -70,8 +73,8 @@ export function DebtList({ groupId, round = 0 }: { groupId?: string; round?: num
       </div>
       {load.state === "loading" && <p className="muted">Loading…</p>}
       {load.state === "failed" && <ErrorText error={load.error} />}
-      {load.state === "ready" && load.data.items.length === 0 && <p className="muted">No debts here.</p>}
-      {load.state === "ready" && load.data.items.length > 0 && (
+      {load.state === "ready" && items.length === 0 && <p className="muted">No debts here.</p>}
+      {items.length > 0 && (
         <table>
           <thead>
             <tr>
@@ -82,7 +85,7 @@ export function DebtList({ groupId, round = 0 }: { groupId?: string; round?: num
             </tr>
           </thead>
           <tbody>
-            {load.data.items.map((debt) => {
+            {items.map((debt) => {
               const where = groupId ? null : groupName(debt.group_id);
               return (
                 <tr key={debt.id}>
@@ -110,9 +113,7 @@ export function DebtList({ groupId, round = 0 }: { groupId?: string; round?: num
           </tbody>
         </table>
       )}
-      {load.state === "ready" && load.data.next_offset !== null && (
-        <p className="muted">Showing the newest {DEBT_LIMIT}.</p>
-      )}
+      <ShowMore list={list} />
     </section>
   );
 }

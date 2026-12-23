@@ -24,7 +24,7 @@ from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
 from qrza.core.money import Money
-from qrza.core.paging import Limit, Offset
+from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.debts.api.schemas import (
     DebtDetailResponse,
@@ -123,8 +123,8 @@ async def list_debts(
     scope: WorkspaceSession,
     response: Response,
     *,
-    limit: Limit = 50,
-    offset: Offset = 0,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
     role: Literal["debtor", "creditor"] | None = None,
     debt_status: Annotated[
         Literal["open", "partially_settled", "settled", "superseded", "written_off"] | None,
@@ -136,10 +136,10 @@ async def list_debts(
     filters = DebtFilter(
         role=role, status=debt_status, group_id=group_id, counterparty_id=counterparty_id
     )
-    found, following = await debts.list_my_debts(scope, filters, limit, offset)
+    found, following = await debts.list_my_debts(scope, filters, limit, cursor)
     response.headers["Cache-Control"] = _NO_STORE
     return DebtListResponse(
-        items=[DebtResponse.model_validate(_fields(d)) for d in found], next_offset=following
+        data=[DebtResponse.model_validate(_fields(d)) for d in found], next_cursor=following
     )
 
 

@@ -84,8 +84,8 @@ describe("debt list", () => {
   it("lists the user's debts with group names and filters by side", async () => {
     const calls = stubFetch({
       [`GET ${API}/debts?limit=100`]: () =>
-        Response.json({ items: [debt({ debtor: { id: "me", display_name: "Arslan" } })], next_offset: null }),
-      [`GET ${API}/debts?limit=100&role=creditor`]: () => Response.json({ items: [], next_offset: null }),
+        Response.json({ data: [debt({ debtor: { id: "me", display_name: "Arslan" } })], next_cursor: null }),
+      [`GET ${API}/debts?limit=100&role=creditor`]: () => Response.json({ data: [], next_cursor: null }),
       [`GET ${API}/groups?limit=200`]: () =>
         Response.json({ items: [{ id: GROUP_ID, name: "Hunza trip" }], next_offset: null }),
     });
@@ -101,11 +101,17 @@ describe("debt list", () => {
 
   it("narrows to one group without loading group names", async () => {
     const calls = stubFetch({
-      [`GET ${API}/debts?limit=100&group_id=${GROUP_ID}`]: () => Response.json({ items: [debt()], next_offset: null }),
+      [`GET ${API}/debts?limit=100&group_id=${GROUP_ID}`]: () => Response.json({ data: [debt()], next_cursor: "c1" }),
+      [`GET ${API}/debts?limit=100&group_id=${GROUP_ID}&cursor=c1`]: () =>
+        Response.json({ data: [debt({ id: "d2", expense_title: "Fuel" })], next_cursor: null }),
     });
     render(wrap(<DebtList groupId={GROUP_ID} />));
     expect(await screen.findByRole("link", { name: "Sana owes Bilal" })).toBeTruthy();
     expect(calls.map((c) => c.key)).toEqual([`GET ${API}/debts?limit=100&group_id=${GROUP_ID}`]);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Show more" }));
+    expect(await screen.findByText(/for Fuel/)).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "Sana owes Bilal" })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 });
 

@@ -212,8 +212,8 @@ function serve({
       if (path === "/workspaces/w1/debts") {
         const status = options.query?.status;
         return {
-          items: status === undefined ? debts : debts.filter((item) => item.status === status),
-          next_offset: null,
+          data: status === undefined ? debts : debts.filter((item) => item.status === status),
+          next_cursor: null,
         };
       }
       if (path === "/workspaces/w1/debts/d1") return debt;
@@ -344,7 +344,7 @@ describe("settle up", () => {
     // Only debts that can still be paid are read, not the whole history.
     for (const status of ["open", "partially_settled"]) {
       expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/debts", {
-        query: { group_id: "g1", status, limit: 200 },
+        query: { group_id: "g1", status, limit: 100 },
         signal: expect.any(AbortSignal),
       });
     }

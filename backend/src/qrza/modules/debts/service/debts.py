@@ -23,7 +23,7 @@ from qrza.core.money import (
     currency_exponent,
     scaled_integer,
 )
-from qrza.core.paging import split_page
+from qrza.core.paging import cursor_page, read_cursor
 from qrza.modules.debts.domain.errors import (
     DebtError,
     DebtNotFoundError,
@@ -76,10 +76,13 @@ def _view(r: repo.DebtRow) -> DebtView:
 
 
 async def list_my_debts(
-    scope: WorkspaceScope, filters: DebtFilter, limit: int, offset: int
-) -> tuple[list[DebtView], int | None]:
-    rows = await repo.list_mine(scope.session, asdict(filters), limit, offset)
-    page, following = split_page(rows, limit, offset)
+    scope: WorkspaceScope, filters: DebtFilter, limit: int, cursor: str | None = None
+) -> tuple[list[DebtView], str | None]:
+    """A page of the caller's own debts, newest first, and the next page's
+    cursor. A cursor this list did not give out is a 400."""
+    after = read_cursor(cursor, repo.LIST_KEY)
+    rows = await repo.list_mine(scope.session, asdict(filters), limit, after)
+    page, following = cursor_page(rows, limit, repo.list_key)
     return [_view(r) for r in page], following
 
 
