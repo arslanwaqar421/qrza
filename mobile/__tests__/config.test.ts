@@ -5,17 +5,25 @@ import {
   withAppLinks,
   withEasProject,
   withGoogleServices,
+  googleClientId,
+  withGoogleSignIn,
 } from "../app.config";
 import { resolveApiUrl } from "../src/config";
 
 describe("resolveApiUrl", () => {
   it("allows http while developing and trims a trailing slash", () => {
-    expect(resolveApiUrl("http://192.168.1.20:8000/", true)).toBe("http://192.168.1.20:8000");
+    expect(resolveApiUrl("http://192.168.1.20:8000/", true)).toBe(
+      "http://192.168.1.20:8000",
+    );
   });
 
   it("requires https in release builds", () => {
-    expect(() => resolveApiUrl("http://api.example.com", false)).toThrow(/https/);
-    expect(resolveApiUrl("https://api.example.com", false)).toBe("https://api.example.com");
+    expect(() => resolveApiUrl("http://api.example.com", false)).toThrow(
+      /https/,
+    );
+    expect(resolveApiUrl("https://api.example.com", false)).toBe(
+      "https://api.example.com",
+    );
   });
 
   it("refuses other schemes and junk", () => {
@@ -24,13 +32,19 @@ describe("resolveApiUrl", () => {
   });
 
   it("refuses credentials, a query or a fragment", () => {
-    expect(() => resolveApiUrl("https://user:pw@api.example.com", false)).toThrow();
-    expect(() => resolveApiUrl("https://api.example.com/?x=1", false)).toThrow();
+    expect(() =>
+      resolveApiUrl("https://user:pw@api.example.com", false),
+    ).toThrow();
+    expect(() =>
+      resolveApiUrl("https://api.example.com/?x=1", false),
+    ).toThrow();
     expect(() => resolveApiUrl("https://api.example.com/#x", false)).toThrow();
   });
 
   it("keeps a path prefix without its trailing slash", () => {
-    expect(resolveApiUrl(" https://example.com/qrza/ ", false)).toBe("https://example.com/qrza");
+    expect(resolveApiUrl(" https://example.com/qrza/ ", false)).toBe(
+      "https://example.com/qrza",
+    );
   });
 });
 
@@ -55,12 +69,15 @@ describe("app links", () => {
     ]);
   });
 
-  it.each(["https://app.example.com", "app.example.com/x", "*.example.com", "localhost", "a b.com"])(
-    "refuses %s",
-    (value) => {
-      expect(() => linkHost(value)).toThrow("QRZA_APP_LINK_HOST");
-    },
-  );
+  it.each([
+    "https://app.example.com",
+    "app.example.com/x",
+    "*.example.com",
+    "localhost",
+    "a b.com",
+  ])("refuses %s", (value) => {
+    expect(() => linkHost(value)).toThrow("QRZA_APP_LINK_HOST");
+  });
 });
 
 describe("EAS project id", () => {
@@ -81,13 +98,21 @@ describe("EAS project id", () => {
     });
   });
 
-  it.each(["not-a-uuid", "3f2504e0-4f89-41d3-9a0c", "../x"])("refuses %p", (value) => {
-    expect(() => easProjectId(value)).toThrow("QRZA_EAS_PROJECT_ID");
-  });
+  it.each(["not-a-uuid", "3f2504e0-4f89-41d3-9a0c", "../x"])(
+    "refuses %p",
+    (value) => {
+      expect(() => easProjectId(value)).toThrow("QRZA_EAS_PROJECT_ID");
+    },
+  );
 });
 
 describe("google-services.json for Android push", () => {
-  const base = { name: "QRZA", slug: "qrza", android: { package: "x" }, extra: { other: 1 } };
+  const base = {
+    name: "QRZA",
+    slug: "qrza",
+    android: { package: "x" },
+    extra: { other: 1 },
+  };
 
   it("leaves the config alone without one, so Android has no push", () => {
     expect(googleServicesFile(undefined)).toBeNull();
@@ -98,11 +123,57 @@ describe("google-services.json for Android push", () => {
   it("sets android.googleServicesFile and marks Android push as built", () => {
     const file = googleServicesFile(" /tmp/eas/google-services.json ");
     const config = withGoogleServices(base, file);
-    expect(config.android).toEqual({ package: "x", googleServicesFile: "/tmp/eas/google-services.json" });
+    expect(config.android).toEqual({
+      package: "x",
+      googleServicesFile: "/tmp/eas/google-services.json",
+    });
     expect(config.extra).toEqual({ other: 1, androidPush: true });
   });
 
-  it.each(["/tmp/google-services.txt", "google-services.json\nx"])("refuses %p", (value) => {
-    expect(() => googleServicesFile(value)).toThrow("QRZA_GOOGLE_SERVICES_FILE");
+  it.each(["/tmp/google-services.txt", "google-services.json\nx"])(
+    "refuses %p",
+    (value) => {
+      expect(() => googleServicesFile(value)).toThrow(
+        "QRZA_GOOGLE_SERVICES_FILE",
+      );
+    },
+  );
+});
+
+describe("Google sign-in clients", () => {
+  const IOS = "123-ios.apps.googleusercontent.com";
+  const ANDROID = "123-android.apps.googleusercontent.com";
+  const base = { name: "QRZA", slug: "qrza", scheme: "qrza", extra: { a: 1 } };
+
+  it("is left out without client ids", () => {
+    expect(googleClientId(undefined, "X")).toBeNull();
+    expect(googleClientId(" ", "X")).toBeNull();
+    expect(withGoogleSignIn(base, { ios: null, android: null })).toEqual(base);
+  });
+
+  it("adds each client's reversed id as a scheme and the ids to extra", () => {
+    const config = withGoogleSignIn(base, {
+      ios: googleClientId(` ${IOS} `, "X"),
+      android: googleClientId(ANDROID, "X"),
+    });
+    expect(config.scheme).toEqual([
+      "qrza",
+      "com.googleusercontent.apps.123-ios",
+      "com.googleusercontent.apps.123-android",
+    ]);
+    expect(config.extra).toEqual({
+      a: 1,
+      googleClientIds: { ios: IOS, android: ANDROID },
+    });
+  });
+
+  it.each([
+    "abc",
+    "123-x.apps.example.com",
+    "https://123-x.apps.googleusercontent.com",
+  ])("refuses %s", (value) => {
+    expect(() => googleClientId(value, "QRZA_GOOGLE_IOS_CLIENT_ID")).toThrow(
+      "QRZA_GOOGLE_IOS_CLIENT_ID",
+    );
   });
 });

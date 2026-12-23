@@ -122,6 +122,9 @@ const MESSAGES = new Map<string, string>(
     already_workspace_member:
       "You're already a member of this workspace. Ask a group manager to add you to the group.",
     invalid_current_password: "The current password is incorrect.",
+    account_exists_link_required:
+      "An account with this email already exists. Sign in with your password. Linking Google to it comes later.",
+    oauth_failed: "Signing in with Google didn't work. Try again.",
     reveal_rate_limited:
       "You've seen too many full account numbers in the last hour. Try again later.",
     reauthentication_required: "Confirm your password to see the full number.",

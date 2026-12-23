@@ -3,20 +3,47 @@ import { useRef, useState } from "react";
 import { AccessibilityInfo, StyleSheet, Text } from "react-native";
 
 import { ApiError, messageFor } from "../api/errors";
+import {
+  googleClientId,
+  GoogleSignInError,
+  signInWithGoogle,
+} from "../auth/google";
 import { session } from "../auth/session";
-import { EMAIL_MAX, emailError, normaliseEmail, SIGN_IN_PASSWORD_MAX } from "../auth/validation";
+import {
+  EMAIL_MAX,
+  emailError,
+  normaliseEmail,
+  SIGN_IN_PASSWORD_MAX,
+} from "../auth/validation";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { Screen } from "../ui/Screen";
 import { TextField } from "../ui/TextField";
 import { colors } from "../ui/theme";
 
+const GOOGLE_FAILED = "Signing in with Google didn't work. Try again.";
+// The API's email_not_verified means something else elsewhere (answering an invitation).
+const GOOGLE_EMAIL_UNVERIFIED =
+  "Google hasn't verified this email address, so it can't be used to sign in. Verify it with Google, or sign in with your password.";
+
+function googleMessage(error: unknown): string {
+  if (error instanceof GoogleSignInError) return GOOGLE_FAILED;
+  if (error instanceof ApiError && error.code === "email_not_verified") {
+    return GOOGLE_EMAIL_UNVERIFIED;
+  }
+  return messageFor(error);
+}
+
 export default function SignIn() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [errors, setErrors] = useState<{ email?: string; password?: string }>({});
+  const [errors, setErrors] = useState<{ email?: string; password?: string }>(
+    {},
+  );
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const google = googleClientId() !== null;
   // Set at once, unlike state, so a second tap or Enter can't send twice.
   const inFlight = useRef(false);
 
@@ -42,12 +69,34 @@ export default function SignIn() {
       signedIn = true;
     } catch (error) {
       const message = messageFor(error);
-      if (error instanceof ApiError && error.code === "invalid_credentials") setPassword("");
+      if (error instanceof ApiError && error.code === "invalid_credentials")
+        setPassword("");
       setNotice(message);
       setBusy(false);
       AccessibilityInfo.announceForAccessibility(message);
     } finally {
       if (!signedIn) inFlight.current = false;
+    }
+  }
+
+  async function continueWithGoogle() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setNotice(null);
+    setGoogleBusy(true);
+    let signedIn = false;
+    try {
+      // The router moves to the app once the session is signed in.
+      signedIn = (await signInWithGoogle()) === "signedIn";
+    } catch (error) {
+      const message = googleMessage(error);
+      setNotice(message);
+      AccessibilityInfo.announceForAccessibility(message);
+    } finally {
+      if (!signedIn) {
+        inFlight.current = false;
+        setGoogleBusy(false);
+      }
     }
   }
 
@@ -80,7 +129,21 @@ export default function SignIn() {
         maxLength={SIGN_IN_PASSWORD_MAX}
         onSubmitEditing={submit}
       />
-      <Button title="Sign in" onPress={submit} busy={busy} />
+      <Button
+        title="Sign in"
+        onPress={submit}
+        busy={busy}
+        disabled={googleBusy}
+      />
+      {google ? (
+        <Button
+          title="Continue with Google"
+          onPress={continueWithGoogle}
+          busy={googleBusy}
+          disabled={busy}
+          variant="secondary"
+        />
+      ) : null}
       <Link href="/forgot-password" style={styles.link}>
         Forgot your password?
       </Link>
