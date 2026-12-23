@@ -11,7 +11,7 @@ targeted fix when the damage is small and well understood.
 2. Rehearse first, without touching production. The drill restores to that moment
    in a throwaway container and shows the newest expense it holds:
    ```sh
-   QRZA_BACKUP_DIR=... QRZA_PGBACKREST_ENV=... ops/backup/restore-drill.sh --type=time "--target=2026-12-20 14:00:00+05"
+   QRZA_BACKUP_DIR=... QRZA_PGBACKREST_ENV=... ops/backup/restore-drill.sh --type=time "--target=2026-12-20 14:00:00+05" --target-action=promote
    ```
    Move the target until the result is right.
 3. Stop everything that writes, then take a full backup of the current state so

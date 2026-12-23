@@ -4,7 +4,7 @@
 # drill reads the repository only and never archives WAL into it.
 #
 #   QRZA_BACKUP_DIR=/srv/qrza-backup QRZA_PGBACKREST_ENV=/etc/qrza/pgbackrest.env \
-#     ops/backup/restore-drill.sh [--type=time "--target=2026-12-20 14:00:00+05"]
+#     ops/backup/restore-drill.sh [--type=time "--target=2026-12-20 14:00:00+05" --target-action=promote]
 #
 # Extra arguments go to pgbackrest restore, so the same script rehearses a
 # point-in-time restore. Record the result in docs/runbooks/backups.md's drill log.

@@ -38,6 +38,7 @@ Choices:
    `chmod 0700 /srv/qrza-backup`.
 2. Create the passphrase and its root-only env file:
    ```sh
+   install -d -m 700 -o root -g root /etc/qrza
    install -m 0600 -o root -g root /dev/null /etc/qrza/pgbackrest.env
    echo "PGBACKREST_REPO1_CIPHER_PASS=$(openssl rand -base64 48)" >/etc/qrza/pgbackrest.env
    ```
@@ -58,7 +59,17 @@ Choices:
    warnings, and WAL waits in `pg_wal`; they stop once `stanza-create` has run.
 5. Install the schedule: copy `ops/backup/qrza-backup.cron` to
    `/etc/cron.d/qrza-backup`, adjusting the paths, and check
-   `/var/log/qrza-backup.log` the next morning.
+   `/var/log/qrza-backup.log` the next morning. Rotate that log, for example
+   with `/etc/logrotate.d/qrza-backup`:
+   ```
+   /var/log/qrza-backup.log {
+       weekly
+       rotate 8
+       compress
+       missingok
+       notifempty
+   }
+   ```
 6. Run the restore drill (below) once, now.
 
 ## Every week: off-site copy
@@ -78,7 +89,7 @@ Choices:
    prints the newest expense and the time taken.
 2. Check the newest expense is from the last few minutes before the drill.
 3. Every few months, rehearse a point-in-time restore instead:
-   `... restore-drill.sh --type=time "--target=2026-12-20 14:00:00+05"`.
+   `... restore-drill.sh --type=time "--target=2026-12-20 14:00:00+05" --target-action=promote`.
 4. Add a line to the log below.
 
 | Date | Who | Backup restored | Newest expense | Time taken | Notes |

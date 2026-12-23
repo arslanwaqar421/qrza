@@ -27,7 +27,5 @@ services:
       # A WAL segment at least every 5 minutes, even when quiet: the 5-minute RPO.
       - -c
       - archive_timeout=300
-      - -c
-      - max_wal_senders=3
     volumes:
       - ${QRZA_BACKUP_DIR:?set QRZA_BACKUP_DIR to the backup disk mount point}:/var/lib/pgbackrest

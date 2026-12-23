@@ -18,7 +18,19 @@ if ! mountpoint -q "$QRZA_OFFSITE_DIR"; then
   exit 1
 fi
 
-# Only copy a repository that is known good: archiving works and a backup exists.
+# rsync --delete mirrors the source: an unmounted backup disk (an empty
+# directory) or a missing repository would wipe the off-site copy. Refuse both.
+if ! mountpoint -q "$QRZA_BACKUP_DIR"; then
+  echo "the backup disk is not mounted at $QRZA_BACKUP_DIR" >&2
+  exit 1
+fi
+if [ ! -f "$QRZA_BACKUP_DIR/backup/qrza/backup.info" ]; then
+  echo "no pgBackRest repository in $QRZA_BACKUP_DIR (backup/qrza/backup.info is missing)" >&2
+  exit 1
+fi
+
+# Archiving works (check). info only prints what the repository holds, for the
+# log; it succeeds even with no backup, so the file test above is the guard.
 "$here/pgbackrest.sh" check
 "$here/pgbackrest.sh" info
 
