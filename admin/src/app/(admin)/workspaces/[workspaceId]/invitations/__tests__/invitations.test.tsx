@@ -12,6 +12,7 @@ import InvitationsPage from "../page";
 afterEach(cleanup);
 
 const BASE = `/api/bff/workspaces/${WORKSPACE_ID}/invitations`;
+const LINKS = `/api/bff/workspaces/${WORKSPACE_ID}/invitation-links`;
 const PENDING: Invitation = {
   id: "i1",
   kind: "email",
@@ -34,10 +35,10 @@ function renderAs(ws: Workspace) {
 }
 
 describe("invitations page", () => {
-  it("creates a link invitation and shows its code once", async () => {
+  it("creates a shareable link through invitation-links and shows it once", async () => {
     const calls = stubFetch({
       [`GET ${BASE}`]: () => Response.json({ items: [] }),
-      [`POST ${BASE}`]: () =>
+      [`POST ${LINKS}`]: () =>
         Response.json({ ...PENDING, id: "i2", kind: "link", email: null, max_uses: 5, token: "tok-123" }, { status: 201 }),
     });
     renderAs(workspace());
@@ -47,15 +48,55 @@ describe("invitations page", () => {
     await user.type(screen.getByLabelText(/Most people who can join/), "5");
     await user.selectOptions(screen.getByLabelText("Role"), "viewer");
     await user.click(screen.getByRole("button", { name: "Create invitation" }));
-    expect(await screen.findByText("tok-123")).toBeTruthy();
-    expect(calls.find((c) => c.key === `POST ${BASE}`)?.body).toEqual({
-      kind: "link",
+    const link = `${window.location.origin}/invite#token=tok-123`;
+    expect(await screen.findByText(link)).toBeTruthy();
+    expect(calls.find((c) => c.key === `POST ${LINKS}`)?.body).toEqual({
       role: "viewer",
       expires_in_days: 7,
       max_uses: 5,
     });
+    expect(calls.some((c) => c.key === `POST ${BASE}`)).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Copy link" }));
+    expect(await navigator.clipboard.readText()).toBe(link);
+    expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Copy code" }));
+    expect(await navigator.clipboard.readText()).toBe("tok-123");
     await user.click(screen.getByRole("button", { name: "Done" }));
-    expect(screen.queryByText("tok-123")).toBeNull();
+    expect(screen.queryByText(link)).toBeNull();
+  });
+
+  it("sends a link with no use limit without max_uses", async () => {
+    const calls = stubFetch({
+      [`GET ${BASE}`]: () => Response.json({ items: [] }),
+      [`POST ${LINKS}`]: () =>
+        Response.json({ ...PENDING, id: "i3", kind: "link", email: null, max_uses: null, token: "tok-9" }, { status: 201 }),
+    });
+    renderAs(workspace());
+    await screen.findByText("No invitations yet.");
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("A link anyone can use"));
+    await user.click(screen.getByRole("button", { name: "Create invitation" }));
+    await screen.findByText(`${window.location.origin}/invite#token=tok-9`);
+    expect(calls.find((c) => c.key === `POST ${LINKS}`)?.body).toEqual({ role: "member", expires_in_days: 7 });
+  });
+
+  it("creates an email invitation through invitations", async () => {
+    const calls = stubFetch({
+      [`GET ${BASE}`]: () => Response.json({ items: [] }),
+      [`POST ${BASE}`]: () => Response.json({ ...PENDING, token: "tok-e" }, { status: 201 }),
+    });
+    renderAs(workspace());
+    await screen.findByText("No invitations yet.");
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Email"), "sana@example.pk");
+    await user.click(screen.getByRole("button", { name: "Create invitation" }));
+    expect(await screen.findByText(/Invitation created for sana@example.pk/)).toBeTruthy();
+    expect(calls.find((c) => c.key === `POST ${BASE}`)?.body).toEqual({
+      kind: "email",
+      role: "member",
+      expires_in_days: 7,
+      email: "sana@example.pk",
+    });
   });
 
   it("offers an Owner Admin only for email invitations, not for links", async () => {

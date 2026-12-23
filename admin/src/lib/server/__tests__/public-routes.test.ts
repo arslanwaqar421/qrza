@@ -24,6 +24,7 @@ describe("POST /api/public/[action]", () => {
     ["forgot-password", { email: "a@b.pk" }, "/api/v1/auth/password/forgot"],
     ["reset-password", { token: TOKEN, new_password: "long enough pw" }, "/api/v1/auth/password/reset"],
     ["group-invitation-preview", { token: TOKEN }, "/api/v1/group-invitations/preview"],
+    ["invitation-preview", { token: TOKEN }, "/api/v1/invitations/preview"],
   ])("forwards %s with the token in the body only, with no session", async (action, body, path) => {
     const api = mockApi(() => new Response(null, { status: 204 }));
     const response = await call(action, body, WRITE, { __Host_x: "y", qrza_at: "access-1" });
