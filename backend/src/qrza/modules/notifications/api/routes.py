@@ -18,7 +18,7 @@ from fastapi import APIRouter, Request, Response, status
 from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
-from qrza.core.paging import Limit, Offset
+from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.auth.public import CurrentUser
 from qrza.modules.notifications.api import devices
@@ -71,8 +71,8 @@ async def list_notifications(
     *,
     unread: bool = False,
     workspace_id: uuid.UUID | None = None,
-    limit: Limit = 50,
-    offset: Offset = 0,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
 ) -> NotificationListResponse:
     found, following = await notifications.inbox(
         sessions,
@@ -80,12 +80,12 @@ async def list_notifications(
         unread_only=unread,
         workspace_id=workspace_id,
         limit=limit,
-        offset=offset,
+        cursor=cursor,
     )
     response.headers["Cache-Control"] = _NO_STORE
     return NotificationListResponse(
-        items=[NotificationResponse.model_validate(n, from_attributes=True) for n in found],
-        next_offset=following,
+        data=[NotificationResponse.model_validate(n, from_attributes=True) for n in found],
+        next_cursor=following,
     )
 
 

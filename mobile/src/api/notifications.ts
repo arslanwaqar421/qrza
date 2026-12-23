@@ -5,7 +5,7 @@
 
 import { session } from "../auth/session";
 import { request, segment } from "./http";
-import type { Page } from "./paging";
+import type { CursorPage } from "./paging";
 
 export type NotificationCategory =
   | "expense_added"
@@ -42,14 +42,17 @@ export type UnreadCount = { count: number; more: boolean };
 /** One page of the inbox. */
 export const NOTIFICATION_PAGE_LIMIT = 50;
 
-/** The newest notifications across workspaces, a page at a time. */
+/**
+ * The newest notifications across workspaces, a page at a time: the first
+ * page, or the one after `cursor` (a page's `next_cursor`).
+ */
 export function listNotifications(
   signal?: AbortSignal,
-  offset = 0,
+  cursor: string | null = null,
   limit = NOTIFICATION_PAGE_LIMIT,
-): Promise<Page<AppNotification>> {
-  return session.authorized<Page<AppNotification>>("/me/notifications", {
-    query: offset ? { limit, offset } : { limit },
+): Promise<CursorPage<AppNotification>> {
+  return session.authorized<CursorPage<AppNotification>>("/me/notifications", {
+    query: cursor ? { limit, cursor } : { limit },
     signal,
   });
 }

@@ -38,7 +38,7 @@ async def inbox(api: Api, who: Person, **params: Any) -> list[dict[str, Any]]:
     response = await api.call("GET", INBOX, who, **params)
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "private, no-store"
-    return list(response.json()["items"])
+    return list(response.json()["data"])
 
 
 async def unread(api: Api, who: Person) -> int:
@@ -251,10 +251,12 @@ async def test_inbox_filters_pages_and_marks_read(api: Api, team: Team) -> None:
     assert await unread(api, team.member) == 4
 
     first = await api.ok("GET", INBOX, team.member, limit=3)
-    assert first["next_offset"] == 3
-    rest = await api.ok("GET", INBOX, team.member, limit=3, offset=3)
-    assert rest["next_offset"] is None
-    assert [n["id"] for n in first["items"] + rest["items"]] == [n["id"] for n in everything]
+    rest = await api.ok("GET", INBOX, team.member, limit=3, cursor=first["next_cursor"])
+    assert rest["next_cursor"] is None
+    assert [n["id"] for n in first["data"] + rest["data"]] == [n["id"] for n in everything]
+    bad = await api.call("GET", INBOX, team.member, cursor=first["next_cursor"][:-2])
+    assert bad.status_code == 400
+    assert bad.json()["code"] == "invalid_cursor"
     only_here = await inbox(api, team.member, workspace_id=team.ws)
     assert [n["id"] for n in only_here] == [n["id"] for n in everything[1:]]
 

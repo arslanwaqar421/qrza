@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.db import TenantContext, tenant_session
-from qrza.core.paging import split_page
+from qrza.core.paging import cursor_page, read_cursor
 from qrza.modules.notifications.domain.errors import NotificationNotFoundError
 from qrza.modules.notifications.domain.model import (
     CHANNELS,
@@ -36,18 +36,20 @@ async def inbox(
     unread_only: bool,
     workspace_id: uuid.UUID | None,
     limit: int,
-    offset: int,
-) -> tuple[list[Notification], int | None]:
-    """One page of the user's notifications, newest first, and the next offset."""
+    cursor: str | None = None,
+) -> tuple[list[Notification], str | None]:
+    """One page of the user's notifications, newest first, and the next page's
+    cursor. A cursor this list did not give out is a 400."""
+    after = read_cursor(cursor, repo.PAGE_KEY)
     async with tenant_session(sessions, _own(user_id)) as session:
         rows = await repo.page(
             session,
             unread_only=unread_only,
             workspace_id=workspace_id,
             limit=limit + 1,
-            offset=offset,
+            after=after,
         )
-    found, following = split_page(rows, limit, offset)
+    found, following = cursor_page(rows, limit, repo.page_key)
     return [
         Notification(
             id=r.id,

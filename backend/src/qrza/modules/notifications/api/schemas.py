@@ -40,8 +40,8 @@ class NotificationResponse(BaseModel):
 
 
 class NotificationListResponse(BaseModel):
-    items: list[NotificationResponse]
-    next_offset: int | None
+    data: list[NotificationResponse]
+    next_cursor: str | None
 
 
 class UnreadCountResponse(BaseModel):
