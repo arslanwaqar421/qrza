@@ -34,4 +34,13 @@ targeted fix when the damage is small and well understood.
 7. Start the rest: `$QRZA_COMPOSE up -d`. Redis still holds tasks queued after the
    target; they refer to rows that may no longer exist and fail harmlessly, or
    flush Redis as in [Redis loss](redis-loss.md).
-8. Tell the workspace owners which window of changes was lost.
+8. Files: the bucket was not rolled back, so it may lack attachments and exports
+   deleted or overwritten after the target. Copy back each day's kept objects from
+   the target day on, newest day first and the target day last, so the version
+   nearest the target wins, with the temporary writable env file from
+   [Host failure](host-failure.md) step 9 (`$restore lsf --dirs-only mirror:deleted`
+   lists the days):
+   ```sh
+   $restore copy mirror:deleted/2026-12-20 bucket:
+   ```
+9. Tell the workspace owners which window of changes was lost.

@@ -20,8 +20,9 @@ Conventions in these runbooks:
   `docker compose -f compose.prod.yml -f ops/compose.backup.yml`, run from the checkout.
 - Secrets live only in root-only env files on the host and in the team's password
   manager: the app's `.env` (database passwords, `QRZA_JWT_*`,
-  `QRZA_PAYMENT_ACCOUNT_KEYS`, `QRZA_PAYMENT_ACCOUNT_INDEX_KEY`, SMTP, OAuth) and the
-  pgBackRest env file (`PGBACKREST_REPO1_CIPHER_PASS`). They are never in git and
+  `QRZA_PAYMENT_ACCOUNT_KEYS`, `QRZA_PAYMENT_ACCOUNT_INDEX_KEY`, SMTP, OAuth), the
+  pgBackRest env file (`PGBACKREST_REPO1_CIPHER_PASS`) and the bucket backup env file
+  (the RustFS key and the rclone crypt password and salt). They are never in git and
   never in the database backups. `docker compose config` prints env-file values, so
   never paste its output anywhere. Losing them loses the backups (passphrase) or the
   stored account numbers (payment keys), so the password-manager copy is part of the

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Weekly off-site copy (SAD 10.2): copy the encrypted pgBackRest repository to
-# the external drive, then unmount it so it can be taken off site.
+# Weekly off-site copy (SAD 10.2): copy the encrypted pgBackRest repository and
+# the encrypted bucket copy (bucket/, from bucket-copy.sh) to the external drive,
+# then unmount it so it can be taken off site.
 #
 #   QRZA_BACKUP_DIR=/srv/qrza-backup QRZA_OFFSITE_DIR=/media/qrza-offsite \
 #     QRZA_COMPOSE="docker compose -f ..." ops/backup/offsite-copy.sh
 #
-# The repository is encrypted (repo1-cipher-type), so the drive holds only
-# ciphertext. Do not run it during the nightly backup.
+# Both are encrypted (repo1-cipher-type, rclone crypt), so the drive holds only
+# ciphertext. Do not run it during the nightly backups.
 set -euo pipefail
 
 : "${QRZA_BACKUP_DIR:?set QRZA_BACKUP_DIR to the backup disk mount point}"
@@ -26,6 +27,12 @@ if ! mountpoint -q "$QRZA_BACKUP_DIR"; then
 fi
 if [ ! -f "$QRZA_BACKUP_DIR/backup/qrza/backup.info" ]; then
   echo "no pgBackRest repository in $QRZA_BACKUP_DIR (backup/qrza/backup.info is missing)" >&2
+  exit 1
+fi
+
+# The bucket copy (bucket-copy.sh) goes along; a missing one would be wiped too.
+if [ ! -f "$QRZA_BACKUP_DIR/bucket/last-copy" ]; then
+  echo "no bucket copy in $QRZA_BACKUP_DIR (bucket/last-copy is missing)" >&2
   exit 1
 fi
 
