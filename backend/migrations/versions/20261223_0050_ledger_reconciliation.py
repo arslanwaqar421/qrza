@@ -31,7 +31,13 @@ MISMATCHES_FN = "app.ledger_mismatches(integer)"
 MISMATCHES_SQL = """
 CREATE FUNCTION app.ledger_mismatches(p_sample integer)
 RETURNS TABLE (kind text, mismatches bigint, sample uuid[])
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+BEGIN
+    IF app.current_user_id() IS NOT NULL THEN
+        RETURN;
+    END IF;
+    RETURN QUERY
     WITH bad (kind, id) AS (
         SELECT 'debt_outstanding', d.id FROM qrza.debts d
         LEFT JOIN (
@@ -57,9 +63,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT b.kind, count(*),
            (array_agg(b.id ORDER BY b.id))[1:least(greatest(coalesce(p_sample, 0), 0), 100)]
     FROM bad b
-    WHERE app.current_user_id() IS NULL
     GROUP BY b.kind
-    ORDER BY b.kind
+    ORDER BY b.kind;
+END
 $$;
 """
 

@@ -29,6 +29,10 @@ from qrza.core.config import Settings
 #: The Celery queues; ``qrza.worker`` serves these.
 CELERY_QUEUES = ("critical", "notifications", "files", "reports", "scheduled")
 UNMATCHED = "unmatched"
+#: Methods counted under their own name; any other becomes ``other``, so a
+#: client cannot add label values (and series) by inventing methods.
+METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+OTHER_METHOD = "other"
 
 REQUESTS = Counter(
     "qrza_http_requests_total", "HTTP requests answered", ["method", "route", "status"]
@@ -70,6 +74,8 @@ class MetricsMiddleware:
         finally:
             route = getattr(scope.get("route"), "path", None) or UNMATCHED
             method = str(scope.get("method", ""))
+            if method not in METHODS:
+                method = OTHER_METHOD
             REQUESTS.labels(method, route, str(status)).inc()
             LATENCY.labels(method, route).observe(time.perf_counter() - started)
 

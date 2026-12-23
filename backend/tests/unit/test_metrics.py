@@ -7,7 +7,13 @@ from prometheus_client import REGISTRY
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from qrza.core.config import Environment, Settings
-from qrza.core.metrics import UNMATCHED, MetricsMiddleware, QueueDepthCollector, serve_metrics
+from qrza.core.metrics import (
+    OTHER_METHOD,
+    UNMATCHED,
+    MetricsMiddleware,
+    QueueDepthCollector,
+    serve_metrics,
+)
 from qrza.worker import QUEUES
 
 
@@ -40,6 +46,24 @@ def test_requests_are_counted_by_route_template_never_the_raw_path() -> None:
         for s in m.samples
     }
     assert not any("abc" in str(r) or "ayesha" in str(r) for r in labels)
+
+
+def test_unknown_methods_are_counted_as_other() -> None:
+    app = FastAPI()
+
+    @app.get("/things")
+    async def things() -> dict[str, str]:
+        return {}
+
+    app.add_middleware(MetricsMiddleware)
+    client = TestClient(app)
+    before = count(OTHER_METHOD, UNMATCHED, "404")
+    head = count("HEAD", UNMATCHED, "404")
+    assert client.request("BREW", "/nowhere").status_code == 404
+    assert client.request("HEAD", "/nowhere").status_code == 404
+    assert count(OTHER_METHOD, UNMATCHED, "404") == before + 1
+    assert count("HEAD", UNMATCHED, "404") == head + 1
+    assert count("BREW", UNMATCHED, "404") == 0
 
 
 class FakeRedis:
