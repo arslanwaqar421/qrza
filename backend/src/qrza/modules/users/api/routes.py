@@ -25,7 +25,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.errors import ApiError
-from qrza.core.paging import Limit, Offset
+from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.auth.public import CurrentUser, get_own_profile
 from qrza.modules.notifications.public import unread_counts
@@ -131,8 +131,8 @@ class MyWorkspace(BaseModel):
 
 
 class MyWorkspaceListResponse(BaseModel):
-    items: list[MyWorkspace]
-    next_offset: int | None = None
+    data: list[MyWorkspace]
+    next_cursor: str | None
 
 
 async def _profile(
@@ -217,16 +217,16 @@ async def my_workspaces(
     user: CurrentUser,
     sessions: Sessions,
     response: Response,
-    limit: Limit = 50,
-    offset: Offset = 0,
+    limit: PageLimit = CURSOR_PAGE_DEFAULT,
+    cursor: PageCursor = None,
 ) -> MyWorkspaceListResponse:
-    found, next_offset = await list_workspaces(sessions, user.user_id, limit, offset)
+    found, following = await list_workspaces(sessions, user.user_id, limit, cursor)
     counts = await unread_counts(sessions, user.user_id, [w.id for w in found])
     profile = await get_own_profile(sessions, user.user_id)
     last_active = profile.last_active_workspace_id if profile is not None else None
     response.headers["Cache-Control"] = NO_STORE
     return MyWorkspaceListResponse(
-        items=[
+        data=[
             MyWorkspace(
                 id=w.id,
                 type=w.type,
@@ -240,5 +240,5 @@ async def my_workspaces(
             )
             for w in found
         ],
-        next_offset=next_offset,
+        next_cursor=following,
     )

@@ -133,7 +133,7 @@ async def test_my_workspaces_have_role_unread_count_and_last_active(api: Api, te
     await api.ok("PATCH", f"{team.path}/members/{team.member.id}", team.owner, {"role": "viewer"})
     await api.ok("PUT", "/me/active-workspace", team.member, {"workspace_id": team.ws})
     body = await api.ok("GET", "/me/workspaces", team.member)
-    by_type = {w["type"]: w for w in body["items"]}
+    by_type = {w["type"]: w for w in body["data"]}
     assert set(by_type) == {"personal", "organization"}
     shared = by_type["organization"]
     assert (shared["id"], shared["role"], shared["last_active"]) == (team.ws, "viewer", True)
@@ -143,18 +143,20 @@ async def test_my_workspaces_have_role_unread_count_and_last_active(api: Api, te
     assert by_type["personal"]["last_active"] is False
     assert by_type["personal"]["unread_count"] == 0
     # Another person's view of the same workspace counts only their own.
-    owner_view = {w["id"]: w for w in (await api.ok("GET", "/me/workspaces", team.owner))["items"]}
+    owner_view = {w["id"]: w for w in (await api.ok("GET", "/me/workspaces", team.owner))["data"]}
     assert owner_view[team.ws]["role"] == "owner"
     outsider = await api.ok("GET", "/me/workspaces", team.outsider)
-    assert team.ws not in {w["id"] for w in outsider["items"]}
+    assert team.ws not in {w["id"] for w in outsider["data"]}
 
 
 async def test_my_workspaces_pages(api: Api, team: Team) -> None:
     first = await api.ok("GET", "/me/workspaces", team.owner, limit=1)
-    assert len(first["items"]) == 1
-    assert first["next_offset"] == 1
-    second = await api.ok("GET", "/me/workspaces", team.owner, limit=1, offset=1)
-    assert [w["id"] for w in second["items"]] != [w["id"] for w in first["items"]]
+    assert len(first["data"]) == 1
+    second = await api.ok("GET", "/me/workspaces", team.owner, limit=1, cursor=first["next_cursor"])
+    assert second["next_cursor"] is None
+    every = await api.ok("GET", "/me/workspaces", team.owner)
+    assert [w["id"] for w in first["data"] + second["data"]] == [w["id"] for w in every["data"]]
+    assert first["data"][0]["type"] == "personal"
 
 
 async def test_creating_a_workspace_needs_a_verified_email(api: Api) -> None:
@@ -162,7 +164,7 @@ async def test_creating_a_workspace_needs_a_verified_email(api: Api) -> None:
     refused = await api.call("POST", "/workspaces", unverified, {"name": "Office"})
     assert codes(refused) == [(403, "email_not_verified")]
     mine = await api.ok("GET", "/me/workspaces", unverified)
-    assert [w["type"] for w in mine["items"]] == ["personal"]
+    assert [w["type"] for w in mine["data"]] == ["personal"]
 
 
 async def _register(api: Api) -> dict[str, Any]:
@@ -215,7 +217,7 @@ async def test_changing_the_password_ends_every_other_sign_in(api: Api) -> None:
     # in again records nothing).
     notes = await api.http.get(f"{API}{INBOX}", headers=fresh)
     assert notes.status_code == 200, notes.text
-    [note] = notes.json()["items"]
+    [note] = notes.json()["data"]
     assert (note["category"], note["workspace_id"]) == ("security", None)
     assert note["title"] == "Your password was changed"
 
@@ -233,7 +235,7 @@ async def test_a_wrong_current_password_changes_nothing_and_is_limited(api: Api)
     me = await api.http.get(f"{API}/me", headers=headers)
     assert me.status_code == 200
     notes = await api.http.get(f"{API}{INBOX}", headers=headers)
-    assert notes.json()["items"] == []
+    assert notes.json()["data"] == []
 
 
 @pytest.mark.parametrize(

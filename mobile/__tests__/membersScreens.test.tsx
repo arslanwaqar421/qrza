@@ -64,7 +64,7 @@ function serve(workspace: Workspace, members: Member[], extra?: Handler) {
     const answer = extra?.(path, options);
     if (answer !== undefined) return answer;
     if (path === "/workspaces/w1" && !options.method) return workspace;
-    if (path === "/workspaces" && !options.method) return { items: [workspace], next_offset: null };
+    if (path === "/workspaces" && !options.method) return { data: [workspace], next_cursor: null };
     if (path === "/workspaces/w1/members" && !options.method) {
       return { data: members, next_cursor: null };
     }

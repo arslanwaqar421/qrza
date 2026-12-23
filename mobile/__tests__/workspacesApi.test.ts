@@ -27,13 +27,13 @@ const workspace: Workspace = {
 };
 
 describe("workspaces API", () => {
-  it("reads the list in one request of the largest page", async () => {
-    mockAuthorized.mockResolvedValueOnce({ items: [workspace], next_offset: null });
+  it("reads every page of the list, the largest page at a time", async () => {
+    mockAuthorized.mockResolvedValueOnce({ data: [workspace], next_cursor: null });
     const found = await listWorkspaces();
     expect(found.map((w) => w.id)).toEqual(["w1"]);
     expect(mockAuthorized).toHaveBeenCalledTimes(1);
     expect(mockAuthorized.mock.calls[0][0]).toBe("/workspaces");
-    expect(mockAuthorized.mock.calls[0][1].query).toEqual({ limit: 200 });
+    expect(mockAuthorized.mock.calls[0][1].query).toEqual({ limit: 100 });
   });
 
   it("encodes ids in paths", async () => {

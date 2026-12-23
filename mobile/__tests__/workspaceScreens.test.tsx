@@ -53,10 +53,10 @@ function serve(workspaces: Workspace[], extra?: Handler) {
   mockApi.handler = (path, options) => {
     const answer = extra?.(path, options);
     if (answer !== undefined) return answer;
-    if (path === "/workspaces" && !options.method) return { items: workspaces, next_offset: null };
+    if (path === "/workspaces" && !options.method) return { data: workspaces, next_cursor: null };
     if (path === "/me/workspaces" && !options.method) {
       return {
-        items: workspaces.map((w) => ({
+        data: workspaces.map((w) => ({
           id: w.id,
           type: w.type,
           name: w.name,
@@ -67,7 +67,7 @@ function serve(workspaces: Workspace[], extra?: Handler) {
           unread_more: false,
           last_active: false,
         })),
-        next_offset: null,
+        next_cursor: null,
       };
     }
     if (path === "/me/active-workspace" && options.method === "PUT") return null;
@@ -78,7 +78,7 @@ function serve(workspaces: Workspace[], extra?: Handler) {
       return found;
     }
     if (/^\/workspaces\/[^/]+\/groups$/.test(path) && !options.method) {
-      return { items: [], next_offset: null };
+      return { data: [], next_cursor: null };
     }
     throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
   };

@@ -257,7 +257,7 @@ async def test_outsiders_and_other_workspaces_get_404(api: Api, team: Team) -> N
 
 async def test_personal_and_archived_workspaces_refuse_offers(api: Api, team: Team) -> None:
     listed = await api.ok("GET", "/workspaces", team.owner)
-    personal = next(w for w in listed["items"] if w["type"] == "personal")
+    personal = next(w for w in listed["data"] if w["type"] == "personal")
     response = await api.call(
         "POST",
         f"/workspaces/{personal['id']}/ownership-transfers",

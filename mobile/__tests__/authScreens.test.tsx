@@ -28,7 +28,7 @@ const mockSession = (() => {
     signOut: jest.fn(async () => {}),
     signOutEverywhere: jest.fn(async () => {}),
     // The home screen lists workspaces; none here.
-    authorized: jest.fn(async () => ({ items: [], next_offset: null })),
+    authorized: jest.fn(async () => ({ data: [], next_cursor: null })),
   };
 })();
 

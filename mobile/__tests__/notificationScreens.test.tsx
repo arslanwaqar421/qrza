@@ -111,7 +111,7 @@ function serve(extra?: Handler) {
     }
     if (path === "/me/notifications/unread-count") return { count: 3, more: false };
     if (path.startsWith("/me/notifications/") && options.method === "POST") return undefined;
-    if (path === "/workspaces" && !options.method) return { items: [], next_offset: null };
+    if (path === "/workspaces" && !options.method) return { data: [], next_cursor: null };
     if (path === `/workspaces/${W}/expenses/${E}`) return { id: E, group_id: G };
     throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
   };

@@ -12,7 +12,7 @@ afterEach(cleanup);
 describe("WorkspaceList", () => {
   it("asks an unverified user to verify before creating a workspace, with a resend", async () => {
     const calls = stubFetch({
-      "GET /api/bff/workspaces?limit=200": () => Response.json({ items: [], next_offset: null }),
+      "GET /api/bff/workspaces?limit=100": () => Response.json({ data: [], next_cursor: null }),
       "POST /api/bff/workspaces": () =>
         Response.json({ code: "email_not_verified", detail: "Verify your email to create a workspace." }, { status: 403 }),
       "POST /api/session/resend-verification": () => new Response(null, { status: 202 }),
@@ -29,28 +29,32 @@ describe("WorkspaceList", () => {
 
   it("lists workspaces with role and currency", async () => {
     stubFetch({
-      "GET /api/bff/workspaces?limit=200": () =>
-        Response.json({ items: [workspace(), workspace({ id: "w2", name: "Office", role: "viewer", status: "archived" })], next_offset: null }),
+      "GET /api/bff/workspaces?limit=100": () =>
+        Response.json({ data: [workspace(), workspace({ id: "w2", name: "Office", role: "viewer", status: "archived" })], next_cursor: null }),
     });
     render(<WorkspaceList />);
     expect(await screen.findByRole("link", { name: "Flat 4" })).toBeTruthy();
     expect(screen.getByText(/Viewer · PKR · archived/)).toBeTruthy();
-    expect(screen.queryByText("Showing the first 200.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
-  it("says when only the first 200 are shown", async () => {
+  it("shows more workspaces a page at a time", async () => {
     stubFetch({
-      "GET /api/bff/workspaces?limit=200": () => Response.json({ items: [workspace()], next_offset: 200 }),
+      "GET /api/bff/workspaces?limit=100": () => Response.json({ data: [workspace()], next_cursor: "c1" }),
+      "GET /api/bff/workspaces?limit=100&cursor=c1": () =>
+        Response.json({ data: [workspace({ id: "w2", name: "Office" })], next_cursor: null }),
     });
     render(<WorkspaceList />);
-    expect(await screen.findByText("Showing the first 200.")).toBeTruthy();
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Show more" }));
+    expect(await screen.findByRole("link", { name: "Office" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
   it("creates a workspace and reloads the list", async () => {
     let created = false;
     const calls = stubFetch({
-      "GET /api/bff/workspaces?limit=200": () =>
-        Response.json({ items: created ? [workspace({ name: "Trip" })] : [], next_offset: null }),
+      "GET /api/bff/workspaces?limit=100": () =>
+        Response.json({ data: created ? [workspace({ name: "Trip" })] : [], next_cursor: null }),
       "POST /api/bff/workspaces": () => {
         created = true;
         return Response.json(workspace({ name: "Trip" }), { status: 201 });
@@ -72,7 +76,7 @@ describe("WorkspaceList", () => {
 
   it("takes the description on one line, as the API refuses line breaks there", async () => {
     stubFetch({
-      "GET /api/bff/workspaces?limit=200": () => Response.json({ items: [], next_offset: null }),
+      "GET /api/bff/workspaces?limit=100": () => Response.json({ data: [], next_cursor: null }),
     });
     render(<WorkspaceList />);
     await screen.findByText(/aren't in any workspace/);
@@ -81,7 +85,7 @@ describe("WorkspaceList", () => {
 
   it("shows the API's field errors with a refused create", async () => {
     stubFetch({
-      "GET /api/bff/workspaces?limit=200": () => Response.json({ items: [], next_offset: null }),
+      "GET /api/bff/workspaces?limit=100": () => Response.json({ data: [], next_cursor: null }),
       "POST /api/bff/workspaces": () =>
         Response.json(
           {
@@ -103,7 +107,7 @@ describe("WorkspaceList", () => {
 
   it("shows a load error in plain words", async () => {
     stubFetch({
-      "GET /api/bff/workspaces?limit=200": () => Response.json({ code: "api_unreachable" }, { status: 502 }),
+      "GET /api/bff/workspaces?limit=100": () => Response.json({ code: "api_unreachable" }, { status: 502 }),
     });
     render(<WorkspaceList />);
     expect((await screen.findByRole("alert")).textContent).toMatch(/can't be reached/);

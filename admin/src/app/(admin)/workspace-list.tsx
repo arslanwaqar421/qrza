@@ -4,14 +4,16 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { ShowMore } from "@/components/show-more";
 import { api, ApiError, describeError, resendVerification } from "@/lib/client/api";
 import { CURRENCIES } from "@/lib/client/currencies";
 import { ROLE_LABEL } from "@/lib/client/labels";
-import type { Page, Workspace } from "@/lib/client/types";
-import { useLoad } from "@/lib/client/use-load";
+import type { Workspace } from "@/lib/client/types";
+import { useCursorList } from "@/lib/client/use-cursor-list";
 
 export function WorkspaceList() {
-  const { load, reload } = useLoad<Page<Workspace>>("/workspaces?limit=200");
+  const list = useCursorList<Workspace>("/workspaces?limit=100");
+  const { load, reload, items } = list;
 
   return (
     <section className="stack">
@@ -19,11 +21,11 @@ export function WorkspaceList() {
       {load.state === "loading" && <p className="muted">Loading…</p>}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" &&
-        (load.data.items.length === 0 ? (
+        (items.length === 0 ? (
           <p className="muted">You aren&apos;t in any workspace yet. Create one below.</p>
         ) : (
           <ul className="list">
-            {load.data.items.map((workspace) => (
+            {items.map((workspace) => (
               <li key={workspace.id}>
                 <Link href={`/workspaces/${workspace.id}`}>{workspace.name}</Link>{" "}
                 <span className="muted">
@@ -34,7 +36,7 @@ export function WorkspaceList() {
             ))}
           </ul>
         ))}
-      {load.state === "ready" && load.data.next_offset !== null && <p className="muted">Showing the first 200.</p>}
+      <ShowMore list={list} />
       <CreateWorkspace onCreated={reload} />
     </section>
   );

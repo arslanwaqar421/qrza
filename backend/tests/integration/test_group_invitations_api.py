@@ -254,7 +254,7 @@ async def test_invitations_to_members_twice_or_to_bad_places_are_refused(
     assert (await api.call("POST", invitations_path(team, trip), team.member, {})).is_client_error
 
     mine = await api.ok("GET", "/workspaces", team.member)
-    (personal,) = [w for w in mine["items"] if w["type"] == "personal"]
+    (personal,) = [w for w in mine["data"] if w["type"] == "personal"]
     solo = await api.ok("POST", f"/workspaces/{personal['id']}/groups", team.member, {"name": "S"})
     refused = await api.call(
         "POST",

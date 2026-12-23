@@ -13,6 +13,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from qrza.core.paging import KeyShape, KeyValue, after_key_first_descending, after_params
+
 _COLUMNS = (
     "w.id, w.type, w.name, w.description, w.base_currency, w.settlement_policy,"
     " w.oversight_enabled, w.status, w.archived_at, w.version, w.created_at, w.updated_at,"
@@ -77,16 +79,34 @@ async def member_role(session: AsyncSession, workspace_id: uuid.UUID) -> str | N
     return str(role) if role is not None else None
 
 
-async def list_mine(session: AsyncSession, limit: int, offset: int) -> list[WorkspaceRow]:
+_SORT = ("(w.type = 'personal')", "w.created_at", "w.id")
+#: The cursor key of ``list_mine``, in ``_SORT`` order.
+LIST_KEY: KeyShape = (bool, datetime, uuid.UUID)
+
+
+def list_key(row: WorkspaceRow) -> tuple[bool, datetime, uuid.UUID]:
+    return (row.type == "personal", row.created_at, row.id)
+
+
+async def list_mine(
+    session: AsyncSession, limit: int, after: tuple[KeyValue, ...] | None = None
+) -> list[WorkspaceRow]:
+    """``limit`` of the caller's workspaces, the personal one first, then oldest
+    first, after the ``LIST_KEY`` key ``after`` when given."""
+    keyset = ""
+    params: dict[str, Any] = {"limit": limit}
+    if after is not None:
+        keyset = " AND " + after_key_first_descending(_SORT)
+        params.update(after_params(after))
     rows = await session.execute(
         text(
             f"SELECT {_COLUMNS} FROM workspaces w"  # noqa: S608 - fixed column list
             " JOIN workspace_members m ON m.workspace_id = w.id"
-            " WHERE m.user_id = app.current_user_id() AND m.status = 'active'"
+            f" WHERE m.user_id = app.current_user_id() AND m.status = 'active'{keyset}"
             " ORDER BY w.type = 'personal' DESC, w.created_at, w.id"
-            " LIMIT :limit OFFSET :offset"
+            " LIMIT :limit"
         ),
-        {"limit": limit, "offset": offset},
+        params,
     )
     return [_workspace(row) for row in rows]
 

@@ -15,7 +15,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.db import TenantContext, db_message, sqlstate, tenant_session
-from qrza.core.paging import split_page
+from qrza.core.paging import cursor_page, read_cursor
 from qrza.modules.tenancy.domain.errors import (
     CurrencyLockedError,
     PersonalWorkspaceError,
@@ -54,13 +54,15 @@ def translated() -> Iterator[None]:
 
 
 async def list_workspaces(
-    sessions: Sessions, user_id: uuid.UUID, limit: int, offset: int = 0
-) -> tuple[list[Workspace], int | None]:
+    sessions: Sessions, user_id: uuid.UUID, limit: int, cursor: str | None = None
+) -> tuple[list[Workspace], str | None]:
     """The workspaces the user is an active member of, archived ones too, one page
-    of them, and the offset of the next page if there is one."""
+    of them, and the next page's cursor if there is one. A cursor this list did
+    not give out is a 400."""
+    after = read_cursor(cursor, repo.LIST_KEY)
     async with tenant_session(sessions, TenantContext(user_id=user_id)) as session:
-        rows = await repo.list_mine(session, limit + 1, offset)
-    page, following = split_page(rows, limit, offset)
+        rows = await repo.list_mine(session, limit + 1, after)
+    page, following = cursor_page(rows, limit, repo.list_key)
     return [_workspace(row) for row in page], following
 
 

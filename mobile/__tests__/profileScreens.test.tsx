@@ -195,11 +195,11 @@ describe("workspace switcher", () => {
     mockApi.handler = (path, options) => {
       if (path === "/me/workspaces" && !options.method) {
         return {
-          items: [
+          data: [
             myWorkspace({ unread_count: 3, last_active: true }),
             myWorkspace({ id: "w2", name: "Family", role: "viewer", unread_more: true }),
           ],
-          next_offset: null,
+          next_cursor: null,
         };
       }
       if (path === "/notifications/unread-count") return { count: 0, more: false };
@@ -229,7 +229,7 @@ describe("workspace switcher", () => {
   it("keeps the welcome and says so when recording it fails", async () => {
     mockState.user.onboarding_completed_at = null;
     mockApi.handler = (path, options) => {
-      if (path === "/me/workspaces") return { items: [], next_offset: null };
+      if (path === "/me/workspaces") return { data: [], next_cursor: null };
       if (path === "/notifications/unread-count") return { count: 0, more: false };
       if (path === "/me/onboarding/complete") throw new ApiError(503, "service_unavailable", null);
       throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
@@ -257,7 +257,7 @@ describe("workspace switcher", () => {
 describe("first run", () => {
   function serveHome() {
     mockApi.handler = (path, options) => {
-      if (path === "/me/workspaces") return { items: [], next_offset: null };
+      if (path === "/me/workspaces") return { data: [], next_cursor: null };
       if (path === "/notifications/unread-count") return { count: 0, more: false };
       if (path === "/me/onboarding/complete" && options.method === "POST") return undefined;
       throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);

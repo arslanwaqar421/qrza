@@ -4,7 +4,7 @@
  */
 
 import { session } from "../auth/session";
-import { allOffsetPages } from "./paging";
+import { allPages } from "./paging";
 import type { Locale, Profile } from "./types";
 import type { Role } from "./workspaces";
 
@@ -75,7 +75,7 @@ export async function finishOnboarding(): Promise<void> {
 
 /** Every workspace of the person's, with unread counts, in the API's order. */
 export function listMyWorkspaces(signal?: AbortSignal): Promise<MyWorkspace[]> {
-  return allOffsetPages<MyWorkspace>("/me/workspaces", signal);
+  return allPages<MyWorkspace>("/me/workspaces", signal);
 }
 
 /**

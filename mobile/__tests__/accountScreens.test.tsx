@@ -27,7 +27,7 @@ const mockSession = (() => {
     signIn: jest.fn(async () => {}),
     register: jest.fn(async () => {}),
     signOut: jest.fn(async () => {}),
-    authorized: jest.fn(async () => ({ items: [], next_offset: null })),
+    authorized: jest.fn(async () => ({ data: [], next_cursor: null })),
   };
 })();
 
