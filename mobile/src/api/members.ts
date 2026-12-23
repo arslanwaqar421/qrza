@@ -51,6 +51,22 @@ export async function listMembers(workspaceId: string, signal?: AbortSignal): Pr
   return members.filter((member) => member.status === "active");
 }
 
+/** One person in the people picker (GET {ws}/directory): active members only. */
+export type DirectoryEntry = { id: string; display_name: string; role: Role };
+
+/** The API's longest name search; a display name is at most 80 characters. */
+export const DIRECTORY_SEARCH_MAX = 80;
+
+/** The workspace's people picker; `search` matches part of a name. */
+export function listDirectory(
+  workspaceId: string,
+  search?: string,
+  signal?: AbortSignal,
+): Promise<DirectoryEntry[]> {
+  const q = search?.trim() || undefined;
+  return allPages<DirectoryEntry>(`${base(workspaceId)}/directory`, signal, { q });
+}
+
 export function changeMemberRole(
   workspaceId: string,
   userId: string,

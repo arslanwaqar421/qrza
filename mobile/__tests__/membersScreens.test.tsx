@@ -47,6 +47,7 @@ function workspaceAs(role: Role, extra: Partial<Workspace> = {}): Workspace {
     created_at: "2026-12-18T00:00:00Z",
     updated_at: "2026-12-18T00:00:00Z",
     role,
+    currency_locked: false,
     ...extra,
   };
 }

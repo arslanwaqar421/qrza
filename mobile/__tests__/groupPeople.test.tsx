@@ -50,6 +50,7 @@ function workspaceAs(role: Role): Workspace {
     created_at: "2026-12-18T00:00:00Z",
     updated_at: "2026-12-18T00:00:00Z",
     role,
+    currency_locked: false,
   };
 }
 
@@ -99,12 +100,12 @@ function serve(group: Group, extra?: Handler, role: Role = "member") {
       if (path === "/workspaces/w1/groups/g1/balances") return balances;
       if (path === "/workspaces/w1/groups/g1/expenses") return { items: [], next_offset: null };
       if (path === "/workspaces/w1/settlements") return { items: [], next_offset: null };
-      if (path === "/workspaces/w1/members") {
+      if (path === "/workspaces/w1/directory") {
         return {
           items: [
-            { id: "u1", display_name: "Ayesha", role: "owner", status: "active" },
-            { id: "u3", display_name: "Sana", role: "member", status: "active" },
-            { id: "u4", display_name: "Omar", role: "viewer", status: "active" },
+            { id: "u1", display_name: "Ayesha", role: "owner" },
+            { id: "u3", display_name: "Sana", role: "member" },
+            { id: "u4", display_name: "Omar", role: "viewer" },
           ],
           next_offset: null,
         };
@@ -258,6 +259,36 @@ describe("group people and balances", () => {
 });
 
 describe("adding people", () => {
+  it("searches the workspace directory by name", async () => {
+    let answer: (page: unknown) => void = () => {};
+    const nobody = new Promise((resolve) => {
+      answer = resolve;
+    });
+    serve(trip, (path, options) => {
+      if (path === "/workspaces/w1/directory" && options.query?.q === "zara") {
+        return { items: [{ id: "u9", display_name: "Zara", role: "viewer" }], next_offset: null };
+      }
+      if (path === "/workspaces/w1/directory" && options.query?.q === "nobody") return nobody;
+      return undefined;
+    });
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/add-people" });
+    const search = await screen.findByLabelText("Find a member");
+    await fireEvent.changeText(search, " zara ");
+    await fireEvent(search, "submitEditing");
+    expect(await screen.findByText("Zara")).toBeTruthy();
+    expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/directory", {
+      query: { q: "zara", limit: 200 },
+      signal: expect.anything(),
+    });
+    await fireEvent.changeText(search, "nobody");
+    await fireEvent(search, "submitEditing");
+    expect(await screen.findByText("Searching…")).toBeTruthy();
+    expect(screen.getByText("Zara")).toBeTruthy();
+    await act(async () => answer({ items: [], next_offset: null }));
+    expect(await screen.findByText("No one else matches that name.")).toBeTruthy();
+    expect(screen.queryByText("Searching…")).toBeNull();
+  });
+
   it("offers only workspace members not yet in the group, and adds one", async () => {
     serve(trip, (path, options) =>
       path === "/workspaces/w1/groups/g1/participants" && options.method === "POST"
@@ -294,7 +325,7 @@ describe("adding people", () => {
     expect(
       await screen.findByText("The group is archived, so no one can be added."),
     ).toBeTruthy();
-    expect(requested("/workspaces/w1/members")).toBe(false);
+    expect(requested("/workspaces/w1/directory")).toBe(false);
     expect(requested("/workspaces/w1/groups/g1/participants")).toBe(false);
   });
 
@@ -314,6 +345,6 @@ describe("adding people", () => {
     serve({ ...trip, is_manager: false });
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/add-people" });
     expect(await screen.findByText("Only the group's managers can add people.")).toBeTruthy();
-    expect(requested("/workspaces/w1/members")).toBe(false);
+    expect(requested("/workspaces/w1/directory")).toBe(false);
   });
 });
