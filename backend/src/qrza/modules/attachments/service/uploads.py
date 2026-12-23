@@ -37,6 +37,7 @@ from anyio import to_thread
 from celery import Celery
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from qrza.core.antivirus import Scanner
 from qrza.core.db import TenantContext, tenant_session
 from qrza.core.logging import get_logger
 from qrza.core.storage import ObjectStorage, PresignedPost, StorageError
@@ -232,12 +233,14 @@ async def check_upload(
     request: CheckRequest,
     *,
     attempts: DecodeAttempts,
+    scanner: Scanner | None,
 ) -> str | None:
     """The worker's check of one uploaded file, as its uploader. Returns the new
     status, or None when there was nothing to check (not found, or not
     uploaded: checked already, or never completed) or the verdict could not be
-    recorded (the uploader may no longer upload there). ``StorageError`` is
-    raised for the caller to retry; the file then stays uploaded.
+    recorded (the uploader may no longer upload there). ``StorageError`` and
+    ``ScanUnavailableError`` are raised for the caller to retry; the file then
+    stays uploaded. ``scanner`` None (local and test only) skips the virus scan.
 
     The whole check runs in one transaction holding the file's check lock, so a
     second check of the same file waits, then finds it checked and does nothing."""
@@ -248,7 +251,7 @@ async def check_upload(
         if row is None or row.status != "uploaded":
             return None
         allowed = await repo.caller_role(session) in _UPLOADERS
-        facts, sha256 = await _inspect(storage, attempts, row, allowed=allowed)
+        facts, sha256 = await _inspect(storage, attempts, scanner, row, allowed=allowed)
         if sha256 is not None and not await _within_quota(session, row, facts.size):
             log.warning("file_over_quota", file_id=str(row.id))
             await _refuse(storage, upload_key(row.object_key), row.object_key)
@@ -311,7 +314,12 @@ def _recorded(size: int | None) -> int | None:
 
 
 async def _inspect(
-    storage: ObjectStorage, attempts: DecodeAttempts, row: repo.FileRow, *, allowed: bool
+    storage: ObjectStorage,
+    attempts: DecodeAttempts,
+    scanner: Scanner | None,
+    row: repo.FileRow,
+    *,
+    allowed: bool,
 ) -> tuple[StoredFacts, bytes | None]:
     """Look at the uploaded object and decide. Unless the uploader may still
     upload, nothing is read. The posted object's size and type are read first,
@@ -319,8 +327,9 @@ async def _inspect(
     is copied (only if its ETag is still the one read) to the file's own key,
     which only the server writes, and that copy is checked: what is checked is
     exactly what is served, whatever happens under ``uploads/``. A copy that
-    passes is then re-encoded (``clean_image``: no EXIF, GPS or other metadata)
-    and written back over itself with its thumbnail, so only clean bytes are
+    passes is scanned for viruses (anything found quarantines it), then
+    re-encoded (``clean_image``: no EXIF, GPS or other metadata) and written
+    back over itself with its thumbnail, so only clean bytes are
     ever served; the SHA-256 of those bytes is returned (None: refused), and
     ``size`` becomes the clean copy's, which may be larger than declared (at most
     10 MB; the caller checks the quota) and is what is recorded and counted. Its
@@ -357,7 +366,8 @@ async def _inspect(
             data = await _off_loop(lambda: storage.read_prefix(target, size))
             # Re-encoding can grow a file; the clean copy is held to the file
             # limit here and to the workspace quota once its size is known.
-            clean = await _decode_once(attempts, row, data, MAX_FILE_BYTES)
+            if not await _infected(scanner, row, data):
+                clean = await _decode_once(attempts, row, data, MAX_FILE_BYTES)
         if clean is None:
             await _refuse(storage, source, target)
             return facts, None
@@ -371,6 +381,18 @@ async def _inspect(
             await _off_loop(lambda: storage.delete(thumbnail_key(target)))
         raise
     return replace(facts, size=len(clean.data)), clean.sha256
+
+
+async def _infected(scanner: Scanner | None, row: repo.FileRow, data: bytes) -> bool:
+    """Whether the scanner found something in the file's bytes (its name is
+    logged, never the bytes)."""
+    if scanner is None:
+        log.warning("file_not_scanned", file_id=str(row.id))
+        return False
+    found = await _off_loop(lambda: scanner.scan(data))
+    if found is not None:
+        log.warning("file_infected", file_id=str(row.id), signature=found)
+    return found is not None
 
 
 async def _decode_once(

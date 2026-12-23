@@ -23,6 +23,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from qrza.core.antivirus import ClamdScanner, ScanUnavailableError
 from qrza.core.cleanup import CLEANUP_EVERY_SECONDS, CLEANUP_QUEUE, CLEANUP_TASK, clean_up
 from qrza.core.config import get_settings
 from qrza.core.db import (
@@ -338,6 +339,7 @@ CHECK_TIME_LIMIT = 75
 CHECK_RETRYABLE: tuple[type[BaseException], ...] = (
     StorageError,
     RedisError,  # the decode mark: no decode without it
+    ScanUnavailableError,  # no verdict: never let through unscanned
     OperationalError,
     InterfaceError,
     OSError,
@@ -412,6 +414,7 @@ async def _check(request: CheckRequest) -> None:
             S3ObjectStorage.from_settings(settings),
             request,
             attempts=RedisDecodeAttempts(),
+            scanner=ClamdScanner.from_settings(settings),
         )
     finally:
         await engine.dispose()

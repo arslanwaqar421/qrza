@@ -79,8 +79,14 @@ defaults to `local`. Staging and production also need, among others:
   reverse proxy in front of RustFS should add `X-Content-Type-Options: nosniff`
   to every response, so browsers never guess a download's type. Clients
   upload under `uploads/` and the worker copies each file out of there before
-  checking it. A file that passes is re-encoded with Pillow, which drops EXIF
-  (GPS included) and all other metadata. The clean copy is what is served. Its
+  checking it. A file whose type checks out is then scanned by ClamAV (the
+  `clamav` service, `QRZA_CLAMAV_HOST`). Staging and production refuse to
+  start any process (API, workers, beat) without `QRZA_CLAMAV_HOST`, because
+  the settings check is global, so set it everywhere even though only the
+  worker connects to it. Anything ClamAV finds quarantines the file. If
+  ClamAV does not answer, the check is retried
+  and the file stays unserved. A file that passes is re-encoded with Pillow,
+  which drops EXIF (GPS included) and all other metadata. The clean copy is what is served. Its
   SHA-256 is stored in `files.sha256`, and a 512 px thumbnail is written under
   `thumbs/`. The clean copy may be a little larger than the upload; its size is
   what is recorded and counted, and a file that then puts the workspace over

@@ -33,6 +33,7 @@ DEPLOYED_SERVICES = {
     "s3_secret_key": "s3-secret-from-env",
     "s3_public_url": "https://files.qrza.example",
     "smtp_host": "smtp.mail.example",
+    "clamav_host": "clamav",
     "smtp_from": "QRZA <no-reply@qrza.example>",
     "app_base_url": "https://app.qrza.example",
     # Not real keys: fixed test bytes, base64.
@@ -60,6 +61,9 @@ def _no_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "QRZA_JWT_PREVIOUS_PUBLIC_KEY",
         "QRZA_JWT_PREVIOUS_PUBLIC_KEY_EXPIRES_AT",
         "QRZA_SMTP_HOST",
+        "QRZA_CLAMAV_HOST",
+        "QRZA_CLAMAV_PORT",
+        "QRZA_CLAMAV_TIMEOUT_SECONDS",
         "QRZA_SMTP_PORT",
         "QRZA_SMTP_USERNAME",
         "QRZA_SMTP_PASSWORD",
@@ -632,3 +636,18 @@ def test_the_google_redirect_uri_is_a_plain_url(url: str) -> None:
 def test_the_google_client_secret_is_not_printed() -> None:
     settings = _local(**GOOGLE_WEB)
     assert "google-secret-from-env" not in repr(settings)
+
+
+@pytest.mark.parametrize("environment", [Environment.STAGING, Environment.PRODUCTION])
+@pytest.mark.parametrize("host", [None, "", "   "])
+def test_uploads_must_be_scanned_when_deployed(environment: Environment, host: str | None) -> None:
+    with pytest.raises(ValidationError, match="clamav_host is required"):
+        _deployed(environment, clamav_host=host)
+
+
+def test_scanning_is_optional_locally_and_the_host_is_one_line() -> None:
+    settings = _local()
+    assert (settings.clamav_host, settings.clamav_port) == (None, 3310)
+    assert _local(clamav_host=" clamav ").clamav_host == "clamav"
+    with pytest.raises(ValidationError, match="single line"):
+        _local(clamav_host="clamav\nevil")
