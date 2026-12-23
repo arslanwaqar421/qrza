@@ -24,8 +24,9 @@ export default function RootLayout() {
   const router = useRouter();
   const signedIn = state.status === "signedIn";
   useEffect(() => {
-    // Back to the group invitation that sent the person to sign in.
-    if (signedIn && pendingLinks.takeInviteResume()) router.navigate("/group-invite");
+    // Back to the invitation that sent the person to sign in.
+    const resume = signedIn ? pendingLinks.takeInviteResume() : null;
+    if (resume) router.navigate(`/${resume}`);
   }, [signedIn, router]);
   const userId = signedIn ? state.user.id : null;
   useEffect(() => {
@@ -73,10 +74,11 @@ export default function RootLayout() {
           <Stack.Screen name="sign-up" />
           <Stack.Screen name="forgot-password" options={linkScreen} />
         </Stack.Protected>
-        {/* Opened from mails, signed in or not. */}
+        {/* Opened from mails and shared links, signed in or not. */}
         <Stack.Screen name="verify-email" options={linkScreen} />
         <Stack.Screen name="reset-password" options={linkScreen} />
         <Stack.Screen name="group-invite" options={linkScreen} />
+        <Stack.Screen name="invite" options={linkScreen} />
       </Stack>
       <StatusBar style="auto" />
     </>

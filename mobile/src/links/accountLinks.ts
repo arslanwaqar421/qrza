@@ -1,7 +1,8 @@
 /**
  * Links QRZA mails open in the app: verify an email, reset a password, answer
  * a group invitation. The API builds them as {base}/verify-email#token=...,
- * {base}/reset-password#token=... and {base}/group-invite#token=...; the app
+ * {base}/reset-password#token=... and {base}/group-invite#token=...; a shared
+ * workspace invitation is {base}/invite#token=... (the apps build it). The app
  * also takes the same paths on its own scheme (qrza://verify-email#token=...).
  *
  * The token travels in the fragment, so it never reaches a web server or a
@@ -10,9 +11,12 @@
  * logs: a token in a log could be used by whoever reads it.
  */
 
-export type LinkKind = "verify-email" | "reset-password" | "group-invite";
+export type LinkKind = "verify-email" | "reset-password" | "group-invite" | "invite";
 
-export const LINK_KINDS: readonly LinkKind[] = ["verify-email", "reset-password", "group-invite"];
+export const LINK_KINDS: readonly LinkKind[] = ["verify-email", "reset-password", "group-invite", "invite"];
+
+/** Links that are invitations: answering one may need signing in first. */
+export type InviteKind = Extract<LinkKind, "group-invite" | "invite">;
 
 export type AccountLink = {
   kind: LinkKind;
@@ -24,7 +28,7 @@ export type AccountLink = {
 
 /**
  * The API's tokens are URL-safe base64 text: 20 to 128 characters for email
- * and password links, 43 for group invitations. Anything else is not a token
+ * and password links, 43 for group and workspace invitations. Anything else is not a token
  * the API ever issued, so it is not sent.
  */
 const TOKEN = /^[A-Za-z0-9_-]{20,128}$/;

@@ -43,7 +43,7 @@ describe("app links", () => {
     expect(withAppLinks(base, null)).toEqual(base);
   });
 
-  it("claims the three mail paths on the host", () => {
+  it("claims the link paths on the host and keeps the host for invitation links", () => {
     const config = withAppLinks(base, linkHost("App.Example.com"));
     expect(config.ios?.associatedDomains).toEqual(["applinks:app.example.com"]);
     const filter = config.android?.intentFilters?.[0];
@@ -52,7 +52,9 @@ describe("app links", () => {
       { scheme: "https", host: "app.example.com", path: "/verify-email" },
       { scheme: "https", host: "app.example.com", path: "/reset-password" },
       { scheme: "https", host: "app.example.com", path: "/group-invite" },
+      { scheme: "https", host: "app.example.com", path: "/invite" },
     ]);
+    expect(config.extra?.appLinkHost).toBe("app.example.com");
   });
 
   it.each(["https://app.example.com", "app.example.com/x", "*.example.com", "localhost", "a b.com"])(
