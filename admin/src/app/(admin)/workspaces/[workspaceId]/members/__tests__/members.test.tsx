@@ -63,8 +63,10 @@ describe("members page", () => {
     });
     renderAs(workspace());
     await userEvent.setup().click(await screen.findByRole("button", { name: "Show more" }));
-    expect(await screen.findByText(MEMBERS[1].display_name)).toBeTruthy();
+    expect(await screen.findByRole("cell", { name: MEMBERS[1].display_name })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+    // The ownership offer reads every page, not just those shown.
+    expect(screen.getByRole("option", { name: MEMBERS[1].display_name })).toBeTruthy();
   });
 
   it("shows an Admin only what they may change", async () => {
@@ -100,6 +102,7 @@ describe("members page", () => {
         <MembersPage />
       </WorkspaceContext.Provider>,
     );
-    await waitFor(() => expect(calls.filter((c) => c.key === LIST)).toHaveLength(2));
+    // The list again, and every member for the Owner's ownership offer.
+    await waitFor(() => expect(calls.filter((c) => c.key === LIST)).toHaveLength(3));
   });
 });

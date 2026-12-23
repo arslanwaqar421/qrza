@@ -6,7 +6,7 @@ import { ErrorText } from "@/components/error-text";
 import { api, ApiError } from "@/lib/client/api";
 import { canAcceptOwnership, canOfferOwnership, mayBeOfferedOwnership } from "@/lib/client/permissions";
 import { useAccount } from "@/lib/client/session";
-import type { CursorPage, Member, OwnershipTransfer, PendingTransfer, TransferPerson } from "@/lib/client/types";
+import type { Member, OwnershipTransfer, PendingTransfer, TransferPerson } from "@/lib/client/types";
 import { useLoad, type Load } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
@@ -30,11 +30,11 @@ function offerGone(error: unknown): boolean {
 /**
  * The Owner's side of an ownership transfer (backend membership transfers): offer
  * ownership to another active member, or cancel the pending offer. Accepting is
- * the target's step (OwnershipOfferNotice). ``members`` is the members page's
- * read of the member list; each new answer to it reads the pending offer again,
+ * the target's step (OwnershipOfferNotice). ``members`` is every active and
+ * former member (``useAllPages``); each new answer to it reads the pending offer again,
  * since removing the member it was made to ends it.
  */
-export function OwnershipOffer({ members, membersRead }: { members: Load<CursorPage<Member>>; membersRead: number }) {
+export function OwnershipOffer({ members, membersRead }: { members: Load<Member[]>; membersRead: number }) {
   const { workspace } = useWorkspace();
   const account = useAccount();
   const shown = workspace.type === "organization" && workspace.role === "owner";
@@ -86,7 +86,7 @@ export function OwnershipOffer({ members, membersRead }: { members: Load<CursorP
   };
 
   const others =
-    members.state === "ready" ? members.data.data.filter((m) => m.status === "active" && m.id !== account.id) : null;
+    members.state === "ready" ? members.data.filter((m) => m.status === "active" && m.id !== account.id) : null;
 
   return (
     <section className="stack card" aria-label="Transfer ownership">

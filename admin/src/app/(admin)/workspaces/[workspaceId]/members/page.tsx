@@ -5,6 +5,7 @@ import { useState } from "react";
 
 import { ErrorText } from "@/components/error-text";
 import { ShowMore } from "@/components/show-more";
+import { useAllPages } from "@/lib/client/all-pages";
 import { api } from "@/lib/client/api";
 import { ROLE_LABEL } from "@/lib/client/labels";
 import { canLeaveWorkspace, canRemoveMember, grantableRoles } from "@/lib/client/permissions";
@@ -20,7 +21,15 @@ export default function MembersPage() {
   const account = useAccount();
   // Read again when the user's role changes (accepting ownership changes two roles).
   const list = useCursorList<Member>(`/workspaces/${workspace.id}/members?limit=100`, workspace.role);
-  const { load, reload, answers, items } = list;
+  const { load, items } = list;
+  // Every member, for the ownership offer's choice of new owner (only an
+  // organization's Owner sees the offer).
+  const offering = workspace.type === "organization" && workspace.role === "owner";
+  const everyone = useAllPages<Member>(offering ? `/workspaces/${workspace.id}/members` : null, workspace.role);
+  const reload = () => {
+    list.reload();
+    everyone.reload();
+  };
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -118,7 +127,7 @@ export default function MembersPage() {
         </table>
       )}
       <ShowMore list={list} />
-      <OwnershipOffer members={load} membersRead={answers} />
+      <OwnershipOffer members={everyone.load} membersRead={everyone.answers} />
       {canLeaveWorkspace(workspace) && <LeaveWorkspace />}
     </section>
   );

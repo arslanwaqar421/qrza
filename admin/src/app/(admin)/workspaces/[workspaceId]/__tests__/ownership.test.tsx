@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
-import type { CursorPage, Member, OwnershipTransfer, Workspace } from "@/lib/client/types";
+import type { Member, OwnershipTransfer, Workspace } from "@/lib/client/types";
 import type { Load } from "@/lib/client/use-load";
 import { WorkspaceContext } from "@/lib/client/workspace";
 
@@ -40,11 +40,11 @@ function transfer(overrides: Partial<OwnershipTransfer> = {}): OwnershipTransfer
   };
 }
 
-function ready(items: Member[] = MEMBERS): Load<CursorPage<Member>> {
-  return { state: "ready", data: { data: items, next_cursor: null } };
+function ready(items: Member[] = MEMBERS): Load<Member[]> {
+  return { state: "ready", data: items };
 }
 
-function offer(ws: Workspace, members: Load<CursorPage<Member>>, read: number) {
+function offer(ws: Workspace, members: Load<Member[]>, read: number) {
   return (
     <WorkspaceContext.Provider value={{ workspace: ws, reload: vi.fn() }}>
       <OwnershipOffer members={members} membersRead={read} />
@@ -52,7 +52,7 @@ function offer(ws: Workspace, members: Load<CursorPage<Member>>, read: number) {
   );
 }
 
-function renderOffer(ws: Workspace, members: Load<CursorPage<Member>> = ready()) {
+function renderOffer(ws: Workspace, members: Load<Member[]> = ready()) {
   return render(offer(ws, members, 1));
 }
 
