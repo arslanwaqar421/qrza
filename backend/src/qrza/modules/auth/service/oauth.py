@@ -6,10 +6,16 @@ and send both; the nonce is single use and lives 10 minutes. The admin web gets
 a Google URL from ``start_web_sign_in``; its state, nonce and PKCE verifier are
 kept for 10 minutes and taken back once by ``finish_web_sign_in``. Redis holds
 only a SHA-256 of each nonce and state in its keys.
+
+The state and code travel in the redirect URL, where history, proxy logs or an
+extension may see them, so they alone never sign anyone in: the web sign-in also
+hands back a random browser binding, never in a URL, of which Redis keeps only
+the SHA-256. The callback needs it; a missing or wrong one uses up the state.
 """
 
 import base64
 import hashlib
+import hmac
 import json
 import secrets
 import unicodedata
@@ -100,17 +106,24 @@ async def sign_in_with_id_token(
     return await accounts.sign_in_with_provider(sessions, keys, _provider_account(account), client)
 
 
-async def start_web_sign_in(redis: Redis, google: GoogleSignIn) -> str:
-    """Keep a new state, nonce and PKCE verifier; the Google URL to send the browser to."""
+def _binding_hash(binding: str) -> str:
+    return hashlib.sha256(binding.encode()).hexdigest()
+
+
+async def start_web_sign_in(redis: Redis, google: GoogleSignIn) -> tuple[str, str]:
+    """Keep a new state, nonce, PKCE verifier and the hash of a new browser
+    binding; the Google URL to send the browser to, and the binding (for the
+    caller to keep outside any URL)."""
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(64)
+    binding = secrets.token_urlsafe(32)
     challenge = (
         base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     )
-    saved = json.dumps({"nonce": nonce, "verifier": verifier})
+    saved = json.dumps({"nonce": nonce, "verifier": verifier, "binding": _binding_hash(binding)})
     await _put(redis, _key(_STATE_KEY, state), saved, STATE_TTL)
-    return google.authorize_url(state=state, nonce=nonce, code_challenge=challenge)
+    return google.authorize_url(state=state, nonce=nonce, code_challenge=challenge), binding
 
 
 async def finish_web_sign_in(
@@ -121,14 +134,19 @@ async def finish_web_sign_in(
     *,
     code: str,
     state: str,
+    binding: str | None,
     client: accounts.ClientInfo,
 ) -> tuple[SignedIn, bool]:
-    """Use up the state, exchange the code with its verifier, check the ID token's
-    nonce, then sign in."""
+    """Use up the state, check the browser binding against it, exchange the code
+    with its verifier, check the ID token's nonce, then sign in."""
     saved = await _take(redis, _key(_STATE_KEY, state))
     if saved is None:
         raise InvalidIdTokenError
     values = json.loads(saved)
+    if binding is None or not hmac.compare_digest(
+        _binding_hash(binding).encode(), str(values["binding"]).encode()
+    ):
+        raise InvalidIdTokenError
     account = await google.account_from_code(
         code, verifier=values["verifier"], nonce=values["nonce"]
     )

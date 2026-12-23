@@ -228,48 +228,92 @@ async def test_only_configured_providers_answer(api: Api) -> None:
     assert (await api.http.get("/api/v1/auth/oauth/google/authorize")).status_code == 404
 
 
-async def test_the_web_flow_signs_in_with_pkce_and_a_single_use_state(api: Api) -> None:
+CALLBACK = "/api/v1/auth/oauth/google/callback"
+BINDING = "X-OAuth-Binding"
+
+
+@dataclass
+class WebStart:
+    state: str
+    nonce: str
+    binding: str
+
+
+async def start_web(api: Api, *, email: str | None = None, nonce: str | None = None) -> WebStart:
+    """Start the web flow, and have Google answer a token for its nonce (or ``nonce``)."""
+    start = await api.http.get("/api/v1/auth/oauth/google/authorize")
+    assert start.status_code == 302
+    query = parse_qs(urlsplit(start.headers["location"]).query)
+    api.exchange.challenge = query["code_challenge"][0]
+    api.exchange.token = api.keys.id_token(
+        aud=WEB_CLIENT_ID,
+        nonce=nonce or query["nonce"][0],
+        sub=new_subject(),
+        email=email or new_email(),
+    )
+    return WebStart(query["state"][0], query["nonce"][0], start.headers[BINDING])
+
+
+async def test_the_web_flow_signs_in_with_pkce_a_binding_and_a_single_use_state(
+    api: Api,
+) -> None:
     start = await api.http.get("/api/v1/auth/oauth/google/authorize")
     assert start.status_code == 302
     assert start.headers["cache-control"] == "no-store"
-    query = parse_qs(urlsplit(start.headers["location"]).query)
+    location = start.headers["location"]
+    query = parse_qs(urlsplit(location).query)
     assert query["client_id"] == [WEB_CLIENT_ID]
     assert query["redirect_uri"] == [REDIRECT]
     assert query["code_challenge_method"] == ["S256"]
+    binding = start.headers[BINDING]
+    assert len(binding) >= 43
+    assert binding not in location
     (state,) = query["state"]
-    (nonce,) = query["nonce"]
     api.exchange.challenge = query["code_challenge"][0]
     email = new_email()
     api.exchange.token = api.keys.id_token(
-        aud=WEB_CLIENT_ID, nonce=nonce, sub=new_subject(), email=email
+        aud=WEB_CLIENT_ID, nonce=query["nonce"][0], sub=new_subject(), email=email
     )
 
     callback = {"code": "4/the-code", "state": state}
-    done = await api.http.get("/api/v1/auth/oauth/google/callback", params=callback)
+    done = await api.http.get(CALLBACK, params=callback, headers={BINDING: binding})
     assert done.status_code == 201, done.text
     assert done.headers["cache-control"] == "no-store"
     assert done.json()["user"]["email"] == email
+    assert binding not in str(done.request.url)
 
-    again = await api.http.get("/api/v1/auth/oauth/google/callback", params=callback)
+    again = await api.http.get(CALLBACK, params=callback, headers={BINDING: binding})
     assert again.status_code == 401
     assert len(api.exchange.verifiers) == 1
 
     unknown = await api.http.get(
-        "/api/v1/auth/oauth/google/callback", params={"code": "c", "state": "s" * 43}
+        CALLBACK, params={"code": "c", "state": "s" * 43}, headers={BINDING: binding}
     )
     assert unknown.status_code == 401
 
 
+@pytest.mark.parametrize("given", ["missing", "wrong", "another state's"])
+async def test_the_callback_needs_the_binding_of_its_own_state(api: Api, given: str) -> None:
+    """Whoever holds a leaked redirect URL (state and code) cannot redeem it; the
+    attempt uses up the state, so the real sign-in cannot be raced either."""
+    other = await start_web(api)
+    web = await start_web(api)
+    bindings = {"missing": None, "wrong": "w" * 43, "another state's": other.binding}
+    headers = {} if bindings[given] is None else {BINDING: bindings[given]}
+    callback = {"code": "4/the-code", "state": web.state}
+    refused = await api.http.get(CALLBACK, params=callback, headers=headers)
+    assert refused.status_code == 401
+    assert refused.json()["code"] == "oauth_failed"
+    assert api.exchange.verifiers == []  # never exchanged
+
+    late = await api.http.get(CALLBACK, params=callback, headers={BINDING: web.binding})
+    assert late.status_code == 401
+
+
 async def test_the_web_flow_refuses_a_token_for_another_nonce(api: Api) -> None:
-    start = await api.http.get("/api/v1/auth/oauth/google/authorize")
-    query = parse_qs(urlsplit(start.headers["location"]).query)
-    api.exchange.challenge = query["code_challenge"][0]
-    api.exchange.token = api.keys.id_token(
-        aud=WEB_CLIENT_ID, nonce="z" * 43, sub=new_subject(), email=new_email()
-    )
+    web = await start_web(api, nonce="z" * 43)
     response = await api.http.get(
-        "/api/v1/auth/oauth/google/callback",
-        params={"code": "c", "state": query["state"][0]},
+        CALLBACK, params={"code": "c", "state": web.state}, headers={BINDING: web.binding}
     )
     assert response.status_code == 401
 

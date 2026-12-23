@@ -112,7 +112,9 @@ defaults to `local`. Staging and production also need, among others:
 - Google sign-in (off when unset): `QRZA_GOOGLE_CLIENT_IDS`, the OAuth client
   IDs (comma separated) whose ID tokens the apps may send. For the admin web's
   code flow, `QRZA_GOOGLE_WEB_CLIENT_ID`, `QRZA_GOOGLE_WEB_CLIENT_SECRET` and
-  `QRZA_GOOGLE_WEB_REDIRECT_URI` (https when deployed), all three or none. The
+  `QRZA_GOOGLE_WEB_REDIRECT_URI` (https when deployed), all three or none; the
+  admin's server passes the `X-OAuth-Binding` header from the start to the
+  callback (docs/decisions.md). The
   API fetches Google's public keys from `https://www.googleapis.com` and
   exchanges codes at `https://oauth2.googleapis.com`.
 

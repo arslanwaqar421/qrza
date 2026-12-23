@@ -24,14 +24,26 @@ trust the provider's answer (token, nonce, state or code) gets the same 401. A
 verified Google email that already has an account gets 409
 ``account_exists_link_required``, never a silent merge. The admin web's callback
 is called by its server, which keeps the tokens in its own cookies, so it answers
-the token pair like the app's sign-in (docs/decisions.md).
+the token pair like the app's sign-in. The start answers a browser binding in the
+``X-OAuth-Binding`` header, never in a URL, and the callback needs it back in the
+same header: the state and code in a leaked redirect URL sign nobody in
+(docs/decisions.md).
 """
 
 from collections.abc import Awaitable
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    Header,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from fastapi.responses import JSONResponse, RedirectResponse
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -112,6 +124,9 @@ PASSWORD_CHANGE_PER_USER_HOURLY = 20
 # Google sign-in, per IP: asking for a nonce, signing in with an ID token, and
 # the web's start and finish, each.
 OAUTH_PER_IP = 30
+# The browser binding of the admin web's Google sign-in: answered by the start,
+# sent back to the callback (by the admin's server, which keeps it in a cookie).
+OAUTH_BINDING_HEADER = "X-OAuth-Binding"
 # Clients and proxies may keep the JWK Set this long (seconds); a rotation keeps
 # the previous key verifying far longer than this.
 JWKS_MAX_AGE = 300
@@ -367,10 +382,14 @@ async def oauth_authorize(*, provider: str, request: Request, ip: ClientIp) -> R
     redis = _redis(request)
     await enforce(redis, [RateRule("oauth_authorize:ip", ip, OAUTH_PER_IP)])
     try:
-        url = await oauth.start_web_sign_in(redis, google)
+        url, binding = await oauth.start_web_sign_in(redis, google)
     except SignInProviderUnavailableError:
         raise _busy() from None
-    return RedirectResponse(url, status_code=status.HTTP_302_FOUND, headers=NO_STORE)
+    return RedirectResponse(
+        url,
+        status_code=status.HTTP_302_FOUND,
+        headers={**NO_STORE, OAUTH_BINDING_HEADER: binding},
+    )
 
 
 @router.get(
@@ -390,6 +409,7 @@ async def oauth_callback(
             pattern=SINGLE_USE_TOKEN_PATTERN,
         ),
     ],
+    binding: Annotated[str | None, Header(alias=OAUTH_BINDING_HEADER)] = None,
     request: Request,
     response: Response,
     sessions: Sessions,
@@ -403,7 +423,14 @@ async def oauth_callback(
     return await _provider_sign_in(
         response,
         oauth.finish_web_sign_in(
-            sessions, keys, redis, google, code=code, state=state, client=client
+            sessions,
+            keys,
+            redis,
+            google,
+            code=code,
+            state=state,
+            binding=binding,
+            client=client,
         ),
     )
 
