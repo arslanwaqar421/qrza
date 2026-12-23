@@ -124,8 +124,8 @@ async def test_a_member_sets_one_up_and_the_group_reads_it(api: Api, team: Team)
     assert seen.headers["cache-control"] == NO_STORE
     page = await api.call("GET", listing(team, group), team.owner)
     assert page.headers["cache-control"] == NO_STORE
-    assert [t["id"] for t in page.json()["items"]] == [found["id"]]
-    assert page.json()["next_offset"] is None
+    assert [t["id"] for t in page.json()["data"]] == [found["id"]]
+    assert page.json()["next_cursor"] is None
 
     # Not in the group, outside the workspace, or another workspace: not found.
     assert codes(await api.call("GET", one(team, found["id"]), team.admin)) == [
@@ -403,7 +403,17 @@ async def test_a_one_off_is_scheduled_for_one_day_and_listed_as_once(api: Api, t
     assert found["start_date"] == found["next_occurrence"] == day.isoformat()
     assert found["end_date"] is None
     page = await api.call("GET", listing(team, group), team.other)
-    assert [(t["id"], t["rule"]) for t in page.json()["items"]] == [(found["id"], "once")]
+    assert [(t["id"], t["rule"]) for t in page.json()["data"]] == [(found["id"], "once")]
+    # Oldest first, a page at a time by cursor.
+    later = await created(api, team, group, team.member, plan(tpl, "once", start=day))
+    first = await api.ok("GET", listing(team, group), team.other, limit=1)
+    rest = await api.ok(
+        "GET", listing(team, group), team.other, limit=1, cursor=first["next_cursor"]
+    )
+    assert [t["id"] for t in first["data"] + rest["data"]] == [found["id"], later["id"]]
+    assert rest["next_cursor"] is None
+    bad = await api.call("GET", listing(team, group), team.other, cursor="W10")
+    assert codes(bad) == [(400, "invalid_cursor")]
 
     refused = {
         "interval": plan(tpl, "once", interval=2, start=day),
