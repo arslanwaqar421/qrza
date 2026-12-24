@@ -3,6 +3,7 @@ import { useCallback } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import { actorName } from "../../../../api/activity";
+import { canReadAuditLog } from "../../../../api/audit";
 import { type Dashboard, getDashboard } from "../../../../api/dashboard";
 import { canCreateGroup, listGroups } from "../../../../api/groups";
 import { mayBeOfferedOwnership } from "../../../../api/ownershipTransfers";
@@ -196,6 +197,18 @@ export default function WorkspaceHome() {
                 })
               }
             />
+            {canReadAuditLog(workspace) ? (
+              <Button
+                title="Audit log"
+                variant="secondary"
+                onPress={() =>
+                  router.push({
+                    pathname: "/workspaces/[workspaceId]/audit",
+                    params: { workspaceId: workspace.id },
+                  })
+                }
+              />
+            ) : null}
             {canEditWorkspace(workspace) ? (
               <Button
                 title="Workspace settings"

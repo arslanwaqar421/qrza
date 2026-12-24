@@ -143,8 +143,9 @@ const MESSAGES = new Map<string, string>(
     payment_account_not_found:
       "We couldn't find that payment account. It may have been removed.",
     payment_account_unavailable: "This payment account can't be shown right now. Try again later.",
+    // Reports and the audit log both use this code; reports also cap the period at 366 days.
     invalid_period:
-      "Those dates don't work for a report. Use at most 366 days, ending on or after the start.",
+      "Those dates don't work. The To date must be on or after the From date, and a report covers at most 366 days.",
     report_timeout: "The report took too long. Try a shorter period.",
     file_too_large: "That image is over 10 MB. Choose a smaller one.",
     file_type_not_allowed: "Only JPEG, PNG or WEBP images can be added.",
