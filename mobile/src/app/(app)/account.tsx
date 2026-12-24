@@ -82,6 +82,12 @@ export default function Account() {
         onPress={() => router.push("/change-password")}
       />
       <Button
+        title="Google sign-in"
+        variant="secondary"
+        disabled={busy !== null}
+        onPress={() => router.push("/google-sign-in")}
+      />
+      <Button
         title="Sign out"
         variant="secondary"
         busy={busy === "signOut"}

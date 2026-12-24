@@ -129,11 +129,16 @@ const MESSAGES = new Map<string, string>(
       "You're already a member of this workspace. Ask a group manager to add you to the group.",
     invalid_current_password: "The current password is incorrect.",
     account_exists_link_required:
-      "An account with this email already exists. Sign in with your password. Linking Google to it comes later.",
+      "An account with this email already exists. Sign in with your password, then link Google from the Account screen.",
     oauth_failed: "Signing in with Google didn't work. Try again.",
     reveal_rate_limited:
       "You've seen too many full account numbers in the last hour. Try again later.",
-    reauthentication_required: "Confirm your password to see the full number.",
+    reauthentication_required: "Confirm your password to continue.",
+    identity_already_linked: "That Google account is already linked to another QRZA account.",
+    provider_already_linked: "A Google account is already linked to your account.",
+    identity_not_found: "No Google account is linked to your account.",
+    last_sign_in_method:
+      "Google is your only way to sign in. Use \"Forgot your password?\" on the sign-in screen to set a password first.",
     invalid_provider: "Choose a bank or wallet from the list.",
     invalid_iban: "Enter a valid Pakistani IBAN for the chosen bank (PK and 22 more characters).",
     invalid_account_number: "Enter a valid account number for the chosen bank or wallet.",
