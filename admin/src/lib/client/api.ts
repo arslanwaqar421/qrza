@@ -170,6 +170,34 @@ export async function changePassword(currentPassword: string, newPassword: strin
   if (!response.ok) throw await toError(response);
 }
 
+/** One of the user's signed-in sessions (GET /auth/sessions). */
+export interface DeviceSession {
+  id: string;
+  device_name: string | null;
+  platform: string | null;
+  user_agent: string | null;
+  ip_address: string | null;
+  created_at: string;
+  last_used_at: string;
+  /** True for the session this browser is using. */
+  current: boolean;
+}
+
+/** The user's live sessions, most recently used first. */
+export async function listDevices(): Promise<DeviceSession[]> {
+  const response = await send("/api/session/devices", "GET");
+  if (response.status === 401) onSignedOut();
+  if (!response.ok) throw await toError(response);
+  return ((await response.json()) as { items: DeviceSession[] }).items;
+}
+
+/** End another session of the user's. Throws ApiError (session_not_found, ...). */
+export async function signOutDevice(id: string): Promise<void> {
+  const response = await send(`/api/session/devices/${id}`, "DELETE");
+  if (response.status === 401) onSignedOut();
+  if (!response.ok) throw await toError(response);
+}
+
 /** The calls a visitor makes with no session, from a mailed link or the sign-in page. */
 export type PublicAction =
   | "verify-email"
