@@ -99,6 +99,7 @@ export function useReportExport(target: ReportExportTarget): ReportExport {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      watchingRef.current = false;
     };
   }, []);
   useFocusEffect(
@@ -122,6 +123,7 @@ export function useReportExport(target: ReportExportTarget): ReportExport {
 
   const share = useCallback(
     async (format: ExportFormat, uri: string) => {
+      if (!mounted.current) return;
       // Never open the sheet over another screen: the file waits for a tap.
       if (!watchingRef.current) {
         settle({ kind: "ready", format, uri, shared: false });

@@ -49,13 +49,22 @@ jest.mock("expo-sharing", () => ({
   shareAsync: (...args: unknown[]) => mockSharing.share(...args),
 }));
 
-const mockSignOut = { tasks: [] as (() => unknown)[] };
+const mockSignOut = {
+  tasks: [] as (() => unknown)[],
+  listeners: [] as (() => void)[],
+  status: "signedIn",
+};
 jest.mock("../src/auth/session", () => ({
   session: {
     onSignOut: (task: () => unknown) => {
       mockSignOut.tasks.push(task);
       return () => {};
     },
+    subscribe: (listener: () => void) => {
+      mockSignOut.listeners.push(listener);
+      return () => {};
+    },
+    getState: () => ({ status: mockSignOut.status }),
   },
 }));
 
@@ -65,6 +74,8 @@ beforeEach(() => {
   mockFs.created = [];
   mockSharing.available = true;
   mockSignOut.tasks = [];
+  mockSignOut.listeners = [];
+  mockSignOut.status = "signedIn";
 });
 
 describe("export files", () => {
@@ -129,6 +140,20 @@ describe("export files", () => {
     startExportCleanup();
     expect(mockSignOut.tasks).toHaveLength(1);
     mockSignOut.tasks[0]();
+    expect(mockFs.deleted).toBe(1);
+  });
+
+  it("also empties the folder when the session ends without a sign-out", () => {
+    startExportCleanup();
+    expect(mockFs.deleted).toBe(0);
+    mockSignOut.status = "signedOut";
+    mockSignOut.listeners[0]();
+    expect(mockFs.deleted).toBe(1);
+  });
+
+  it("empties a folder left from an earlier run when nobody is signed in", () => {
+    mockSignOut.status = "signedOut";
+    startExportCleanup();
     expect(mockFs.deleted).toBe(1);
   });
 });

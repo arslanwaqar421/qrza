@@ -69,7 +69,24 @@ export async function shareExport(uri: string, format: ExportFormat): Promise<Sh
  * Returns the undo, for tests.
  */
 export function startExportCleanup(): () => void {
-  return session.onSignOut(() => {
-    clearExports();
+  const quietly = () => {
+    try {
+      clearExports();
+    } catch {
+      // Ignored: signing out goes on.
+    }
+  };
+  const stopSignOut = session.onSignOut(() => {
+    quietly();
   });
+  // A session that ends without a sign-out (an expired refresh token), or a
+  // launch with nobody signed in, leaves the folder to be emptied here.
+  const stopState = session.subscribe(() => {
+    if (session.getState().status === "signedOut") quietly();
+  });
+  if (session.getState().status === "signedOut") quietly();
+  return () => {
+    stopSignOut();
+    stopState();
+  };
 }
