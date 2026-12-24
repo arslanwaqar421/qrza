@@ -517,4 +517,68 @@ describe("workspace home dashboard", () => {
     expect(screen.getByText("Rent and bills")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Members" })).toBeTruthy();
   });
+
+  describe("restoring", () => {
+    const archived: Workspace = { ...flat, status: "archived", archived_at: "2026-12-20T00:00:00Z" };
+
+    it("restores after confirming and enables editing", async () => {
+      serve([archived], (path, options) => {
+        if (path === "/workspaces/w1/restore" && options.method === "POST") return flat;
+        return undefined;
+      });
+      const alert = jest.spyOn(Alert, "alert");
+      await renderRouter("src/app", { initialUrl: "/workspaces/w1/settings" });
+      await fireEvent.press(await screen.findByRole("button", { name: "Restore workspace" }));
+      expect(alert.mock.calls[0][0]).toBe("Restore Flat 4B?");
+      expect(alert.mock.calls[0][1]).toBe("Members can make changes again.");
+      const buttons = alert.mock.calls[0][2] as AlertButton[];
+      await act(async () => {
+        await buttons.find((b) => b.text === "Restore")?.onPress?.();
+      });
+      expect(await screen.findByRole("button", { name: "Save changes" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Restore workspace" })).toBeNull();
+    });
+
+    it("sends nothing when cancelled", async () => {
+      serve([archived]);
+      const alert = jest.spyOn(Alert, "alert");
+      await renderRouter("src/app", { initialUrl: "/workspaces/w1/settings" });
+      await fireEvent.press(await screen.findByRole("button", { name: "Restore workspace" }));
+      const buttons = alert.mock.calls[0][2] as AlertButton[];
+      expect(buttons.find((b) => b.style === "cancel")?.onPress).toBeUndefined();
+      expect(mockSession.authorized.mock.calls.some(([, o]) => o?.method === "POST")).toBe(false);
+    });
+
+    it("shows the error and clears busy", async () => {
+      serve([archived], (path, options) => {
+        if (path === "/workspaces/w1/restore" && options.method === "POST") {
+          throw new ApiError(403, "forbidden", "detail");
+        }
+        return undefined;
+      });
+      const alert = jest.spyOn(Alert, "alert");
+      await renderRouter("src/app", { initialUrl: "/workspaces/w1/settings" });
+      await fireEvent.press(await screen.findByRole("button", { name: "Restore workspace" }));
+      const buttons = alert.mock.calls[0][2] as AlertButton[];
+      await act(async () => {
+        await buttons.find((b) => b.text === "Restore")?.onPress?.();
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Restore workspace" }).props.accessibilityState)
+          .not.toMatchObject({ disabled: true }),
+      );
+      expect(screen.getByRole("button", { name: "Restore workspace" })).toBeTruthy();
+    });
+
+    it.each([
+      ["an Admin", { ...archived, role: "admin" as const }, /archived, so it can't/],
+      ["a viewer", { ...archived, role: "viewer" as const }, /archived, so it can't/],
+      ["an active workspace", flat, /Rent and bills|Name/],
+    ])("does not offer it to %s", async (_n, w, loaded) => {
+      serve([w]);
+      await renderRouter("src/app", { initialUrl: "/workspaces/w1/settings" });
+      expect(await screen.findByText(loaded)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Restore workspace" })).toBeNull();
+    });
+  });
 });
