@@ -1,6 +1,7 @@
 "use client";
 
 import { ErrorText } from "@/components/error-text";
+import { ExportReport } from "@/components/export-report";
 import {
   amountText,
   categoryName,
@@ -26,7 +27,12 @@ export default function PersonalReportPage() {
       <PeriodForm onApply={apply} />
       {load.state === "loading" && <p className="muted">Loading…</p>}
       {load.state === "failed" && <ErrorText error={load.error} />}
-      {load.state === "ready" && <Figures report={load.data} />}
+      {load.state === "ready" && (
+        <>
+          <ExportReport scope="personal" from={load.data.from} to={load.data.to} />
+          <Figures report={load.data} />
+        </>
+      )}
     </section>
   );
 }

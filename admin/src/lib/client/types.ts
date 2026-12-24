@@ -426,3 +426,16 @@ export interface WorkspaceReport extends SpendingReport {
   /** Open now on the debts of the groups in the report. */
   open_balances: string;
 }
+
+export type ExportScope = "personal" | "group" | "workspace";
+export type ExportFormat = "csv" | "pdf";
+
+/** GET {ws}/exports/{export_id} */
+export interface ReportExport {
+  id: string;
+  format: ExportFormat;
+  status: "queued" | "running" | "ready" | "failed" | "expired";
+  error_code: string | null;
+  /** Only while ready; a new 5-minute link on every read. */
+  download_url: string | null;
+}
