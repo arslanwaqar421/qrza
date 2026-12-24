@@ -17,8 +17,51 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Works out which apps a change touches, so each app's job runs only when
+  # it needs to. A change to this workflow runs everything; so does any case
+  # where the file list can't be read.
+  changes:
+    name: Changed apps
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      admin: ${{ steps.filter.outputs.admin }}
+      mobile: ${{ steps.filter.outputs.mobile }}
+    steps:
+      - id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          all() { for app in backend admin mobile; do echo "$app=true" >> "$GITHUB_OUTPUT"; done; exit 0; }
+          if [ "$EVENT" = pull_request ]; then
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') || all
+          elif [ -n "$BEFORE" ] && [ "${BEFORE//0/}" != "" ]; then
+            files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$AFTER" --jq '.files[].filename') || all
+          else
+            all
+          fi
+          # The compare API lists at most 300 files; past that, run everything.
+          [ "$(echo "$files" | wc -l)" -lt 300 ] || all
+          grep -qx '.github/workflows/ci.yml' <<< "$files" && all
+          has() { grep -qE "$1" <<< "$files" && echo true || echo false; }
+          {
+            echo "backend=$(has '^(backend/|docker-compose[^/]*\.ya?ml$|\.env\.example$)')"
+            echo "admin=$(has '^admin/')"
+            echo "mobile=$(has '^mobile/')"
+          } >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
   backend:
     name: Backend (lint, types, tests)
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -100,6 +143,8 @@ jobs:
 
   admin:
     name: Admin (lint, types, build)
+    needs: changes
+    if: needs.changes.outputs.admin == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -133,6 +178,8 @@ jobs:
 
   mobile:
     name: Mobile (lint, types, tests, bundle)
+    needs: changes
+    if: needs.changes.outputs.mobile == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
