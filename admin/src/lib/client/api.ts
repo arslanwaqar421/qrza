@@ -233,7 +233,9 @@ export function describeError(error: unknown): string {
     invalid_current_password: "The current password is incorrect.",
     oversight_disabled:
       "Oversight is off for this workspace, so you can only open groups you take part in. The workspace Owner can turn it on in Settings.",
-    invalid_period: "The start date must be before the end date.",
+    invalid_period:
+      "That period isn't valid. The start date must be before the end date, and a report covers at most 366 days.",
+    report_timeout: "The report took too long. Try a shorter period.",
     reveal_rate_limited: "You've seen too many full account numbers in the last hour. Try again later.",
     reauthentication_required: "Confirm your password to see the full number.",
     invalid_provider: "Choose a bank or wallet from the list.",

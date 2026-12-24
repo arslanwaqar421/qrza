@@ -61,13 +61,16 @@ describe("group view", () => {
     expect(link.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}/settings`);
   });
 
-  it("shows Overview and Activity tabs that keep the oversight view", async () => {
+  it("shows Overview, Activity and Report tabs that keep the oversight view", async () => {
     search = "view=oversight";
     stubFetch({ [`GET ${URL_BASE}?oversight=true`]: () => Response.json(group()) });
     renderAs(workspace({ role: "admin", oversight_enabled: true }));
     const activity = await screen.findByRole("link", { name: "Activity" });
     expect(activity.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/activity?view=oversight`);
     expect(screen.getByRole("link", { name: "Overview" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("link", { name: "Report" }).getAttribute("href")).toBe(
+      `/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/report?view=oversight`,
+    );
   });
 
   it("lets a manager rename the group", async () => {

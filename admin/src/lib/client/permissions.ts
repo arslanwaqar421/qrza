@@ -79,6 +79,11 @@ export function canReadAuditLog(workspace: Workspace): boolean {
   return ADMINS.includes(workspace.role);
 }
 
+/** Owners and Admins read the workspace's report (backend reporting service). */
+export function canReadWorkspaceReport(workspace: Workspace): boolean {
+  return ADMINS.includes(workspace.role);
+}
+
 /**
  * Only the Owner turns oversight on or off (backend tenancy service), in an
  * active organization workspace: a personal one has nobody else's groups.
