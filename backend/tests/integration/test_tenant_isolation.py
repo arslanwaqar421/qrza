@@ -170,6 +170,14 @@ DEFINER_EXECUTE = {
         "Email verification and password reset: the active user a live single-use token"
         " the caller holds belongs to, before any user is known; nothing else about it."
     ),
+    "app.reactivation_ticket_owner": (
+        "Reactivation: the deactivated user a live reactivation ticket the caller holds"
+        " belongs to, before any user is known; nothing else about it."
+    ),
+    "app.user_has_open_balances": (
+        "Deactivation: whether the context user, and only them, owes or is owed on an open"
+        " debt or is a party to a pending settlement in any workspace; a boolean."
+    ),
     "app.auth_identity_owner": (
         "Google sign-in: the user a linked identity of a provider and subject belongs to,"
         " before any user is known; nothing else about it."
@@ -241,6 +249,8 @@ NOT_FOR_REPORTS = {
     "app.auth_session_for_refresh",
     "app.auth_token_owner",
     "app.auth_identity_owner",
+    "app.reactivation_ticket_owner",
+    "app.user_has_open_balances",
     "app.outbox_pending_recipients",
     "app.cleanup_workspaces",
     "app.ledger_mismatches",

@@ -141,6 +141,14 @@ class ForgotPasswordRequest(_Body):
         return _mailable_email(_no_control_characters(value))
 
 
+class ReactivateRequest(_Body):
+    ticket: str = Field(
+        min_length=SINGLE_USE_TOKEN_MIN_LENGTH,
+        max_length=SINGLE_USE_TOKEN_MAX_LENGTH,
+        pattern=SINGLE_USE_TOKEN_PATTERN,
+    )
+
+
 class ResetPasswordRequest(_Body):
     token: str = Field(
         min_length=SINGLE_USE_TOKEN_MIN_LENGTH,

@@ -5,6 +5,8 @@ cannot tell an unknown email from a wrong password, or a revoked token from an
 expired one.
 """
 
+from datetime import datetime
+
 
 class AuthError(Exception):
     """Base class for the auth module's refusals."""
@@ -77,3 +79,21 @@ class IdentityNotFoundError(AuthError):
 
 class LastSignInMethodError(AuthError):
     """Unlinking would leave the user with no password and no other identity."""
+
+
+class AccountDeactivatedError(AuthError):
+    """Correct credentials for a deactivated account. Carries the single-use ticket
+    (and when it expires) that reactivates it."""
+
+    def __init__(self, ticket: str, expires_at: datetime) -> None:
+        super().__init__("account deactivated")
+        self.ticket = ticket
+        self.expires_at = expires_at
+
+
+class OpenBalancesError(AuthError):
+    """The user still owes or is owed on an open debt, or has a pending settlement."""
+
+
+class AccountNotActiveError(AuthError):
+    """Deactivation of an account that is not active (e.g. deletion requested)."""

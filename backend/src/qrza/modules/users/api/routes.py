@@ -9,8 +9,9 @@ PUT /me/active-workspace remembers the workspace to open next time; a workspace
 the caller is not an active member of is 404, whether or not it exists. POST
 /me/onboarding/complete stamps onboarding as done (a repeat keeps the first
 time). GET /me/workspaces pages the caller's workspaces with their role, unread
-notification count and which one they last opened. Writes are rate limited per
-user; answers are never cached.
+notification count and which one they last opened. POST /me/deactivate (202) ends
+the caller's own account until they reactivate it (409 ``open_balances`` first).
+Writes are rate limited per user; answers are never cached.
 """
 
 import re
@@ -27,7 +28,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from qrza.core.errors import ApiError
 from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, enforce
-from qrza.modules.auth.public import CurrentUser, get_own_profile
+from qrza.modules.auth.public import (
+    AccountNotActiveError,
+    CurrentUser,
+    OpenBalancesError,
+    deactivate,
+    get_own_profile,
+)
 from qrza.modules.notifications.public import unread_counts
 from qrza.modules.tenancy.public import list_workspaces
 from qrza.modules.users.domain.errors import WorkspaceNotFoundError
@@ -45,6 +52,7 @@ PROFILE_UPDATE_PER_USER = 30
 PHONE_CHANGE_PER_USER_HOURLY = 5
 ACTIVE_WORKSPACE_PER_USER = 60
 ONBOARDING_PER_USER = 10
+DEACTIVATE_PER_USER = 5
 HOUR_SECONDS = 3600
 
 
@@ -210,6 +218,24 @@ async def complete_onboarding(user: CurrentUser, sessions: Sessions, request: Re
     await _limit(request, [RateRule("onboarding:user", str(user.user_id), ONBOARDING_PER_USER)])
     await profile_service.complete_onboarding(sessions, user.user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT, headers={"Cache-Control": NO_STORE})
+
+
+@router.post("/me/deactivate", status_code=status.HTTP_202_ACCEPTED)
+async def deactivate_account(user: CurrentUser, sessions: Sessions, request: Request) -> Response:
+    """Deactivate the caller's own account and end every session. They get it back by
+    signing in and confirming (``POST /auth/reactivate``)."""
+    await _limit(request, [RateRule("deactivate:user", str(user.user_id), DEACTIVATE_PER_USER)])
+    try:
+        await deactivate(sessions, user)
+    except OpenBalancesError:
+        raise ApiError(
+            409,
+            "open_balances",
+            "Settle or cancel your open balances and pending settlements first.",
+        ) from None
+    except AccountNotActiveError:
+        raise ApiError(409, "conflict", "This account cannot be deactivated.") from None
+    return Response(status_code=status.HTTP_202_ACCEPTED, headers={"Cache-Control": NO_STORE})
 
 
 @router.get("/me/workspaces", response_model=MyWorkspaceListResponse)

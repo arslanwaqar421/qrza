@@ -447,3 +447,20 @@ async def test_an_external_with_open_balances_cannot_leave_or_be_removed(
     assert codes(await api.call("DELETE", remove, team.member)) == [(409, "open_balances")]
     # Still taking part.
     assert (await api.call("GET", f"{team.path}/groups/{trip}", team.outsider)).is_success
+
+
+async def test_an_external_participant_with_an_open_debt_cannot_deactivate(
+    api: Api, team: Team, trip: str
+) -> None:
+    """Open balances count in every workspace, members or not: the outsider has no
+    membership here, only the group (migration 0052)."""
+    await joined(api, team, trip)
+    recorded = await api.call(
+        "POST",
+        f"{team.path}/groups/{trip}/expenses",
+        team.outsider,
+        body(team.outsider, team.outsider, team.member),
+    )
+    assert recorded.status_code == 201, recorded.text
+    refused = await api.call("POST", "/me/deactivate", team.outsider)
+    assert (refused.status_code, refused.json()["code"]) == (409, "open_balances")

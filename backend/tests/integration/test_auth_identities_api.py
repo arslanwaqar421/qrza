@@ -235,3 +235,28 @@ async def test_the_same_subject_can_be_linked_again(api: Api, seed: AsyncEngine)
     assert tuple(count) == (1, 0)
     signed_in = await api.sign_in(sub=subject, email=new_google_email)
     assert signed_in.json()["user"]["id"] == account["user"]["id"]
+
+
+async def test_google_sign_in_of_a_deactivated_user_gets_a_ticket(
+    api: Api, seed: AsyncEngine
+) -> None:
+    account = await register(api)
+    subject, google_email = new_subject(), new_email()
+    assert (await link(api, account, sub=subject, email=google_email)).status_code == 201
+    deactivate = await api.http.post("/api/v1/me/deactivate", headers=bearer(account))
+    assert deactivate.status_code == 202, deactivate.text
+
+    response = await api.sign_in(sub=subject, email=google_email)
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert body["code"] == "account_deactivated"
+    assert body["reactivation_ticket"]
+    assert body["reactivation_expires_at"]
+    assert "access_token" not in body
+
+    reactivated = await api.http.post(
+        "/api/v1/auth/reactivate", json={"ticket": body["reactivation_ticket"]}
+    )
+    assert reactivated.status_code == 200, reactivated.text
+    assert reactivated.json()["user"]["id"] == account["user"]["id"]
+    assert (await api.sign_in(sub=subject, email=google_email)).status_code == 200
