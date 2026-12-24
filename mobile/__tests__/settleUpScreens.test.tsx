@@ -1094,6 +1094,7 @@ describe("ways into settling up", () => {
         },
       ],
       has_completed_settlements: false,
+      attachments: [],
       ...extra,
     };
   }

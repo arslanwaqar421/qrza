@@ -127,9 +127,27 @@ function detail(extra: Partial<Expense> = {}): Expense {
       },
     ],
     has_completed_settlements: false,
+    attachments: [],
     ...extra,
   };
 }
+
+const mockPick = jest.fn();
+jest.mock("../src/data/pickImage", () => ({
+  pickImage: (source: string) => mockPick(source),
+}));
+jest.mock("expo/fetch", () => ({
+  fetch: async () => ({ ok: true, status: 204 }),
+}));
+jest.mock("expo-file-system", () => ({ File: class {} }));
+
+const receipt = (file_id: string, attached_by: string, attached_at: string) => ({
+  file_id,
+  content_type: "image/jpeg",
+  size_bytes: 2 * 1024 * 1024,
+  attached_by,
+  attached_at,
+});
 
 const revisions: Revision[] = [
   {
@@ -682,5 +700,127 @@ describe("an expense", () => {
     await renderRouter("src/app", { initialUrl: expenseUrl });
     expect(await screen.findByText("QRZA is busy right now. Try again shortly.")).toBeTruthy();
     expect(screen.getByText("Dinner at Cafe Hunza")).toBeTruthy();
+  });
+});
+
+describe("an expense's receipts", () => {
+  const two = [
+    receipt("f2", "u3", "2026-12-19T10:00:00Z"),
+    receipt("f1", "u1", "2026-12-18T10:00:00Z"),
+  ];
+  const attach = "/workspaces/w1/expenses/e1/attachments";
+
+  it("says when there are none", async () => {
+    serve();
+    await renderRouter("src/app", { initialUrl: expenseUrl });
+    expect(await screen.findByText("No receipts yet.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add receipt" })).toBeTruthy();
+  });
+
+  it("lists them oldest first, and offers removing only one's own", async () => {
+    serve({ expense: detail({ attachments: two }) });
+    await renderRouter("src/app", { initialUrl: expenseUrl });
+    expect(await screen.findByRole("button", { name: /^Receipt 1, You · .*2\.0 MB$/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Receipt 2, Sana · / })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove receipt 1" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Remove receipt 2" })).toBeNull();
+  });
+
+  it("doesn't offer adding or removing to a Viewer", async () => {
+    serve({ role: "viewer", expense: detail({ attachments: two }) });
+    await renderRouter("src/app", { initialUrl: expenseUrl });
+    expect(await screen.findByRole("button", { name: /^Receipt 1,/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add receipt" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Remove receipt/ })).toBeNull();
+  });
+
+  it("uploads a picked image and lists it", async () => {
+    let attached = false;
+    serve({
+      extra: (path, options) => {
+        if (path === "/workspaces/w1/uploads") {
+          return { file_id: "f1", url: "https://s.example", fields: {}, expires_at: "" };
+        }
+        if (path.endsWith("/complete")) return {};
+        if (path === attach) {
+          attached = true;
+          return {};
+        }
+        if (path === "/workspaces/w1/expenses/e1" && !options.method && attached) {
+          return detail({ attachments: [two[1]] });
+        }
+        return undefined;
+      },
+    });
+    mockPick.mockResolvedValue({
+      status: "picked",
+      image: { uri: "file:///r.jpg", type: "image/jpeg", size: 10 },
+    });
+    await renderRouter("src/app", { initialUrl: expenseUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: "Add receipt" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Choose from photos" }));
+    expect(mockPick).toHaveBeenCalledWith("library");
+    expect(await screen.findByRole("button", { name: /^Receipt 1,/ })).toBeTruthy();
+    expect(mockSession.authorized).toHaveBeenCalledWith(attach, {
+      method: "POST",
+      body: { file_id: "f1" },
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it("says why an image was refused, and nothing on cancel", async () => {
+    serve();
+    mockPick.mockResolvedValueOnce({ status: "cancelled" });
+    mockPick.mockResolvedValueOnce({ status: "refused", message: "Only JPEG." });
+    await renderRouter("src/app", { initialUrl: expenseUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: "Add receipt" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Choose a file" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await fireEvent.press(screen.getByRole("button", { name: "Choose a file" }));
+    expect(await screen.findByText("Only JPEG.")).toBeTruthy();
+    expect(mockSession.authorized.mock.calls.some((c) => c[0].endsWith("/uploads"))).toBe(false);
+  });
+
+  it("asks for a link on each open, with a retry when it fails", async () => {
+    let fail = true;
+    serve({
+      expense: detail({ attachments: [two[1]] }),
+      extra: (path) => {
+        if (path !== "/workspaces/w1/files/f1/url") return undefined;
+        if (fail) throw new ApiError(503, "service_unavailable", null);
+        return { url: "https://s.example/r.jpg", expires_at: "" };
+      },
+    });
+    await renderRouter("src/app", { initialUrl: expenseUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: /^Receipt 1,/ }));
+    expect(await screen.findByText("QRZA is busy right now. Try again shortly.")).toBeTruthy();
+    fail = false;
+    await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
+    const image = await screen.findByLabelText("Receipt 1 image");
+    expect(image.props.source).toEqual({ uri: "https://s.example/r.jpg" });
+    await fireEvent(image, "error");
+    expect(screen.getByText("The image couldn't be loaded.")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByText("The image couldn't be loaded.")).toBeNull();
+  });
+
+  it.each([204, 404])("removes after a confirmation (%i)", async (status) => {
+    serve({
+      expense: detail({ attachments: [two[1]] }),
+      extra: (path, options) => {
+        if (options.method !== "DELETE") return undefined;
+        if (status === 404) throw new ApiError(404, "attachment_not_found", null);
+        return null;
+      },
+    });
+    const alert = jest.spyOn(Alert, "alert");
+    await renderRouter("src/app", { initialUrl: expenseUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: "Remove receipt 1" }));
+    await pressDestructive(alert);
+    expect(await screen.findByText("No receipts yet.")).toBeTruthy();
+    expect(mockSession.authorized).toHaveBeenCalledWith(`${attach}/f1`, {
+      method: "DELETE",
+      signal: expect.any(AbortSignal),
+    });
   });
 });
