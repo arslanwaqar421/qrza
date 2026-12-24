@@ -13,6 +13,7 @@ import {
   canManageCategory,
   canManageInvitations,
   canRemoveMember,
+  canRestoreWorkspace,
   canRevokeInvitation,
   grantableRoles,
 } from "../permissions";
@@ -37,6 +38,22 @@ describe("workspace permissions", () => {
     const archived = workspace({ status: "archived" });
     expect(canEditWorkspace(archived)).toBe(false);
     expect(canArchiveWorkspace(archived)).toBe(false);
+  });
+});
+
+describe("restore permissions", () => {
+  it.each([
+    ["owner", true],
+    ["admin", false],
+    ["member", false],
+    ["viewer", false],
+  ] as const)("%s restores an archived organization=%s", (role, restores) => {
+    expect(canRestoreWorkspace(workspace({ role, status: "archived" }))).toBe(restores);
+  });
+
+  it("is not offered for an active or personal workspace", () => {
+    expect(canRestoreWorkspace(workspace({ role: "owner" }))).toBe(false);
+    expect(canRestoreWorkspace(workspace({ role: "owner", type: "personal", status: "archived" }))).toBe(false);
   });
 });
 
