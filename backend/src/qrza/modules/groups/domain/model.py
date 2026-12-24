@@ -89,6 +89,17 @@ class Category:
     icon: str
     color: str
     system: bool
+    version: int
+    status: str
+
+
+@dataclass(frozen=True, slots=True)
+class CategoryChanges:
+    """What a category edit sets; ``None`` leaves a field as it is."""
+
+    name: str | None
+    icon: str | None
+    color: str | None
 
 
 @dataclass(frozen=True, slots=True)

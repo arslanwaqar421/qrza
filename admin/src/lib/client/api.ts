@@ -28,7 +28,12 @@ export function setSignedOutHandler(handler: () => void): void {
   onSignedOut = handler;
 }
 
-async function toError(response: Response): Promise<ApiError> {
+/** Tell the app shell the session is gone (for calls that do not go through ``api``). */
+export function notifySignedOut(): void {
+  onSignedOut();
+}
+
+export async function toError(response: Response): Promise<ApiError> {
   let body: { code?: unknown; detail?: unknown; errors?: unknown } = {};
   try {
     body = await response.json();
@@ -203,6 +208,7 @@ export function describeError(error: unknown): string {
     service_unavailable: "The service is busy. Try again shortly.",
     forbidden: "You don't have permission to do that.",
     not_found: "That item doesn't exist or you can't see it.",
+    category_exists: "A category with this name already exists.",
     validation_failed: "Some of the details aren't valid.",
     version_conflict: "Someone changed this since you opened it. Reload and try again.",
     settlements_exist: "Money has already been settled against this expense, so it can't be changed.",
@@ -238,6 +244,15 @@ export function describeError(error: unknown): string {
     payment_account_deactivated: "This payment account is deactivated, so it can't be changed.",
     payment_account_not_found: "That payment account doesn't exist or you can't see it.",
     payment_account_unavailable: "This payment account can't be shown right now. Try again later.",
+    file_type_not_allowed: "Only JPEG, PNG or WEBP pictures can be attached.",
+    file_too_large: "That file is over 10 MB. Choose a smaller one.",
+    file_not_ready: "Still checking the file, try again shortly.",
+    attachment_limit_reached: "No more files can be attached here: the limit is reached.",
+    settlement_closed: "This payment was rejected or cancelled, so proofs can't be added.",
+    storage_quota_exceeded: "This workspace has used up its file storage.",
+    already_attached: "That file is already attached.",
+    storage_unavailable: "The file couldn't be sent to storage. Try again shortly.",
+    upload_expired: "The upload took too long. Try again.",
   };
   return messages[error.code] ?? error.detail ?? "Something went wrong. Try again.";
 }

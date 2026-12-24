@@ -140,6 +140,21 @@ const MESSAGES = new Map<string, string>(
     invalid_period:
       "Those dates don't work for a report. Use at most 366 days, ending on or after the start.",
     report_timeout: "The report took too long. Try a shorter period.",
+    file_too_large: "That image is over 10 MB. Choose a smaller one.",
+    file_type_not_allowed: "Only JPEG, PNG or WEBP images can be added.",
+    storage_quota_exceeded:
+      "This workspace has used all its file storage, so no more images can be added.",
+    too_many_pending_uploads:
+      "Too many uploads are still in progress. Wait a few minutes and try again.",
+    upload_expired: "The upload took too long. Add the image again.",
+    // Not an API code: storage refused the presigned POST.
+    upload_failed: "The image couldn't be uploaded. Try again.",
+    file_not_found: "We couldn't find that file. It may have been removed.",
+    file_not_ready: "The image is still being checked. Try again in a moment.",
+    attachment_limit_reached: "No more images can be added here.",
+    settlement_closed: "This payment was cancelled or rejected, so no proof can be added.",
+    attachment_not_found: "That receipt was already removed.",
+    invalid_file_purpose: "That image was uploaded for something else. Add it again.",
     // Not an API code: the add-expense screen's name for idempotency_key_reused.
     expense_already_saved:
       "An expense from this screen was already saved. Check the group's expenses before adding another.",

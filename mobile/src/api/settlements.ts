@@ -2,8 +2,11 @@
 
 import { session } from "../auth/session";
 import type { Money, PersonRef } from "./expenses";
+import type { Attachment } from "./files";
+import type { Group } from "./groups";
 import { segment } from "./http";
 import { allPages, type CursorPage } from "./paging";
+import type { Workspace } from "./workspaces";
 
 export type SettlementMethod =
   | "bank_transfer"
@@ -45,7 +48,34 @@ export type SettlementChange = {
   created_at: string;
 };
 
-export type SettlementDetail = Settlement & { history: SettlementChange[] };
+export type SettlementDetail = Settlement & {
+  history: SettlementChange[];
+  /** Proofs of payment, oldest first. Only the detail call carries them. */
+  attachments: Attachment[];
+};
+
+/** The API's limit on one payment's proofs. A proof is never detached. */
+export const MAX_PROOFS = 3;
+
+/**
+ * Who may add a proof: the payer or the recipient of a pending or completed
+ * payment, who may write (not a Viewer) in an active workspace and group,
+ * while there is room for one more. A group that couldn't be read (`null`) is
+ * left to the server, as the rest of the payment screen does.
+ */
+export function canAttachProof(
+  payment: Pick<SettlementDetail, "status" | "payer" | "recipient" | "attachments">,
+  me: string | null,
+  workspace: Pick<Workspace, "status" | "role">,
+  group: Pick<Group, "status"> | null,
+): boolean {
+  if (me === null) return false;
+  if (workspace.status !== "active" || workspace.role === "viewer") return false;
+  if (group !== null && group.status !== "active") return false;
+  if (payment.status !== "pending" && payment.status !== "completed") return false;
+  if (payment.attachments.length >= MAX_PROOFS) return false;
+  return payment.payer.id === me || payment.recipient.id === me;
+}
 
 export type NewSettlement = {
   debt_id: string;

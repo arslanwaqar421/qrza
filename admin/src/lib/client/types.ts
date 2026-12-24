@@ -143,6 +143,9 @@ export interface Category {
   icon: string;
   color: string;
   system: boolean;
+  /** The ETag a change is based on (If-Match). */
+  version: number;
+  status: "active" | "archived";
 }
 
 export type SplitMethod = "equal" | "exact" | "percentage" | "shares";
@@ -200,12 +203,22 @@ export interface ExpenseDebt {
   status: string;
 }
 
+/** A file attached to an expense or settlement; its bytes come from /api/files. */
+export interface Attachment {
+  file_id: string;
+  content_type: string;
+  size_bytes: number;
+  attached_by: string;
+  attached_at: string;
+}
+
 export interface Expense extends ExpenseSummary {
   description: string | null;
   payers: ExpensePayer[];
   splits: ExpenseSplit[];
   debts: ExpenseDebt[];
   has_completed_settlements: boolean;
+  attachments: Attachment[];
 }
 
 export interface ExpenseRevision {
@@ -244,6 +257,11 @@ export interface Settlement {
   completed_at: string | null;
   responded_at: string | null;
   response_note: string | null;
+}
+
+/** One settlement as ``GET /settlements/{id}`` returns it: with its payment proofs. */
+export interface SettlementDetail extends Settlement {
+  attachments: Attachment[];
 }
 
 export type DebtStatus = "open" | "partially_settled" | "settled" | "superseded" | "written_off";

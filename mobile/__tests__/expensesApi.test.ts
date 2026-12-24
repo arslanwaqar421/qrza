@@ -1,6 +1,8 @@
 import { messageFor, ApiError } from "../src/api/errors";
 import {
+  canAttachReceipt,
   canChange,
+  canRemoveReceipt,
   EXPENSE_PAGE_LIMIT,
   EXPENSE_PAGE_MAX,
   getExpense,
@@ -141,6 +143,66 @@ describe("canChange", () => {
     ).toBe(false);
     expect(canChange(expense, "u1", "owner", false, true)).toBe(false);
     expect(canChange(expense, "u1", "owner", true, false)).toBe(false);
+  });
+});
+
+describe("who may add and remove receipts", () => {
+  const file = {
+    file_id: "f1",
+    content_type: "image/jpeg",
+    size_bytes: 1,
+    attached_by: "u1",
+    attached_at: "2026-12-24T00:00:00Z",
+  };
+  const expense = {
+    status: "active" as const,
+    created_by: { id: "u1", display_name: "Ayesha" },
+    payers: [{ user_id: "u2", amount: "10.00" }],
+    splits: [{ user_id: "u3", share: "10.00" }],
+    attachments: [],
+  };
+  const workspace = { status: "active" as const, role: "member" as const };
+  const group = { status: "active" as const };
+  const participants = ["u1", "u2", "u3", "u4"].map((user_id) => ({
+    user_id,
+    role: "member" as const,
+    status: "active" as const,
+  }));
+  const add = (me: string | null, over = {}) =>
+    canAttachReceipt({ ...expense, ...over }, me, workspace, group, participants);
+
+  it("lets the creator, payers and split people add, up to ten", () => {
+    expect([add("u1"), add("u2"), add("u3"), add("u4"), add(null)]).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+    ]);
+    expect(add("u1", { attachments: Array(9).fill(file) })).toBe(true);
+    expect(add("u1", { attachments: Array(10).fill(file) })).toBe(false);
+    expect(add("u1", { status: "reversed" })).toBe(false);
+  });
+
+  it.each([
+    ["a workspace Viewer", { ...workspace, role: "viewer" as const }, group, participants],
+    ["an archived workspace", { ...workspace, status: "archived" as const }, group, participants],
+    ["an archived group", workspace, { status: "archived" as const }, participants],
+    ["a group Viewer", workspace, group, [{ ...participants[0], role: "viewer" as const }]],
+    ["someone who left", workspace, group, [{ ...participants[0], status: "left" as const }]],
+    ["someone outside the group", workspace, group, []],
+  ])("offers %s neither", (_name, ws, g, people) => {
+    expect(canAttachReceipt(expense, "u1", ws, g, people)).toBe(false);
+    expect(canRemoveReceipt(file, expense, "u1", ws, g, people)).toBe(false);
+  });
+
+  it("lets who attached it, an Owner or an Admin remove it", () => {
+    const remove = (me: string, role: "member" | "admin" | "owner") =>
+      canRemoveReceipt(file, expense, me, { ...workspace, role }, group, participants);
+    expect(remove("u1", "member")).toBe(true);
+    expect(remove("u2", "member")).toBe(false);
+    expect(remove("u4", "admin")).toBe(true);
+    expect(remove("u4", "owner")).toBe(true);
   });
 });
 
