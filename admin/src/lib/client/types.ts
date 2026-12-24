@@ -259,6 +259,11 @@ export interface Settlement {
   response_note: string | null;
 }
 
+/** One settlement as ``GET /settlements/{id}`` returns it: with its payment proofs. */
+export interface SettlementDetail extends Settlement {
+  attachments: Attachment[];
+}
+
 export type DebtStatus = "open" | "partially_settled" | "settled" | "superseded" | "written_off";
 
 /** One debt between two people from an expense (API spec 9.1). */

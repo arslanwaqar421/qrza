@@ -14,6 +14,7 @@ import { useAccount } from "@/lib/client/session";
 import type { Expense, ExpenseDebt, Settlement, SettlementMethod } from "@/lib/client/types";
 import { useWorkspace } from "@/lib/client/workspace";
 
+import { Proofs } from "../../proofs";
 import { PayeeAccounts } from "./payee-accounts";
 
 const PAYABLE = new Set(["open", "partially_settled"]);
@@ -28,7 +29,7 @@ export function RecordPayment({ expense, onRecorded }: { expense: Expense; onRec
   const account = useAccount();
   const names = useParticipantNames();
   // Kept here so the message stays once the debt is paid off and the form goes away.
-  const [done, setDone] = useState<string | null>(null);
+  const [done, setDone] = useState<{ message: string; settlement: Settlement } | null>(null);
   if (!canWrite || expense.status !== "active") return null;
   const debts = expense.debts.filter(
     (debt) =>
@@ -39,7 +40,12 @@ export function RecordPayment({ expense, onRecorded }: { expense: Expense; onRec
   const name = (id: string) => (id === account.id ? "you" : (names?.get(id) ?? "a former participant"));
   return (
     <>
-      {done && <p className="ok">{done}</p>}
+      {done && (
+        <>
+          <p className="ok">{done.message}</p>
+          <Proofs key={done.settlement.id} settlement={done.settlement} />
+        </>
+      )}
       {debts.length > 0 && (
         <PaymentForm
           debts={debts}
@@ -48,8 +54,8 @@ export function RecordPayment({ expense, onRecorded }: { expense: Expense; onRec
           me={account.id}
           onStart={() => setDone(null)}
           onStale={onRecorded}
-          onRecorded={(message) => {
-            setDone(message);
+          onRecorded={(message, settlement) => {
+            setDone({ message, settlement });
             onRecorded();
           }}
         />
@@ -74,7 +80,7 @@ function PaymentForm({
   me: string;
   onStart: () => void;
   onStale: () => void;
-  onRecorded: (message: string) => void;
+  onRecorded: (message: string, settlement: Settlement) => void;
 }) {
   const { workspace } = useWorkspace();
   const [debtId, setDebtId] = useState(debts[0].id);
@@ -126,6 +132,7 @@ function PaymentForm({
         settlement.status === "pending"
           ? `Payment recorded. It counts once ${name(settlement.recipient.id)} confirms it.`
           : "Payment recorded.",
+        settlement,
       );
     } catch (caught) {
       setError(caught);
