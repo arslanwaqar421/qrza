@@ -139,3 +139,52 @@ export function readPendingTokens(request: NextRequest, now: Date = new Date()):
 export function clearPendingTokens(response: NextResponse): void {
   response.cookies.set(names().pending, "", cookieOptions(0));
 }
+
+/**
+ * Linking Google to the signed-in account (decisions.md, 2026-12-22) uses the
+ * same redirect URI, so the callback tells the two flows apart by which cookie
+ * holds the returned state. Its cookies are separate from the sign-in ones, so
+ * the two flows never overwrite each other. As with sign-in, Google's return is
+ * cross-site and brings no strict session cookies: the callback only keeps the
+ * code, and the Account page's same-origin POST finishes the link.
+ */
+function linkNames(): { state: string; binding: string; code: string } {
+  const prefix = isProduction() ? "__Host-" : "";
+  return {
+    state: `${prefix}qrza_link_state`,
+    binding: `${prefix}qrza_link_binding`,
+    code: `${prefix}qrza_link_code`,
+  };
+}
+
+export function setLinkCookies(response: NextResponse, state: string, binding: string): void {
+  const names = linkNames();
+  response.cookies.set(names.state, state, cookieOptions(OAUTH_COOKIE_SECONDS));
+  response.cookies.set(names.binding, binding, cookieOptions(OAUTH_COOKIE_SECONDS));
+}
+
+/** Keep the code Google returned until the Account page finishes the link. */
+export function setLinkCode(response: NextResponse, code: string): void {
+  response.cookies.set(linkNames().code, code, cookieOptions(PENDING_COOKIE_SECONDS));
+}
+
+export function readLinkCookies(request: NextRequest): {
+  state: string | null;
+  binding: string | null;
+  code: string | null;
+} {
+  const names = linkNames();
+  const code = request.cookies.get(names.code)?.value;
+  return {
+    state: oauthToken(request.cookies.get(names.state)?.value),
+    binding: oauthToken(request.cookies.get(names.binding)?.value),
+    code: code && code.length <= 2048 ? code : null,
+  };
+}
+
+export function clearLinkCookies(response: NextResponse): void {
+  const names = linkNames();
+  for (const name of [names.state, names.binding, names.code]) {
+    response.cookies.set(name, "", cookieOptions(0));
+  }
+}

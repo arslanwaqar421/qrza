@@ -96,7 +96,7 @@ describe("SignInForm with Google", () => {
   it.each([
     [
       "account_exists_link_required",
-      "An account with this email already exists. Sign in with your password. Linking Google to it comes later.",
+      "An account with this email already exists. Sign in with your password, then link Google on the Account page.",
     ],
     [
       "email_not_verified",

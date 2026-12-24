@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 
+import { ConfirmPassword } from "@/components/confirm-password";
 import { ErrorText } from "@/components/error-text";
-import { api, ApiError, signIn } from "@/lib/client/api";
-import { useAccount } from "@/lib/client/session";
+import { api, ApiError } from "@/lib/client/api";
 import type { RevealedAccount } from "@/lib/client/types";
 
 /** How long a revealed number stays on screen before it is hidden again. */
@@ -78,7 +78,10 @@ export function RevealNumber({ path, label, ownAccount = false }: { path: string
   return (
     <div className="stack">
       {needsPassword ? (
-        <ConfirmPassword onConfirmed={reveal} onCancel={() => setNeedsPassword(false)} />
+        <ConfirmPassword
+          text="For your security, confirm your password to see the full number."
+          signOutText="Sign out and sign in again to see the full number."
+          onConfirmed={reveal} onCancel={() => setNeedsPassword(false)} />
       ) : (
         <div className="row">
           <button
@@ -94,67 +97,5 @@ export function RevealNumber({ path, label, ownAccount = false }: { path: string
       )}
       {error !== null && <ErrorText error={error} />}
     </div>
-  );
-}
-
-/** Sign in again with the password, so the API sees a recent sign-in on this session. */
-function ConfirmPassword({ onConfirmed, onCancel }: { onConfirmed: () => Promise<void>; onCancel: () => void }) {
-  const account = useAccount();
-  const [error, setError] = useState<unknown>(null);
-  const [busy, setBusy] = useState(false);
-  // Set at once, unlike state, so a second submit in the same moment is refused too.
-  const inFlight = useRef(false);
-
-  if (account.email === null) {
-    return (
-      <p role="alert" className="fail">
-        Sign out and sign in again to see the full number.
-      </p>
-    );
-  }
-  const email = account.email;
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const password = String(new FormData(event.currentTarget).get("password") ?? "");
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      await signIn(email, password);
-    } catch (caught) {
-      setError(caught);
-      inFlight.current = false;
-      setBusy(false);
-      return;
-    }
-    // Busy until the reveal settles: a second Confirm would sign in again,
-    // ending the fresh sign-in, and spend another reveal.
-    try {
-      await onConfirmed();
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
-    }
-  }
-
-  return (
-    <form onSubmit={submit} className="stack" aria-label="Confirm your password">
-      <p className="muted">For your security, confirm your password to see the full number.</p>
-      <label>
-        Password
-        <input name="password" type="password" required autoComplete="current-password" />
-      </label>
-      {error !== null && <ErrorText error={error} />}
-      <div className="row">
-        <button type="submit" disabled={busy}>
-          Confirm
-        </button>
-        <button type="button" className="secondary" onClick={onCancel}>
-          Cancel
-        </button>
-      </div>
-    </form>
   );
 }
