@@ -2,6 +2,22 @@ import { ApiError, NetworkError, SignedOutError } from "../src/api/errors";
 import { REFRESH_TIMEOUT_MS, type RequestOptions } from "../src/api/http";
 import { Session } from "../src/auth/session";
 import type { TokenStore } from "../src/auth/tokenStore";
+import { clearExports } from "../src/exports/exportFile";
+
+const mockExports = { deleted: 0, fail: false };
+jest.mock("expo-file-system", () => {
+  class Directory {
+    get exists() {
+      return true;
+    }
+    delete() {
+      if (mockExports.fail) throw new Error("disk");
+      mockExports.deleted += 1;
+    }
+  }
+  return { Directory, File: class {}, Paths: { cache: {} } };
+});
+jest.mock("expo-sharing", () => ({}));
 
 type Call = { path: string; options: RequestOptions };
 
@@ -350,6 +366,29 @@ describe("Session", () => {
     await session.lastRevoke;
     expect(seen).toEqual([{ token: "access-2", superseded: true }]);
     expect(session.getState().status).toBe("signedIn");
+  });
+
+  it("empties the exports folder on sign-out, and still signs out if that fails", async () => {
+    const { session, store } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      return undefined;
+    });
+    // The same task the app registers, on this test's session.
+    session.onSignOut(() => {
+      clearExports();
+    });
+    await session.signIn("a@example.com", "pw");
+    await session.signOut();
+    await session.lastRevoke;
+    expect(mockExports.deleted).toBe(1);
+
+    mockExports.fail = true;
+    await session.signIn("a@example.com", "pw");
+    await session.signOut();
+    await session.lastRevoke;
+    expect(mockExports.deleted).toBe(1);
+    expect(session.getState()).toEqual({ status: "signedOut" });
+    expect(store.value).toBeNull();
   });
 
   it("signs out everywhere only after the API confirms", async () => {

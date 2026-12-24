@@ -376,6 +376,23 @@ describe("group settings", () => {
   });
 });
 
+describe("group report button", () => {
+  it("is offered to viewers in archived groups and opens the report", async () => {
+    serve(
+      workspaceAs("viewer", { status: "archived" }),
+      [{ ...trip, status: "archived", is_manager: false }],
+      // Everything under the group stays loading.
+      (path) =>
+        /\/(participants|balances|expenses|settlements)$|\/reports\//.test(path)
+          ? new Promise(() => {})
+          : undefined,
+    );
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await fireEvent.press(await screen.findByRole("button", { name: "Report" }));
+    expect(screen).toHavePathname("/workspaces/w1/groups/g1/report");
+  });
+});
+
 describe("restoring a group", () => {
   it("restores an archived group from its screen", async () => {
     let status: Group["status"] = "archived";

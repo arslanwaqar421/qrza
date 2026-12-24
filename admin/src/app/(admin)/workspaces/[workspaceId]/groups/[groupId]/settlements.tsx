@@ -15,6 +15,8 @@ import type { Settlement } from "@/lib/client/types";
 import { useCursorList } from "@/lib/client/use-cursor-list";
 import { useWorkspace } from "@/lib/client/workspace";
 
+import { Proofs } from "./proofs";
+
 const LIMIT = 100;
 /** The longest note the API takes (settlements schemas.py). */
 const NOTE_MAX = 500;
@@ -37,6 +39,14 @@ export function Settlements({ onChanged }: { onChanged: () => void }) {
   const { load, reload, items } = list;
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // Rows whose proofs are shown; each reads its settlement only once opened.
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const toggle = (id: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   const view = oversight ? "?view=oversight" : "";
   const name = (person: Settlement["payer"]) =>
     person.id === account.id ? "You" : (person.display_name ?? "Former member");
@@ -122,6 +132,17 @@ export function Settlements({ onChanged }: { onChanged: () => void }) {
                     {s.response_note && <span className="muted"> ({s.response_note})</span>}
                   </td>
                   <td>
+                    <div className="row">
+                      <button
+                        type="button"
+                        className="secondary"
+                        aria-expanded={open.has(s.id)}
+                        onClick={() => toggle(s.id)}
+                      >
+                        Proofs
+                      </button>
+                    </div>
+                    {open.has(s.id) && <Proofs settlement={s} />}
                     {(recipient || recorder) && (
                       <div className="row">
                         {recipient && (

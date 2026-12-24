@@ -445,6 +445,17 @@ describe("workspace settings", () => {
   });
 });
 
+describe("workspace reports", () => {
+  it("is offered to every role, also when archived, and opens the screen", async () => {
+    serve([{ ...flat, role: "viewer", status: "archived" }], (path) =>
+      path === "/workspaces/w1/reports/personal" ? new Promise(() => {}) : undefined,
+    );
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1" });
+    await fireEvent.press(await screen.findByRole("button", { name: "Reports" }));
+    expect(screen).toHavePathname("/workspaces/w1/reports");
+  });
+});
+
 describe("workspace home dashboard", () => {
   it("shows what you're owed and owe, payments waiting, and recent activity", async () => {
     serve([flat], (path, options) =>

@@ -55,6 +55,7 @@ function expense(overrides: Partial<Expense> = {}): Expense {
     ],
     debts: [],
     has_completed_settlements: false,
+    attachments: [],
     ...overrides,
   } as unknown as Expense;
 }

@@ -10,6 +10,7 @@ import {
   mayBeOfferedOwnership,
   canEditWorkspace,
   canLeaveWorkspace,
+  canManageCategory,
   canManageInvitations,
   canRemoveMember,
   canRevokeInvitation,
@@ -143,6 +144,16 @@ describe("ownership transfer and group invitation permissions", () => {
     expect(canInviteToGroup(workspace({ role: "owner" }), false)).toBe(false);
     // A creator demoted to Viewer keeps is_manager but manages nothing.
     expect(canInviteToGroup(workspace({ role: "viewer" }), true)).toBe(false);
+  });
+
+  it.each([
+    ["owner", "active", true],
+    ["admin", "active", true],
+    ["member", "active", false],
+    ["viewer", "active", false],
+    ["owner", "archived", false],
+  ] as const)("%s in a %s workspace manages categories=%s", (role, status, manages) => {
+    expect(canManageCategory(workspace({ role, status }))).toBe(manages);
   });
 });
 
