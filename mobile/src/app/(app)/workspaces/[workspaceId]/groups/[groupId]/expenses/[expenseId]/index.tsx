@@ -29,6 +29,7 @@ import { cleanMultiline, reasonError } from "../../../../../../../../data/textRu
 import { useQuery } from "../../../../../../../../data/useQuery";
 import { Attachments } from "../../../../../../../../ui/Attachments";
 import { Button } from "../../../../../../../../ui/Button";
+import { ExpenseComments } from "../../../../../../../../ui/ExpenseComments";
 import { Loadable } from "../../../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../../../ui/Notice";
 import { Row } from "../../../../../../../../ui/Row";
@@ -81,6 +82,7 @@ export default function ExpenseScreen() {
   const [reasonProblem, setReasonProblem] = useState<string | undefined>(undefined);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [refreshToken, setRefreshToken] = useState(0);
   const inFlight = useRef(false);
   // A confirmation is open, so another press of Continue opens no second one.
   const confirming = useRef(false);
@@ -133,6 +135,7 @@ export default function ExpenseScreen() {
   function reload() {
     query.reload();
     history.reload();
+    setRefreshToken((n) => n + 1);
   }
 
   function startReverse() {
@@ -203,7 +206,7 @@ export default function ExpenseScreen() {
   }
 
   return (
-    <Screen>
+    <Screen onRefresh={reload} refreshing={query.loading && data !== undefined}>
       <Stack.Screen options={{ title: expense?.title ?? "Expense" }} />
       <Loadable
         loading={query.loading}
@@ -391,6 +394,16 @@ export default function ExpenseScreen() {
                 ))}
               </View>
             </Loadable>
+
+            <ExpenseComments
+              workspaceId={workspaceId}
+              expense={expense}
+              workspace={data.workspace}
+              group={data.group}
+              participants={data.participants}
+              myId={myId}
+              refreshToken={refreshToken}
+            />
           </>
         ) : null}
       </Loadable>

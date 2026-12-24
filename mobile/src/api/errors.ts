@@ -143,6 +143,10 @@ const MESSAGES = new Map<string, string>(
     payment_account_not_found:
       "We couldn't find that payment account. It may have been removed.",
     payment_account_unavailable: "This payment account can't be shown right now. Try again later.",
+    comment_not_found:
+      "We couldn't find that comment. It may have been removed, or you no longer have access.",
+    comment_deleted: "This comment was already deleted.",
+    invalid_parent: "You can only reply to a comment that is still there, not to another reply.",
     // Reports and the audit log both use this code; reports also cap the period at 366 days.
     invalid_period:
       "Those dates don't work. The To date must be on or after the From date, and a report covers at most 366 days.",
