@@ -1,6 +1,7 @@
 import { getDebt, isPayable, listMyDebts, listMyOpenDebts, myBalances } from "../src/api/debts";
 import { ApiError, messageFor, TooManyItemsError } from "../src/api/errors";
 import {
+  canAttachProof,
   cancelSettlement,
   confirmSettlement,
   listSettlements,
@@ -10,6 +11,7 @@ import {
   type NewSettlement,
   recordSettlement,
   rejectSettlement,
+  type SettlementStatus,
   STATUS_LABELS,
 } from "../src/api/settlements";
 
@@ -183,7 +185,64 @@ describe("debts and balances", () => {
   });
 });
 
+describe("who may add a proof", () => {
+  const proof = (file_id: string) => ({
+    file_id,
+    content_type: "image/jpeg",
+    size_bytes: 1000,
+    attached_by: "u1",
+    attached_at: "2026-12-18T10:00:00Z",
+  });
+  const base = {
+    status: "completed" as SettlementStatus,
+    payer: { id: "u1", display_name: "Ayesha" },
+    recipient: { id: "u2", display_name: "Sana" },
+    attachments: [] as ReturnType<typeof proof>[],
+  };
+  const active = { status: "active" as const, role: "member" as const };
+  const group = { status: "active" as const };
+
+  it("lets the payer and the recipient, and nobody else", () => {
+    expect(canAttachProof(base, "u1", active, group)).toBe(true);
+    expect(canAttachProof(base, "u2", active, group)).toBe(true);
+    expect(canAttachProof(base, "u3", active, group)).toBe(false);
+    expect(canAttachProof(base, null, active, group)).toBe(false);
+  });
+
+  it("refuses a Viewer and an archived workspace", () => {
+    expect(canAttachProof(base, "u1", { ...active, role: "viewer" }, group)).toBe(false);
+    expect(canAttachProof(base, "u1", { ...active, status: "archived" }, group)).toBe(false);
+  });
+
+  it.each([
+    ["pending", true],
+    ["completed", true],
+    ["rejected", false],
+    ["cancelled", false],
+  ] as const)("a %s payment: %s", (status, allowed) => {
+    expect(canAttachProof({ ...base, status }, "u1", active, group)).toBe(allowed);
+  });
+
+  it("stops at 3 proofs", () => {
+    const two = [proof("a"), proof("b")];
+    expect(canAttachProof({ ...base, attachments: two }, "u1", active, group)).toBe(true);
+    const three = [...two, proof("c")];
+    expect(canAttachProof({ ...base, attachments: three }, "u1", active, group)).toBe(false);
+  });
+
+  it("refuses an archived group but not one that couldn't be read", () => {
+    expect(canAttachProof(base, "u1", active, { status: "archived" })).toBe(false);
+    expect(canAttachProof(base, "u1", active, null)).toBe(true);
+  });
+});
+
 describe("payment error messages", () => {
+  it("words settlement_closed", () => {
+    expect(messageFor(new ApiError(409, "settlement_closed", "server words"))).toBe(
+      "This payment was cancelled or rejected, so no proof can be added.",
+    );
+  });
+
   it.each([
     ["settlement_not_pending", "This payment has already been answered or cancelled."],
     [

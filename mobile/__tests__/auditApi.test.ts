@@ -88,6 +88,6 @@ describe("periodFilters", () => {
 
 it("words invalid_period plainly", () => {
   expect(messageFor(new ApiError(422, "invalid_period", "detail"))).toBe(
-    "The From date must be before the To date.",
+    "Those dates don't work. The To date must be on or after the From date, and a report covers at most 366 days.",
   );
 });

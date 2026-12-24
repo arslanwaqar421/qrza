@@ -227,11 +227,20 @@ async def sign_in_with_provider(
                 )
                 signed_in, session_id = await _start_session(session, keys, client)
         except IntegrityError as error:
-            taken = db_constraint(error) in (
+            constraint = db_constraint(error)
+            taken = constraint in (
                 accounts_repo.EMAIL_TAKEN_CONSTRAINT,
                 identities_repo.IDENTITY_TAKEN_CONSTRAINT,
             )
-            if not taken or attempt > 0:
+            if not taken:
+                raise
+            if attempt > 0:
+                if constraint == identities_repo.IDENTITY_TAKEN_CONSTRAINT:
+                    # Still taken on the second pass although no active link owns it:
+                    # an unlinked row (of someone else) holds the subject, and a soft
+                    # unlink keeps it. Refuse the sign-in rather than fail with a 500.
+                    log.info("provider_subject_unlinked_elsewhere", provider=account.provider)
+                    raise InvalidCredentialsError from None
                 raise
             continue
         log.info(

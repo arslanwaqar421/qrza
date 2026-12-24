@@ -22,7 +22,7 @@ export function workspace(overrides: Partial<Workspace> = {}): Workspace {
   };
 }
 
-type Route = (init: RequestInit) => Response;
+type Route = (init: RequestInit) => Response | Promise<Response>;
 
 /** Stub fetch with handlers keyed on "METHOD /url"; anything else is a 404. */
 export function stubFetch(routes: Record<string, Route>) {

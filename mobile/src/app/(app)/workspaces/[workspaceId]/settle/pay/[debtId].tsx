@@ -7,6 +7,7 @@ import { AbortedError, ApiError, messageFor, SignedOutError } from "../../../../
 import { getGroup } from "../../../../../../api/groups";
 import { listAccountsOf, revealAccountOf } from "../../../../../../api/paymentAccounts";
 import {
+  canAttachProof,
   METHOD_LABELS,
   METHODS,
   NOTE_MAX,
@@ -180,6 +181,15 @@ export default function RecordPayment() {
     else router.replace({ pathname: "/workspaces/[workspaceId]/settle", params: { workspaceId } });
   }
 
+  /** Replaces this screen, so going back never lands on the form again. */
+  function addProof() {
+    if (!done) return;
+    router.replace({
+      pathname: "/workspaces/[workspaceId]/payments/[settlementId]",
+      params: { workspaceId, settlementId: done.id },
+    });
+  }
+
   const iOwe = !!debt && debt.debtor.id === myId;
   const other = debt ? (iOwe ? debt.creditor : debt.debtor) : null;
   const otherName = other?.display_name ?? "Former member";
@@ -205,6 +215,10 @@ export default function RecordPayment() {
             <Text style={styles.body} accessibilityRole="alert">
               {resultText(done)}
             </Text>
+            {data &&
+            canAttachProof({ ...done, attachments: [] }, myId, data.workspace, data.group) ? (
+              <Button title="Add proof" variant="secondary" onPress={addProof} />
+            ) : null}
             <Button title="Done" onPress={finish} />
           </View>
         ) : null}

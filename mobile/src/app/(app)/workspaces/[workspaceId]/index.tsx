@@ -6,6 +6,7 @@ import { actorName } from "../../../../api/activity";
 import { canReadAuditLog } from "../../../../api/audit";
 import { type Dashboard, getDashboard } from "../../../../api/dashboard";
 import { canCreateGroup, listGroups } from "../../../../api/groups";
+import { mayBeOfferedOwnership } from "../../../../api/ownershipTransfers";
 import { rememberWorkspace } from "../../../../api/profile";
 import { canEditWorkspace, getWorkspace, ROLE_LABELS } from "../../../../api/workspaces";
 import { useSession } from "../../../../auth/useSession";
@@ -15,6 +16,7 @@ import { useQuery } from "../../../../data/useQuery";
 import { POLICY_OPTIONS } from "../../../../data/workspaceForm";
 import { Button } from "../../../../ui/Button";
 import { Loadable } from "../../../../ui/Loadable";
+import { OwnershipOfferCard } from "../../../../ui/OwnershipOfferCard";
 import { Row } from "../../../../ui/Row";
 import { Screen } from "../../../../ui/Screen";
 import { colors, space } from "../../../../ui/theme";
@@ -74,6 +76,19 @@ export default function WorkspaceHome() {
                 <Text style={styles.archived}>Archived: read only</Text>
               ) : null}
             </View>
+            {mayBeOfferedOwnership(workspace) ? (
+              <OwnershipOfferCard
+                key={workspace.id}
+                workspace={workspace}
+                myId={myId}
+                onAccepted={() => {
+                  // The new role changes what the screen shows and offers.
+                  query.reload();
+                  dashboardQuery.reload();
+                  groupsQuery.reload();
+                }}
+              />
+            ) : null}
             <Loadable
               loading={dashboardQuery.loading}
               error={dashboardQuery.error}
@@ -88,6 +103,16 @@ export default function WorkspaceHome() {
               onPress={() =>
                 router.push({
                   pathname: "/workspaces/[workspaceId]/settle",
+                  params: { workspaceId: workspace.id },
+                })
+              }
+            />
+            <Button
+              title="Reports"
+              variant="secondary"
+              onPress={() =>
+                router.push({
+                  pathname: "/workspaces/[workspaceId]/reports",
                   params: { workspaceId: workspace.id },
                 })
               }

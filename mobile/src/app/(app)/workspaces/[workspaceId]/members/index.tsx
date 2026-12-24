@@ -124,6 +124,18 @@ export default function Members() {
                 }
               />
             ) : null}
+            {workspace.type === "organization" && workspace.role === "owner" ? (
+              <Button
+                title="Transfer ownership"
+                variant="secondary"
+                onPress={() =>
+                  router.push({
+                    pathname: "/workspaces/[workspaceId]/ownership",
+                    params: { workspaceId: workspace.id },
+                  })
+                }
+              />
+            ) : null}
             {canLeave(workspace) ? (
               <View style={styles.danger}>
                 <Button

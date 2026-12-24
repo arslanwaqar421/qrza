@@ -15,6 +15,7 @@ export function workspaceTabs(workspace: Workspace): Tab[] {
     { path: "/groups", label: "Groups" },
     { path: "/debts", label: "Debts" },
     { path: "/categories", label: "Categories" },
+    { path: "/reports", label: "Reports" },
     ...(canManageInvitations(workspace) ? [{ path: "/invitations", label: "Invitations" }] : []),
     ...(canReadAuditLog(workspace) ? [{ path: "/audit", label: "Audit log" }] : []),
     { path: "/settings", label: "Settings" },

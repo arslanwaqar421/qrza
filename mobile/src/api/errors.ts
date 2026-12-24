@@ -85,6 +85,12 @@ const MESSAGES = new Map<string, string>(
     not_workspace_member: "Only members of this workspace can be added to a group.",
     remove_self: "To take yourself out of a group, leave it instead.",
     last_manager: "The group needs another manager before its last manager leaves.",
+    transfer_not_found:
+      "We couldn't find that ownership offer. It may have been withdrawn, or you no longer have access.",
+    transfer_already_pending: "An ownership offer is already waiting for an answer.",
+    transfer_not_pending: "This ownership offer has already been answered, cancelled or expired.",
+    invalid_transfer_target: "Ownership can only go to another active member of this workspace.",
+    personal_workspace_restricted: "Your personal workspace can't change owner.",
     invitation_not_pending: "Only a pending invitation can be revoked.",
     invitation_invalid: "This invitation code isn't valid. Ask for a new one.",
     email_unverified:
@@ -137,7 +143,25 @@ const MESSAGES = new Map<string, string>(
     payment_account_not_found:
       "We couldn't find that payment account. It may have been removed.",
     payment_account_unavailable: "This payment account can't be shown right now. Try again later.",
-    invalid_period: "The From date must be before the To date.",
+    // Reports and the audit log both use this code; reports also cap the period at 366 days.
+    invalid_period:
+      "Those dates don't work. The To date must be on or after the From date, and a report covers at most 366 days.",
+    report_timeout: "The report took too long. Try a shorter period.",
+    file_too_large: "That image is over 10 MB. Choose a smaller one.",
+    file_type_not_allowed: "Only JPEG, PNG or WEBP images can be added.",
+    storage_quota_exceeded:
+      "This workspace has used all its file storage, so no more images can be added.",
+    too_many_pending_uploads:
+      "Too many uploads are still in progress. Wait a few minutes and try again.",
+    upload_expired: "The upload took too long. Add the image again.",
+    // Not an API code: storage refused the presigned POST.
+    upload_failed: "The image couldn't be uploaded. Try again.",
+    file_not_found: "We couldn't find that file. It may have been removed.",
+    file_not_ready: "The image is still being checked. Try again in a moment.",
+    attachment_limit_reached: "No more images can be added here.",
+    settlement_closed: "This payment was cancelled or rejected, so no proof can be added.",
+    attachment_not_found: "That receipt was already removed.",
+    invalid_file_purpose: "That image was uploaded for something else. Add it again.",
     // Not an API code: the add-expense screen's name for idempotency_key_reused.
     expense_already_saved:
       "An expense from this screen was already saved. Check the group's expenses before adding another.",
