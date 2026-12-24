@@ -32,10 +32,11 @@ through ``GroupSession``; every other route here answers them 404.
 Lists take ``limit`` (1 to 100) and ``cursor`` and answer ``{data, next_cursor}``.
 """
 
+import re
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request, Response, status
+from fastapi import APIRouter, Header, Query, Request, Response, status
 from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
@@ -56,11 +57,13 @@ from qrza.modules.groups.api.schemas import (
     GroupResponse,
     ParticipantListResponse,
     ParticipantResponse,
+    UpdateCategoryRequest,
     UpdateGroupRequest,
 )
 from qrza.modules.groups.domain.errors import GroupsError
 from qrza.modules.groups.domain.model import (
     Category,
+    CategoryChanges,
     Group,
     GroupChanges,
     NewCategory,
@@ -81,6 +84,9 @@ GROUP_ARCHIVE_PER_USER = 30
 PARTICIPANT_CHANGE_PER_USER = 60
 GROUP_LEAVE_PER_USER = 30
 CATEGORY_CREATE_PER_USER = 30
+CATEGORY_CHANGE_PER_USER = 60
+IfMatch = Annotated[str | None, Header(alias="If-Match")]
+_ETAG = re.compile(r'^"([1-9][0-9]{0,8})"$')
 Oversight = Annotated[bool, Query(description="Owner/Admin read of groups they are not in")]
 
 
@@ -102,8 +108,19 @@ def _participant(participant: Participant) -> ParticipantResponse:
     return ParticipantResponse.model_validate(participant, from_attributes=True)
 
 
-def _category(category: Category) -> CategoryResponse:
+def _category(category: Category, response: Response | None = None) -> CategoryResponse:
+    if response is not None:
+        response.headers["ETag"] = f'"{category.version}"'
     return CategoryResponse.model_validate(category, from_attributes=True)
+
+
+def _expected_version(if_match: str | None) -> int:
+    if if_match is None:
+        raise ApiError(428, "precondition_required", "send If-Match with the category's ETag")
+    match = _ETAG.fullmatch(if_match.strip())
+    if match is None:
+        raise ApiError(412, "version_conflict", "If-Match does not name a version of this")
+    return int(match.group(1))
 
 
 def _balance(balance: ParticipantBalance) -> BalanceResponse:
@@ -295,7 +312,7 @@ async def list_categories(
 
 @router.post("/categories", status_code=status.HTTP_201_CREATED, response_model=CategoryResponse)
 async def create_category(
-    body: CreateCategoryRequest, scope: WorkspaceSession, request: Request
+    body: CreateCategoryRequest, scope: WorkspaceSession, request: Request, response: Response
 ) -> CategoryResponse:
     await _limit(request, scope, "category_create", CATEGORY_CREATE_PER_USER)
     try:
@@ -304,4 +321,40 @@ async def create_category(
         )
     except GroupsError as error:
         raise _api_error(error) from None
-    return _category(created)
+    return _category(created, response)
+
+
+@router.patch("/categories/{category_id}", response_model=CategoryResponse)
+async def update_category(
+    *,
+    category_id: uuid.UUID,
+    body: UpdateCategoryRequest,
+    scope: WorkspaceSession,
+    request: Request,
+    response: Response,
+    if_match: IfMatch = None,
+) -> CategoryResponse:
+    await _limit(request, scope, "category_change", CATEGORY_CHANGE_PER_USER)
+    expected = _expected_version(if_match)
+    try:
+        changed = await categories.update_category(
+            scope,
+            category_id,
+            expected,
+            CategoryChanges(name=body.name, icon=body.icon, color=body.color),
+        )
+    except GroupsError as error:
+        raise _api_error(error) from None
+    return _category(changed, response)
+
+
+@router.post("/categories/{category_id}/archive", response_model=CategoryResponse)
+async def archive_category(
+    category_id: uuid.UUID, scope: WorkspaceSession, request: Request, response: Response
+) -> CategoryResponse:
+    await _limit(request, scope, "category_change", CATEGORY_CHANGE_PER_USER)
+    try:
+        archived = await categories.archive_category(scope, category_id)
+    except GroupsError as error:
+        raise _api_error(error) from None
+    return _category(archived, response)
