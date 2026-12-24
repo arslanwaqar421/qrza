@@ -7,6 +7,7 @@ import { useSession } from "../../../../../../auth/useSession";
 import { formatAmount } from "../../../../../../data/money";
 import { formatMonth } from "../../../../../../data/reportPeriod";
 import { useQuery } from "../../../../../../data/useQuery";
+import { ExportPanel } from "../../../../../../ui/ExportPanel";
 import { Loadable } from "../../../../../../ui/Loadable";
 import {
   PeriodLine,
@@ -48,14 +49,14 @@ function Loaded({ workspaceId, groupId, from, to }: Ids & { from?: string; to?: 
       hasData={query.data !== undefined}
       onRetry={query.reload}
     >
-      {query.data ? <Figures report={query.data} /> : null}
+      {query.data ? <Figures workspaceId={workspaceId} report={query.data} /> : null}
     </Loadable>
   );
 }
 
 const count = (expenses: number) => (expenses === 1 ? "1 expense" : `${expenses} expenses`);
 
-function Figures({ report }: { report: GroupReport }) {
+function Figures({ workspaceId, report }: { workspaceId: string; report: GroupReport }) {
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
   const { currency, totals } = report;
@@ -116,6 +117,14 @@ function Figures({ report }: { report: GroupReport }) {
           </Section>
         </>
       )}
+      <ExportPanel
+        key={`${report.from}_${report.to}`}
+        workspaceId={workspaceId}
+        scope="group"
+        groupId={report.group_id}
+        from={report.from}
+        to={report.to}
+      />
     </>
   );
 }

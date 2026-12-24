@@ -113,6 +113,7 @@ function routes(data: Expense = expense(), query = "") {
   return {
     [`GET ${API}/expenses/${EXPENSE_ID}${query}`]: () => Response.json(data),
     [`GET ${API}/expenses/${EXPENSE_ID}/history${query}`]: () => Response.json(HISTORY),
+    [`GET ${API}/expenses/${EXPENSE_ID}/comments${query}`]: () => Response.json({ data: [], next_cursor: null }),
     [`GET ${API}/groups/${GROUP_ID}/participants${query ? `${query}&` : "?"}limit=100`]: () => Response.json(PEOPLE),
   };
 }

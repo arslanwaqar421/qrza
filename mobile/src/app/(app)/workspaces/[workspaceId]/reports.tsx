@@ -2,10 +2,15 @@ import { Stack, useLocalSearchParams } from "expo-router";
 import { useCallback } from "react";
 import { Text } from "react-native";
 
-import { getPersonalReport, type PaidShare, type PersonalReport } from "../../../../api/reports";
+import {
+  getPersonalReport,
+  type PaidShare,
+  type PersonalReport,
+} from "../../../../api/reports";
 import { direction, formatAmount, magnitude } from "../../../../data/money";
 import { formatMonth } from "../../../../data/reportPeriod";
 import { useQuery } from "../../../../data/useQuery";
+import { ExportPanel } from "../../../../ui/ExportPanel";
 import { Loadable } from "../../../../ui/Loadable";
 import {
   PeriodLine,
@@ -24,15 +29,26 @@ export default function Reports() {
     <Screen>
       <Stack.Screen options={{ title: "Reports" }} />
       <ReportByPeriod
-        report={({ from, to }) => <Report workspaceId={workspaceId} from={from} to={to} />}
+        report={({ from, to }) => (
+          <Report workspaceId={workspaceId} from={from} to={to} />
+        )}
       />
     </Screen>
   );
 }
 
-function Report({ workspaceId, from, to }: { workspaceId: string; from?: string; to?: string }) {
+function Report({
+  workspaceId,
+  from,
+  to,
+}: {
+  workspaceId: string;
+  from?: string;
+  to?: string;
+}) {
   const load = useCallback(
-    (signal: AbortSignal) => getPersonalReport(workspaceId, { from, to }, signal),
+    (signal: AbortSignal) =>
+      getPersonalReport(workspaceId, { from, to }, signal),
     [workspaceId, from, to],
   );
   const query = useQuery(load);
@@ -43,12 +59,20 @@ function Report({ workspaceId, from, to }: { workspaceId: string; from?: string;
       hasData={query.data !== undefined}
       onRetry={query.reload}
     >
-      {query.data ? <Figures report={query.data} /> : null}
+      {query.data ? (
+        <Figures workspaceId={workspaceId} report={query.data} />
+      ) : null}
     </Loadable>
   );
 }
 
-function Figures({ report }: { report: PersonalReport }) {
+function Figures({
+  workspaceId,
+  report,
+}: {
+  workspaceId: string;
+  report: PersonalReport;
+}) {
   const { currency, totals, settled, outstanding } = report;
   const money = (amount: string) => formatAmount(amount, currency);
   const breakdown = (key: string, title: string, value: PaidShare) => {
@@ -85,7 +109,11 @@ function Figures({ report }: { report: PersonalReport }) {
       ) : (
         <>
           <Section title="Totals">
-            {figure("Paid", money(totals.paid), `You paid ${money(totals.paid)} in this period.`)}
+            {figure(
+              "Paid",
+              money(totals.paid),
+              `You paid ${money(totals.paid)} in this period.`,
+            )}
             {figure(
               "Your share",
               money(totals.share),
@@ -100,7 +128,11 @@ function Figures({ report }: { report: PersonalReport }) {
           </Section>
           <Section title="By category">
             {report.by_category.map((item) =>
-              breakdown(item.category.id, item.category.name ?? "Uncategorised", item),
+              breakdown(
+                item.category.id,
+                item.category.name ?? "Uncategorised",
+                item,
+              ),
             )}
           </Section>
         </>
@@ -118,15 +150,28 @@ function Figures({ report }: { report: PersonalReport }) {
         )}
       </Section>
       <Section title="Open now">
-        <Text style={styles.muted}>This is today&apos;s balance, not the period&apos;s.</Text>
+        <Text style={styles.muted}>
+          This is today&apos;s balance, not the period&apos;s.
+        </Text>
         {figure(
           "Owed to you",
           money(outstanding.owed_to_me),
           `Owed to you today: ${money(outstanding.owed_to_me)}.`,
         )}
-        {figure("You owe", money(outstanding.i_owe), `You owe ${money(outstanding.i_owe)} today.`)}
+        {figure(
+          "You owe",
+          money(outstanding.i_owe),
+          `You owe ${money(outstanding.i_owe)} today.`,
+        )}
         {figure("Net", openNet, `Net balance today: ${openNet}.`)}
       </Section>
+      <ExportPanel
+        key={`${report.from}_${report.to}`}
+        workspaceId={workspaceId}
+        scope="personal"
+        from={report.from}
+        to={report.to}
+      />
     </>
   );
 }

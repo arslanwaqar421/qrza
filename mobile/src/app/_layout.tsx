@@ -5,6 +5,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 
 import { session } from "../auth/session";
 import { useSession } from "../auth/useSession";
+import { startExportCleanup } from "../exports/exportFile";
 import { pendingLinks } from "../links/pendingLinks";
 import { enablePush, startPush } from "../notifications/push";
 import { Button } from "../ui/Button";
@@ -20,6 +21,7 @@ export default function RootLayout() {
     void session.restore();
   }, []);
   useEffect(() => startPush(), []);
+  useEffect(() => startExportCleanup(), []);
 
   const router = useRouter();
   const signedIn = state.status === "signedIn";

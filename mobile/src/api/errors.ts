@@ -147,8 +147,9 @@ const MESSAGES = new Map<string, string>(
       "We couldn't find that comment. It may have been removed, or you no longer have access.",
     comment_deleted: "This comment was already deleted.",
     invalid_parent: "You can only reply to a comment that is still there, not to another reply.",
+    // Reports and the audit log both use this code; reports also cap the period at 366 days.
     invalid_period:
-      "Those dates don't work for a report. Use at most 366 days, ending on or after the start.",
+      "Those dates don't work. The To date must be on or after the From date, and a report covers at most 366 days.",
     report_timeout: "The report took too long. Try a shorter period.",
     file_too_large: "That image is over 10 MB. Choose a smaller one.",
     file_type_not_allowed: "Only JPEG, PNG or WEBP images can be added.",
