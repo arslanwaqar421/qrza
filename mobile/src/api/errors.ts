@@ -85,6 +85,12 @@ const MESSAGES = new Map<string, string>(
     not_workspace_member: "Only members of this workspace can be added to a group.",
     remove_self: "To take yourself out of a group, leave it instead.",
     last_manager: "The group needs another manager before its last manager leaves.",
+    transfer_not_found:
+      "We couldn't find that ownership offer. It may have been withdrawn, or you no longer have access.",
+    transfer_already_pending: "An ownership offer is already waiting for an answer.",
+    transfer_not_pending: "This ownership offer has already been answered, cancelled or expired.",
+    invalid_transfer_target: "Ownership can only go to another active member of this workspace.",
+    personal_workspace_restricted: "Your personal workspace can't change owner.",
     invitation_not_pending: "Only a pending invitation can be revoked.",
     invitation_invalid: "This invitation code isn't valid. Ask for a new one.",
     email_unverified:
