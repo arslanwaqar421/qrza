@@ -1,6 +1,6 @@
 import { Link } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text } from "react-native";
+import { AccessibilityInfo, Alert, StyleSheet, Text } from "react-native";
 
 import { ApiError, messageFor } from "../api/errors";
 import { googleClientId, GoogleSignInError, signInWithGoogle } from "../auth/google";
@@ -25,6 +25,8 @@ function googleMessage(error: unknown): string {
   return messageFor(error);
 }
 
+const REACTIVATE_EXPIRED = "That took too long. Sign in again.";
+
 export default function SignIn() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -35,6 +37,43 @@ export default function SignIn() {
   const google = googleClientId() !== null;
   // Set at once, unlike state, so a second tap or Enter can't send twice.
   const inFlight = useRef(false);
+
+  /** Ask whether to bring a deactivated account back; the ticket lives only in this call. */
+  function offerReactivation(ticket: string) {
+    Alert.alert(
+      "Reactivate your account?",
+      "Your account is deactivated. Reactivate it to sign in.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Reactivate", onPress: () => void reactivate(ticket) },
+      ],
+      { cancelable: true },
+    );
+  }
+
+  async function reactivate(ticket: string) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setNotice(null);
+    setBusy(true);
+    let signedIn = false;
+    try {
+      // The router moves to the app once the session is signed in.
+      await session.reactivate(ticket);
+      signedIn = true;
+    } catch (error) {
+      const expired = error instanceof ApiError && error.code === "token_invalid";
+      const message = expired ? REACTIVATE_EXPIRED : messageFor(error);
+      if (expired) setPassword("");
+      setNotice(message);
+      AccessibilityInfo.announceForAccessibility(message);
+    } finally {
+      if (!signedIn) {
+        inFlight.current = false;
+        setBusy(false);
+      }
+    }
+  }
 
   async function submit() {
     if (inFlight.current) return;
@@ -57,6 +96,12 @@ export default function SignIn() {
       await session.signIn(normaliseEmail(email), password);
       signedIn = true;
     } catch (error) {
+      if (error instanceof ApiError && error.reactivationTicket) {
+        setBusy(false);
+        inFlight.current = false;
+        offerReactivation(error.reactivationTicket);
+        return;
+      }
       const message = messageFor(error);
       if (error instanceof ApiError && error.code === "invalid_credentials") setPassword("");
       setNotice(message);
@@ -77,6 +122,10 @@ export default function SignIn() {
       // The router moves to the app once the session is signed in.
       signedIn = (await signInWithGoogle()) === "signedIn";
     } catch (error) {
+      if (error instanceof ApiError && error.reactivationTicket) {
+        offerReactivation(error.reactivationTicket);
+        return;
+      }
       const message = googleMessage(error);
       setNotice(message);
       AccessibilityInfo.announceForAccessibility(message);

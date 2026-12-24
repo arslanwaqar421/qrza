@@ -148,5 +148,8 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     typeof problem.detail === "string" ? problem.detail : null,
     toFieldErrors(problem.errors),
     typeof problem.request_id === "string" ? problem.request_id : null,
+    problem.code === "account_deactivated" && typeof problem.reactivation_ticket === "string"
+      ? problem.reactivation_ticket
+      : null,
   );
 }

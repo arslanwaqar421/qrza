@@ -195,6 +195,18 @@ export class Session {
     await this.begin(response);
   }
 
+  /**
+   * Redeem the ticket a deactivated account's sign-in was answered with (`POST
+   * /auth/reactivate`) and sign in. The ticket is single-use and never kept.
+   */
+  async reactivate(ticket: string): Promise<void> {
+    const response = await this.http<SignInResponse>("/auth/reactivate", {
+      method: "POST",
+      body: { ticket },
+    });
+    await this.begin(response);
+  }
+
   /** A single-use nonce for a provider sign-in (`POST /auth/oauth/nonce`). */
   async oauthNonce(): Promise<string> {
     const response = await this.http<{ nonce?: unknown }>("/auth/oauth/nonce", {
@@ -343,6 +355,23 @@ export class Session {
     await this.authorized<void>("/auth/logout-all", { method: "POST" });
     if (generation === this.generation) {
       // Every sign-in has ended already, and the API removed their devices.
+      const finishes = this.startSignOutTasks();
+      await this.finishSignOutTasks(finishes, null, {
+        superseded: () => this.generation !== generation,
+      });
+      await this.endLocally();
+    }
+  }
+
+  /**
+   * Deactivate the signed-in person's account (`POST /me/deactivate`). The API
+   * ends every sign-in itself, so, as with signing out everywhere, the session
+   * ends here only once it confirms; any failure keeps the session and throws.
+   */
+  async deactivate(): Promise<void> {
+    const generation = this.generation;
+    await this.authorized<void>("/me/deactivate", { method: "POST" });
+    if (generation === this.generation) {
       const finishes = this.startSignOutTasks();
       await this.finishSignOutTasks(finishes, null, {
         superseded: () => this.generation !== generation,

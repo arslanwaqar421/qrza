@@ -437,6 +437,43 @@ describe("Session", () => {
     expect(store.value).toBe("refresh-1");
   });
 
+  it("ends the session only once the API accepts the deactivation", async () => {
+    const { session, store, calls } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      return undefined;
+    });
+    await session.signIn("a@example.com", "pw");
+    await session.deactivate();
+    expect(calls[1]).toEqual({
+      path: "/me/deactivate",
+      options: { method: "POST", accessToken: "access-1" },
+    });
+    expect(session.getState()).toEqual({ status: "signedOut" });
+    expect(store.value).toBeNull();
+  });
+
+  it("keeps the session when deactivation is refused for open balances", async () => {
+    const { session, store } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      throw new ApiError(409, "open_balances", null);
+    });
+    await session.signIn("a@example.com", "pw");
+    await expect(session.deactivate()).rejects.toMatchObject({ code: "open_balances" });
+    expect(session.getState()).toEqual({ status: "signedIn", user });
+    expect(store.value).toBe("refresh-1");
+  });
+
+  it("signs in with a reactivation ticket", async () => {
+    const { session, store, calls } = setup(() => ({ ...tokens(1), user }));
+    await session.reactivate("ticket-123");
+    expect(calls[0]).toEqual({
+      path: "/auth/reactivate",
+      options: { method: "POST", body: { ticket: "ticket-123" } },
+    });
+    expect(session.getState()).toEqual({ status: "signedIn", user });
+    expect(store.value).toBe("refresh-1");
+  });
+
   it("does not let a refresh that finishes after sign-out bring the session back", async () => {
     let release: () => void = () => {};
     const gate = new Promise<void>((resolve) => {
