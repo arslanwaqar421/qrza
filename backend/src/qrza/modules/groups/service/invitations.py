@@ -38,6 +38,7 @@ from qrza.modules.groups.domain.errors import (
     InvitationNotFoundError,
     InvitationNotPendingError,
     PersonalWorkspaceRestrictedError,
+    UserDeactivatedError,
 )
 from qrza.modules.groups.domain.model import (
     GroupInvitation,
@@ -80,6 +81,8 @@ async def create_invitation(
     if (await get_workspace(scope)).type != "organization":
         raise PersonalWorkspaceRestrictedError
     await writable(scope, group)
+    if await repo.email_is_deactivated(scope.session, email):
+        raise UserDeactivatedError
     token, hashed = new_token()
     with translated():
         # A pending invitation past its expiry no longer holds the email's slot.

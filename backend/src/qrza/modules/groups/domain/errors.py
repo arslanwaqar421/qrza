@@ -49,6 +49,12 @@ class OversightDisabledError(GroupsError):
     message = "Oversight is off in this workspace; the owner can turn it on."
 
 
+class UserDeactivatedError(GroupsError):
+    status = 409
+    code = "user_deactivated"
+    message = "This person's account is deactivated."
+
+
 class GroupArchivedError(GroupsError):
     status = 409
     code = "group_archived"

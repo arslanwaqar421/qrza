@@ -14,6 +14,7 @@ from qrza.modules.expenses.api import routes
 
 from .helpers import FOOD
 from .test_groups_api import Api, Person, Team, add, api, codes, create_group, team
+from .test_workspaces_api import deactivate
 
 pytestmark = pytest.mark.integration
 
@@ -623,3 +624,35 @@ async def test_an_archived_category_stays_on_its_expenses_but_cannot_be_picked(
         edit_path, json=json, headers={**team.member.headers, "If-Match": '"4"'}
     )
     assert back.status_code == 422, back.text
+
+
+async def test_a_deactivated_person_cannot_be_newly_put_on_an_expense(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    group = await trip(api, team)
+    created = await post(api, team, group, team.member, body(team.member, team.member, team.other))
+    path = f"{team.path}/expenses/{created.json()['id']}"
+    await deactivate(seed, team.other)
+
+    # New: as a participant or as a payer.
+    as_participant = await post(
+        api, team, group, team.member, body(team.member, team.member, team.other)
+    )
+    as_payer = await post(api, team, group, team.member, body(team.other, team.member))
+    assert codes(as_participant, as_payer) == [(409, "user_deactivated")] * 2
+
+    # Already on the expense: it can still be corrected, and they stay on it.
+    change = body(team.member, team.member, team.other, amount="500.00", reason="Wrong total")
+    edited = await api.http.put(
+        f"/api/v1{path}", json=change, headers={**team.member.headers, "If-Match": '"1"'}
+    )
+    assert edited.status_code == 200, edited.text
+    # Adding them anew to another expense that lacks them is refused.
+    lacking = await post(api, team, group, team.member, body(team.member, team.member))
+    add_them = body(team.member, team.member, team.other, reason="Add Other")
+    refused = await api.http.put(
+        f"/api/v1{team.path}/expenses/{lacking.json()['id']}",
+        json=add_them,
+        headers={**team.member.headers, "If-Match": '"1"'},
+    )
+    assert codes(refused) == [(409, "user_deactivated")]

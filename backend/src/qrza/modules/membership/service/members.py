@@ -42,12 +42,21 @@ async def list_members(
     *,
     search: str | None = None,
     role: str | None = None,
+    hide_deactivated: bool = False,
 ) -> tuple[list[Member], str | None]:
     """Active members with their name and role, never their email: one page of
     them, and the next page's cursor if there is one. ``search`` matches part of
-    the name; ``role`` keeps one role. A cursor this list did not give out is a 400."""
+    the name; ``role`` keeps one role; ``hide_deactivated`` leaves out deactivated
+    accounts (a search always does). A cursor this list did not give out is a 400."""
     after = read_cursor(cursor, repo.LIST_KEY)
-    rows = await repo.list_active(scope.session, limit + 1, after, search=search, role=role)
+    rows = await repo.list_active(
+        scope.session,
+        limit + 1,
+        after,
+        search=search,
+        role=role,
+        hide_deactivated=hide_deactivated or search is not None,
+    )
     page, following = cursor_page(rows, limit, repo.list_key)
     return [_member(row) for row in page], following
 

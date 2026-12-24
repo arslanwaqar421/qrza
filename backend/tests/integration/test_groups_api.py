@@ -23,7 +23,7 @@ from qrza.modules.expenses.public import ExpenseDraft, Participant, SplitMethod,
 from qrza.modules.groups.api import routes
 
 from .helpers import FOOD, Sessions, mark_email_verified, run
-from .test_workspaces_api import API, PASSWORD, problem, random_ip
+from .test_workspaces_api import API, PASSWORD, deactivate, problem, random_ip
 
 pytestmark = pytest.mark.integration
 
@@ -419,7 +419,15 @@ async def test_participants_show_names_and_roles_but_no_emails(api: Api, team: T
         (str(team.other.id), "Other", "member"),
         (str(team.viewer.id), "Viewer", "viewer"),
     }
-    assert set(items[0]) == {"user_id", "display_name", "role", "status", "joined_at"}
+    assert set(items[0]) == {
+        "user_id",
+        "display_name",
+        "role",
+        "status",
+        "joined_at",
+        "deactivated",
+    }
+    assert not any(p["deactivated"] for p in items)
     for who in (team.owner, team.admin, team.member, team.other, team.viewer):
         assert who.email not in response.text
     path = f"{team.path}/groups/{group}/participants"
@@ -907,3 +915,24 @@ async def test_category_look_alikes_are_refused(
         me=team.member.id,
     )
     assert written[0].name == "Books and Pens"
+
+
+async def test_a_deactivated_person_is_flagged_and_cannot_be_added_to_a_group(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    group = await create_group(api, team, team.member)
+    base = f"{team.path}/groups/{group}/participants"
+    await add(api, team, group, team.member, team.other)
+    await deactivate(seed, team.other)
+    # Someone already in the group stays, named and flagged.
+    shown = (await api.ok("GET", base, team.member))["data"]
+    assert {(p["display_name"], p["deactivated"]) for p in shown} == {
+        ("Member", False),
+        ("Other", True),
+    }
+    # A deactivated member cannot be newly added; an outsider's state stays hidden.
+    await deactivate(seed, team.admin)
+    again = await api.call("POST", base, team.member, {"user_id": str(team.admin.id)})
+    assert codes(again) == [(409, "user_deactivated")]
+    outside = await api.call("POST", base, team.member, {"user_id": str(team.outsider.id)})
+    assert codes(outside) == [(409, "not_workspace_member")]

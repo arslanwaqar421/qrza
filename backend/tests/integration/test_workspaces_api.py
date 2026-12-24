@@ -151,6 +151,11 @@ async def execute(seed: AsyncEngine, sql: str, **params: Any) -> None:
         await conn.execute(text(sql), params)
 
 
+async def deactivate(seed: AsyncEngine, who: Person) -> None:
+    """Setup only: the person's account is deactivated (as ``POST /me/deactivate`` leaves it)."""
+    await execute(seed, "UPDATE qrza.users SET status = 'deactivated' WHERE id = :u", u=who.id)
+
+
 async def verify(seed: AsyncEngine, *people: Person) -> None:
     """Mark their emails verified, skipping the verification mail and its token."""
     for who in people:
@@ -596,7 +601,14 @@ async def test_members_list_names_and_roles_but_no_emails(api: Api, team: Team) 
         (str(team.member.id), "member"),
         (str(team.viewer.id), "viewer"),
     }
-    assert set(items[0]) == {"id", "display_name", "role", "status", "joined_at"}
+    assert set(items[0]) == {
+        "id",
+        "display_name",
+        "role",
+        "status",
+        "joined_at",
+        "deactivated",
+    }
     assert team.member.email not in response.text
 
 
@@ -1692,3 +1704,31 @@ async def test_joining_needs_an_acceptance_recorded_in_the_same_transaction(
     )
     assert state == "pending:1:true"
     assert (await api.call("GET", f"/workspaces/{team.ws}", guest)).json()["role"] == "viewer"
+
+
+async def rows(api: Api, path: str, who: Person) -> list[dict[str, Any]]:
+    response = await api.call("GET", path, who)
+    assert response.status_code == 200, response.text
+    data: list[dict[str, Any]] = response.json()["data"]
+    return data
+
+
+async def test_members_show_who_is_deactivated_and_a_search_or_the_picker_leaves_them_out(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    await name(seed, team.member, "Zeeshan Khan")
+    await deactivate(seed, team.member)
+    path = f"/workspaces/{team.ws}"
+    listing = await rows(api, f"{path}/members", team.viewer)
+    # History keeps the name; the listing flags the person.
+    assert (str(team.member.id), "Zeeshan Khan", True) in {
+        (m["id"], m["display_name"], m["deactivated"]) for m in listing
+    }
+    assert [m["deactivated"] for m in listing].count(True) == 1
+    searched = await rows(api, f"{path}/members?q=Zeeshan", team.viewer)
+    assert searched == []
+    await name(seed, team.admin, "Bilal Ahmed")
+    assert len(await rows(api, f"{path}/members?q=Bilal", team.viewer)) == 1
+    picker = await rows(api, f"{path}/directory", team.viewer)
+    assert str(team.member.id) not in {p["id"] for p in picker}
+    assert len(picker) == len(listing) - 1

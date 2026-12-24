@@ -40,6 +40,13 @@ class SettlementsExistError(ExpenseError):
     message = "money has already moved against this expense, so it cannot be changed"
 
 
+class UserDeactivatedError(ExpenseError):
+    """A new payer or participant whose account is deactivated."""
+
+    code = "user_deactivated"
+    message = "a person on this expense has a deactivated account"
+
+
 class GroupArchivedError(ExpenseError):
     code = "group_archived"
     message = "the group is archived"
