@@ -119,6 +119,43 @@ export function canChangeExpense(
   );
 }
 
+/** An expense carries at most 10 receipts (API spec 8.4). */
+export const MAX_RECEIPTS = 10;
+
+/**
+ * Attach a receipt: the expense's creator or someone on it (a payer or in the
+ * split), never a Viewer, while the expense is active and has room (backend
+ * attachments service). The caller adds the group and oversight checks.
+ */
+export function canAttachReceipt(
+  workspace: Workspace,
+  expense: Pick<Expense, "status" | "created_by" | "payers" | "splits" | "attachments">,
+  userId: string,
+): boolean {
+  return (
+    canRecordExpense(workspace) &&
+    expense.status === "active" &&
+    expense.attachments.length < MAX_RECEIPTS &&
+    (expense.created_by.id === userId ||
+      expense.payers.some((p) => p.user_id === userId) ||
+      expense.splits.some((s) => s.user_id === userId))
+  );
+}
+
+/** Take a receipt off: who attached it, an Owner or an Admin, while the expense is active. */
+export function canRemoveReceipt(
+  workspace: Workspace,
+  expense: Pick<Expense, "status">,
+  attachment: { attached_by: string },
+  userId: string,
+): boolean {
+  return (
+    active(workspace) &&
+    expense.status === "active" &&
+    (attachment.attached_by === userId || ADMINS.includes(workspace.role))
+  );
+}
+
 /**
  * Write off a debt: only the workspace Owner, never on a debt they owe
  * themselves, only while it is open or partly paid and no payment on it is

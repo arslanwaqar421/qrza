@@ -55,6 +55,7 @@ function expense(debts: ExpenseDebt[] = [debt()], overrides: Partial<Expense> = 
     splits: [],
     debts,
     has_completed_settlements: false,
+    attachments: [],
     ...overrides,
   };
 }
