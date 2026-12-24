@@ -176,7 +176,7 @@ describe("sign in", () => {
     it.each([
       [
         new ApiError(409, "account_exists_link_required", "server words"),
-        "An account with this email already exists. Sign in with your password. Linking Google to it comes later.",
+        "An account with this email already exists. Sign in with your password, then link Google from the Account screen.",
       ],
       [
         new ApiError(403, "email_not_verified", "server words"),
