@@ -200,12 +200,22 @@ export interface ExpenseDebt {
   status: string;
 }
 
+/** A file attached to an expense or settlement; its bytes come from /api/files. */
+export interface Attachment {
+  file_id: string;
+  content_type: string;
+  size_bytes: number;
+  attached_by: string;
+  attached_at: string;
+}
+
 export interface Expense extends ExpenseSummary {
   description: string | null;
   payers: ExpensePayer[];
   splits: ExpenseSplit[];
   debts: ExpenseDebt[];
   has_completed_settlements: boolean;
+  attachments: Attachment[];
 }
 
 export interface ExpenseRevision {

@@ -28,7 +28,12 @@ export function setSignedOutHandler(handler: () => void): void {
   onSignedOut = handler;
 }
 
-async function toError(response: Response): Promise<ApiError> {
+/** Tell the app shell the session is gone (for calls that do not go through ``api``). */
+export function notifySignedOut(): void {
+  onSignedOut();
+}
+
+export async function toError(response: Response): Promise<ApiError> {
   let body: { code?: unknown; detail?: unknown; errors?: unknown } = {};
   try {
     body = await response.json();
@@ -238,6 +243,14 @@ export function describeError(error: unknown): string {
     payment_account_deactivated: "This payment account is deactivated, so it can't be changed.",
     payment_account_not_found: "That payment account doesn't exist or you can't see it.",
     payment_account_unavailable: "This payment account can't be shown right now. Try again later.",
+    file_type_not_allowed: "Only JPEG, PNG or WEBP pictures can be attached.",
+    file_too_large: "That file is over 10 MB. Choose a smaller one.",
+    file_not_ready: "Still checking the file, try again shortly.",
+    attachment_limit_reached: "This expense already has 10 receipts. Remove one first.",
+    storage_quota_exceeded: "This workspace has used up its file storage.",
+    already_attached: "That file is already attached.",
+    storage_unavailable: "The file couldn't be sent to storage. Try again shortly.",
+    upload_expired: "The upload took too long. Try again.",
   };
   return messages[error.code] ?? error.detail ?? "Something went wrong. Try again.";
 }
