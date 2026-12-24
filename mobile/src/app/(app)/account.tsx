@@ -70,6 +70,12 @@ export default function Account() {
         onPress={() => router.push("/payment-accounts")}
       />
       <Button
+        title="Notification settings"
+        variant="secondary"
+        disabled={busy !== null}
+        onPress={() => router.push("/notification-preferences")}
+      />
+      <Button
         title="Change password"
         variant="secondary"
         disabled={busy !== null}

@@ -27,6 +27,9 @@ class ParticipantNotFoundError(GroupNotFoundError):
 class CategoryNotFoundError(GroupNotFoundError):
     """No such active category in this workspace or the system set."""
 
+    code = "category_not_found"
+    message = "No such category."
+
 
 class GroupForbiddenError(GroupsError):
     status = 403
@@ -92,6 +95,12 @@ class CategoryExistsError(GroupsError):
     status = 409
     code = "category_exists"
     message = "A category with this name already exists."
+
+
+class CategoryVersionConflictError(GroupsError):
+    status = 412
+    code = "version_conflict"
+    message = "The category changed since you read it."
 
 
 class InvitationNotFoundError(GroupNotFoundError):

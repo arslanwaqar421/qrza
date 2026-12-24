@@ -16,7 +16,7 @@ anything there marked **Proposal** is not settled until it appears here.
 3. **Only the recorder can cancel a pending settlement.** A settlement that is
    still pending can be cancelled only by the person who recorded it.
 
-Status: not yet written into the Database Design and API Specification docs.
+Status: written into the Database Design and API Specification docs on 2026-12-24.
 
 ## 2026-12-17: Hosting and services
 

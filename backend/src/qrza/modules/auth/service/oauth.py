@@ -51,6 +51,11 @@ async def _take(redis: Redis, key: str) -> bytes | str | None:
     return value
 
 
+async def take_nonce(redis: Redis, nonce: str) -> bytes | str | None:
+    """Use up a nonce from ``issue_nonce``: None when unknown, expired or used."""
+    return await _take(redis, _key(_NONCE_KEY, nonce))
+
+
 async def _put(redis: Redis, key: str, value: str, ttl: timedelta) -> None:
     try:
         await redis.set(key, value, ex=ttl, nx=True)
@@ -100,7 +105,7 @@ async def sign_in_with_id_token(
     client: accounts.ClientInfo,
 ) -> tuple[SignedIn, bool]:
     """Use up the nonce, verify the app's ID token against it, then sign in."""
-    if await _take(redis, _key(_NONCE_KEY, nonce)) is None:
+    if await take_nonce(redis, nonce) is None:
         raise InvalidIdTokenError
     account = await google.verify(id_token, audiences=google.client_ids, nonce=nonce)
     return await accounts.sign_in_with_provider(sessions, keys, _provider_account(account), client)

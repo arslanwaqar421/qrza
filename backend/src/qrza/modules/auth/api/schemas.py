@@ -171,6 +171,16 @@ class OAuthSignInRequest(_Body):
     )
 
 
+class LinkIdentityRequest(OAuthSignInRequest):
+    provider: str = Field(min_length=1, max_length=32)
+
+
+class IdentityResponse(BaseModel):
+    provider: str
+    provider_email: str | None
+    linked_at: datetime
+
+
 class OAuthNonceResponse(BaseModel):
     nonce: str
     expires_at: datetime

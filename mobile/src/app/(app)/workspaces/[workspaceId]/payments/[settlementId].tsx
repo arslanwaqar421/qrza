@@ -5,13 +5,19 @@ import { StyleSheet, Text, View } from "react-native";
 import { AbortedError, SignedOutError } from "../../../../../api/errors";
 import type { PersonRef } from "../../../../../api/expenses";
 import { getGroup } from "../../../../../api/groups";
-import { getSettlement, METHOD_LABELS, STATUS_LABELS } from "../../../../../api/settlements";
+import {
+  canAttachProof,
+  getSettlement,
+  METHOD_LABELS,
+  STATUS_LABELS,
+} from "../../../../../api/settlements";
 import { getWorkspace } from "../../../../../api/workspaces";
 import { useSession } from "../../../../../auth/useSession";
 import { formatMoment } from "../../../../../data/dates";
 import { changeLabel, labelFor } from "../../../../../data/debtDetail";
 import { formatAmount } from "../../../../../data/money";
 import { useQuery } from "../../../../../data/useQuery";
+import { Attachments } from "../../../../../ui/Attachments";
 import { Button } from "../../../../../ui/Button";
 import { Loadable } from "../../../../../ui/Loadable";
 import { Row } from "../../../../../ui/Row";
@@ -142,6 +148,22 @@ export default function PaymentScreen() {
                 })
               }
             />
+
+            {query.data ? (
+              <Attachments
+                key={payment.id}
+                workspaceId={workspaceId}
+                target={{ kind: "settlements", id: payment.id }}
+                purpose="settlement_proof"
+                noun="Proof"
+                heading="Proof"
+                items={payment.attachments}
+                nameOf={actorName}
+                canAdd={canAttachProof(payment, myId, query.data.workspace, query.data.group)}
+                addWarning="A proof can't be removed once it's added."
+                onChanged={query.reload}
+              />
+            ) : null}
 
             <Text style={styles.heading} accessibilityRole="header">
               History

@@ -182,6 +182,11 @@ a {
   color: var(--muted);
 }
 
+caption {
+  text-align: left;
+  font-weight: 600;
+}
+
 .danger-zone {
   border-color: var(--fail);
 }
