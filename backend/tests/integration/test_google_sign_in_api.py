@@ -202,7 +202,7 @@ async def test_a_token_failing_a_check_gets_the_same_401(api: Api, claims: dict[
     assert response.json()["code"] == "oauth_failed"
 
 
-async def test_a_deactivated_account_cannot_sign_in_with_google(
+async def test_a_deactivated_account_gets_a_reactivation_ticket_from_google(
     api: Api, seed: AsyncEngine
 ) -> None:
     subject = new_subject()
@@ -213,8 +213,11 @@ async def test_a_deactivated_account_cannot_sign_in_with_google(
             {"id": first.json()["user"]["id"]},
         )
     response = await api.sign_in(sub=subject)
-    assert response.status_code == 401
-    assert response.json()["code"] == "oauth_failed"
+    assert response.status_code == 409
+    body = response.json()
+    assert body["code"] == "account_deactivated"
+    assert body["reactivation_ticket"]
+    assert "access_token" not in body
 
 
 async def test_only_configured_providers_answer(api: Api) -> None:
