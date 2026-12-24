@@ -1,11 +1,20 @@
 import type { ReactNode } from "react";
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet } from "react-native";
+import { KeyboardAvoidingView, Platform, RefreshControl, ScrollView, StyleSheet } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { colors, space } from "./theme";
 
 /** A scrolling screen that keeps fields clear of the keyboard and the notch. */
-export function Screen({ children }: { children: ReactNode }) {
+export function Screen({
+  children,
+  onRefresh,
+  refreshing = false,
+}: {
+  children: ReactNode;
+  /** Adds pull-to-refresh. */
+  onRefresh?: () => void;
+  refreshing?: boolean;
+}) {
   return (
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoidingView
@@ -16,6 +25,9 @@ export function Screen({ children }: { children: ReactNode }) {
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
           contentInsetAdjustmentBehavior="automatic"
+          refreshControl={
+            onRefresh ? <RefreshControl refreshing={refreshing} onRefresh={onRefresh} /> : undefined
+          }
         >
           {children}
         </ScrollView>
