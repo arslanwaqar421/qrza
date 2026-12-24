@@ -136,6 +136,7 @@ const payment: SettlementDetail = {
   completed_at: "2026-12-18T11:00:00Z",
   responded_at: "2026-12-18T11:00:00Z",
   response_note: null,
+  attachments: [],
   history: [
     {
       from_status: null,
@@ -202,6 +203,15 @@ async function pressAlertButton(alert: jest.SpyInstance, text: string) {
     await buttons.find((button) => button.text === text)?.onPress?.();
   });
 }
+
+const mockPick = jest.fn();
+jest.mock("../src/data/pickImage", () => ({
+  pickImage: (source: string) => mockPick(source),
+}));
+jest.mock("expo/fetch", () => ({
+  fetch: async () => ({ ok: true, status: 204 }),
+}));
+jest.mock("expo-file-system", () => ({ File: class {} }));
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -403,5 +413,135 @@ describe("payment detail", () => {
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/payments/s1" });
     await fireEvent.press(await screen.findByRole("button", { name: "Open debt" }));
     await waitFor(() => expect(screen).toHavePathname(debtUrl));
+  });
+
+  describe("proof", () => {
+    const attach = "/workspaces/w1/settlements/s2/attachments";
+    const proof = (file_id: string, attached_by: string, attached_at: string) => ({
+      file_id,
+      content_type: "image/jpeg",
+      size_bytes: 2 * 1024 * 1024,
+      attached_by,
+      attached_at,
+    });
+    const picked = {
+      status: "picked",
+      image: { uri: "file:///p.jpg", type: "image/jpeg", size: 10 },
+    };
+    /** The pending payment to me (s2), carrying these proofs and changes. */
+    const s2With = (attachments: ReturnType<typeof proof>[], extra: Partial<SettlementDetail> = {}) =>
+      (path: string, options: RequestOptions) =>
+        path === "/workspaces/w1/settlements/s2" && !options.method
+          ? {
+              ...payment,
+              id: "s2",
+              status: "pending",
+              completed_at: null,
+              responded_at: null,
+              recipient: people.u1,
+              history: [payment.history[0]],
+              attachments,
+              ...extra,
+            }
+          : undefined;
+    const open = () => renderRouter("src/app", { initialUrl: "/workspaces/w1/payments/s2" });
+
+    it("says when there is none, and offers adding to the recipient", async () => {
+      serve("member");
+      await open();
+      expect(await screen.findByText("No proofs yet.")).toBeTruthy();
+      expect(screen.getByRole("header", { name: "Proof" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Add proof" })).toBeTruthy();
+    });
+
+    it("lists proofs with size and who added them, with no remove action", async () => {
+      serve(
+        "member",
+        debtOf(),
+        s2With([proof("f2", "u1", "2026-12-19T10:00:00Z"), proof("f1", "u3", "2026-12-18T10:00:00Z")]),
+      );
+      await open();
+      expect(await screen.findByRole("button", { name: /^Proof 1, Sana · .*2\.0 MB$/ })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /^Proof 2, You · / })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
+    });
+
+    it("offers no adding to someone who is not on the payment", async () => {
+      serve("member");
+      await renderRouter("src/app", { initialUrl: "/workspaces/w1/payments/s1" });
+      expect(await screen.findByText("No proofs yet.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Add proof" })).toBeNull();
+    });
+
+    it("offers a Viewer no adding", async () => {
+      serve("viewer");
+      await open();
+      expect(await screen.findByText("No proofs yet.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Add proof" })).toBeNull();
+    });
+
+    it("offers no adding at 3 proofs", async () => {
+      const full = ["a", "b", "c"].map((id) => proof(id, "u1", "2026-12-18T10:00:00Z"));
+      serve("member", debtOf(), s2With(full));
+      await open();
+      expect(await screen.findByRole("button", { name: /^Proof 3,/ })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Add proof" })).toBeNull();
+    });
+
+    it("warns that a proof can't be removed before the picker, then uploads and lists it", async () => {
+      let attached = false;
+      serve("member", debtOf(), (path, options) => {
+        if (path === "/workspaces/w1/uploads") {
+          return { file_id: "f1", url: "https://s.example", fields: {}, expires_at: "" };
+        }
+        if (path.endsWith("/complete")) return {};
+        if (path === attach) {
+          attached = true;
+          return {};
+        }
+        return s2With(attached ? [proof("f1", "u1", "2026-12-18T10:00:00Z")] : [])(path, options);
+      });
+      mockPick.mockResolvedValue(picked);
+      await open();
+      await fireEvent.press(await screen.findByRole("button", { name: "Add proof" }));
+      expect(screen.getByText("A proof can't be removed once it's added.")).toBeTruthy();
+      expect(mockPick).not.toHaveBeenCalled();
+      await fireEvent.press(screen.getByRole("button", { name: "Choose from photos" }));
+      expect(mockPick).toHaveBeenCalledWith("library");
+      expect(await screen.findByRole("button", { name: /^Proof 1, You/ })).toBeTruthy();
+      expect(mockSession.authorized).toHaveBeenCalledWith(
+        "/workspaces/w1/uploads",
+        expect.objectContaining({ body: expect.objectContaining({ purpose: "settlement_proof" }) }),
+      );
+      expect(mockSession.authorized).toHaveBeenCalledWith(attach, {
+        method: "POST",
+        body: { file_id: "f1" },
+        signal: expect.any(AbortSignal),
+      });
+      expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
+    });
+
+    it("words settlement_closed and loads the payment again, so adding goes away", async () => {
+      let closed = false;
+      serve("member", debtOf(), (path, options) => {
+        if (path === "/workspaces/w1/uploads") {
+          return { file_id: "f1", url: "https://s.example", fields: {}, expires_at: "" };
+        }
+        if (path.endsWith("/complete")) return {};
+        if (path === attach) {
+          closed = true;
+          throw new ApiError(409, "settlement_closed", null);
+        }
+        return s2With([], { status: closed ? "cancelled" : "pending" })(path, options);
+      });
+      mockPick.mockResolvedValue(picked);
+      await open();
+      await fireEvent.press(await screen.findByRole("button", { name: "Add proof" }));
+      await fireEvent.press(screen.getByRole("button", { name: "Choose a file" }));
+      expect(
+        await screen.findByText("This payment was cancelled or rejected, so no proof can be added."),
+      ).toBeTruthy();
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Add proof" })).toBeNull());
+    });
   });
 });

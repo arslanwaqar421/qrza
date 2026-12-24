@@ -43,6 +43,10 @@ type Props = {
   canAdd: boolean;
   /** Who may remove one; leave out where nothing is ever removed. */
   canRemove?: (item: Attachment) => boolean;
+  /** The section's title; the plural of `noun` when left out. */
+  heading?: string;
+  /** Said above the sources, before anything is picked. */
+  addWarning?: string;
   nameOf: (userId: string) => string;
   /** The record changed: load it again. */
   onChanged: () => void;
@@ -74,6 +78,8 @@ export function Attachments({
   items,
   canAdd,
   canRemove,
+  heading,
+  addWarning,
   nameOf,
   onChanged,
 }: Props) {
@@ -231,7 +237,7 @@ export function Attachments({
   return (
     <View style={styles.list}>
       <Text style={styles.heading} accessibilityRole="header">
-        {`${noun}s`}
+        {heading ?? `${noun}s`}
       </Text>
       {shown.length === 0 ? <Text style={styles.muted}>{`No ${noneLeft}s yet.`}</Text> : null}
       {shown.map((item, index) => {
@@ -282,6 +288,7 @@ export function Attachments({
       ) : null}
       {canAdd && choosing ? (
         <>
+          {addWarning ? <Text style={styles.muted}>{addWarning}</Text> : null}
           {SOURCES.map(({ source, title }) => (
             <Button
               key={source}

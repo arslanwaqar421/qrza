@@ -149,6 +149,7 @@ const MESSAGES = new Map<string, string>(
     file_not_found: "We couldn't find that file. It may have been removed.",
     file_not_ready: "The image is still being checked. Try again in a moment.",
     attachment_limit_reached: "No more images can be added here.",
+    settlement_closed: "This payment was cancelled or rejected, so no proof can be added.",
     attachment_not_found: "That receipt was already removed.",
     invalid_file_purpose: "That image was uploaded for something else. Add it again.",
     // Not an API code: the add-expense screen's name for idempotency_key_reused.
