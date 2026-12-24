@@ -65,7 +65,10 @@ export function GroupShell({ children }: { children: ReactNode }) {
   );
 }
 
-/** Overview, Activity and Report of the group, keeping an oversight view on each. */
+/**
+ * Overview, Activity, Report and Recurring of the group, keeping an oversight view
+ * on each. Recurring expenses have no oversight read, so that tab is left out there.
+ */
 function GroupTabs({ workspaceId, groupId, oversight }: { workspaceId: string; groupId: string; oversight: boolean }) {
   const pathname = usePathname();
   const base = `/workspaces/${workspaceId}/groups/${groupId}`;
@@ -74,6 +77,7 @@ function GroupTabs({ workspaceId, groupId, oversight }: { workspaceId: string; g
     { path: base, label: "Overview" },
     { path: `${base}/activity`, label: "Activity" },
     { path: `${base}/report`, label: "Report" },
+    ...(oversight ? [] : [{ path: `${base}/recurring`, label: "Recurring" }]),
   ];
   return (
     <nav className="tabs" aria-label="Group">

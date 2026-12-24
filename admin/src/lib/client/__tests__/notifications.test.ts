@@ -18,6 +18,14 @@ function ref(overrides: Partial<Parameters<typeof notificationHref>[0]> = {}) {
 }
 
 describe("notificationHref", () => {
+  it("opens the group's recurring expenses for one that failed", () => {
+    const group = `${WS}/groups/${GROUP_ID}`;
+    expect(notificationHref(ref({ data: { group_id: GROUP_ID, recurring_expense_id: ENTITY } }))).toBe(
+      `${group}/recurring`,
+    );
+    expect(notificationHref(ref({ data: { group_id: GROUP_ID, recurring_expense_id: "../x" } }))).toBe(group);
+  });
+
   it("opens an expense inside its group", () => {
     expect(notificationHref(ref({ entity_type: "expense", entity_id: ENTITY, data: { group_id: GROUP_ID } }))).toBe(
       `${WS}/groups/${GROUP_ID}/expenses/${ENTITY}`,

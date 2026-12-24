@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   canAcceptOwnership,
   canArchiveWorkspace,
+  canControlRecurring,
+  canEditRecurring,
   canInviteToGroup,
   canOfferOwnership,
   mayBeOfferedOwnership,
@@ -152,5 +154,31 @@ describe("ownership transfer and group invitation permissions", () => {
     ["owner", "archived", false],
   ] as const)("%s in a %s workspace manages categories=%s", (role, status, manages) => {
     expect(canManageCategory(workspace({ role, status }))).toBe(manages);
+  });
+});
+
+describe("recurring expense permissions", () => {
+  const mine = { status: "active", created_by: "me" } as const;
+  const theirs = { status: "paused", created_by: "u2" } as const;
+
+  it("lets only the creator edit, and the creator, an Owner or an Admin control", () => {
+    const member = workspace({ role: "member" });
+    expect(canEditRecurring(member, mine, "me")).toBe(true);
+    expect(canControlRecurring(member, mine, "me")).toBe(true);
+    expect(canControlRecurring(member, theirs, "me")).toBe(false);
+    for (const role of ["owner", "admin"] as const) {
+      expect(canEditRecurring(workspace({ role }), theirs, "me")).toBe(false);
+      expect(canControlRecurring(workspace({ role }), theirs, "me")).toBe(true);
+    }
+  });
+
+  it("offers nothing to a Viewer, in an archived workspace or once ended", () => {
+    for (const ws of [workspace({ role: "viewer" }), workspace({ status: "archived" })]) {
+      expect(canEditRecurring(ws, mine, "me")).toBe(false);
+      expect(canControlRecurring(ws, mine, "me")).toBe(false);
+    }
+    const ended = { status: "ended", created_by: "me" } as const;
+    expect(canEditRecurring(workspace(), ended, "me")).toBe(false);
+    expect(canControlRecurring(workspace(), ended, "me")).toBe(false);
   });
 });

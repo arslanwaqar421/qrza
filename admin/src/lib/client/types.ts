@@ -392,6 +392,43 @@ export interface RevealedAccount {
   iban: string | null;
 }
 
+export type RecurringRule = "once" | "daily" | "weekly" | "monthly" | "yearly";
+export type RecurringStatus = "active" | "paused" | "ended";
+
+/** The create-expense body without its date, as a recurring expense keeps it (API spec 11.4). */
+export interface RecurringTemplate {
+  title: string;
+  description: string | null;
+  category_id: string;
+  amount: Money;
+  payers: ExpensePayer[];
+  split: {
+    method: SplitMethod;
+    participants: { user_id: string; amount?: string | null; percent?: string | null; shares?: string | null }[];
+  };
+}
+
+/** A recurring or scheduled one-off expense. Its ETag is ``version`` in quotes. */
+export interface RecurringExpense {
+  id: string;
+  group_id: string;
+  created_by: string;
+  template: RecurringTemplate;
+  rule: RecurringRule;
+  interval: number;
+  /** Plain dates (YYYY-MM-DD). */
+  start_date: string;
+  end_date: string | null;
+  next_occurrence: string | null;
+  status: RecurringStatus;
+  skipped_dates: string[];
+  failure_count: number;
+  last_error_code: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
 /** A comment on an expense; a deleted one has no author or body. */
 export interface Comment {
   id: string;

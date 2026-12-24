@@ -1,4 +1,12 @@
-import type { DebtStatus, LedgerEntry, SettlementMethod, SettlementStatus, WorkspaceRole } from "./types";
+import type {
+  DebtStatus,
+  LedgerEntry,
+  RecurringRule,
+  RecurringStatus,
+  SettlementMethod,
+  SettlementStatus,
+  WorkspaceRole,
+} from "./types";
 
 export const ROLE_LABEL: Record<WorkspaceRole, string> = {
   owner: "Owner",
@@ -38,3 +46,50 @@ export const LEDGER_ENTRY_LABEL: Record<LedgerEntry["entry_type"], string> = {
   supersede: "Replaced by an edit",
   write_off: "Written off",
 };
+
+/** The "Repeat" choices of a recurring or scheduled expense, in the order offered. */
+export const RECURRING_RULE_LABEL: Record<RecurringRule, string> = {
+  once: "Once on a later date",
+  daily: "Daily",
+  weekly: "Weekly",
+  monthly: "Monthly",
+  yearly: "Yearly",
+};
+
+export const RECURRING_STATUS_LABEL: Record<RecurringStatus, string> = {
+  active: "Active",
+  paused: "Paused",
+  ended: "Ended",
+};
+
+const PERIOD: Record<Exclude<RecurringRule, "once">, string> = {
+  daily: "day",
+  weekly: "week",
+  monthly: "month",
+  yearly: "year",
+};
+
+/** A schedule in words: "Once", "Every month", "Every 2 weeks". */
+export function scheduleText(rule: RecurringRule, interval: number): string {
+  if (rule === "once") return "Once";
+  return interval === 1 ? `Every ${PERIOD[rule]}` : `Every ${interval} ${PERIOD[rule]}s`;
+}
+
+/** Why the scheduler could not add an occurrence (backend recurring scheduler). */
+const RECURRING_FAILURE: Record<string, string> = {
+  creator_left: "the person who created it is no longer in the workspace",
+  creator_inactive: "the person who created it no longer has an active account",
+  creator_no_access: "the person who created it can no longer add expenses to this group",
+  group_archived: "the group was archived",
+  workspace_archived: "the workspace was archived",
+  invalid_expense: "its details are no longer valid, for example someone on it left the group",
+  invalid_template: "its details are no longer valid",
+  retries_exhausted: "the service kept failing",
+};
+
+export function recurringFailureText(code: string): string {
+  const reason = Object.hasOwn(RECURRING_FAILURE, code) ? RECURRING_FAILURE[code] : null;
+  return reason
+    ? `The last attempt could not be added: ${reason}.`
+    : "The last attempt could not be added. Check its details.";
+}
