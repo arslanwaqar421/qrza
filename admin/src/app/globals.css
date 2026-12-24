@@ -237,3 +237,12 @@ fieldset {
   border-radius: 50%;
   border: 1px solid var(--muted);
 }
+
+.comment-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.replies {
+  margin-left: 1.5rem;
+}
