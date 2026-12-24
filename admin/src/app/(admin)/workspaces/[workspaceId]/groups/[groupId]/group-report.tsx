@@ -1,6 +1,7 @@
 "use client";
 
 import { ErrorText } from "@/components/error-text";
+import { ExportReport } from "@/components/export-report";
 import { isOversightOff, OversightOff } from "@/components/oversight-off";
 import { PaidShareTable, PeriodForm, PeriodLine, Spending, useReport } from "@/components/reports";
 import { useGroup } from "@/lib/client/group";
@@ -19,7 +20,18 @@ export function GroupReport() {
       {load.state === "loading" && <p className="muted">Loading…</p>}
       {load.state === "failed" &&
         (isOversightOff(load.error) ? <OversightOff workspace={workspace} /> : <ErrorText error={load.error} />)}
-      {load.state === "ready" && <Figures report={load.data} />}
+      {load.state === "ready" && (
+        <>
+          <ExportReport
+            scope="group"
+            from={load.data.from}
+            to={load.data.to}
+            groupId={group.id}
+            oversight={oversight}
+          />
+          <Figures report={load.data} />
+        </>
+      )}
     </section>
   );
 }

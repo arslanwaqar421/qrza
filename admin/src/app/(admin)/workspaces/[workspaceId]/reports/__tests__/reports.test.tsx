@@ -142,6 +142,26 @@ describe("workspace report", () => {
     expect(calls.map((c) => c.key)).toEqual([`${BASE}/workspace`]);
   });
 
+  it("exports the workspace report, through oversight when read that way", async () => {
+    const post = `POST /api/bff/workspaces/${WORKSPACE_ID}/exports`;
+    const calls = stubFetch({
+      [`${BASE}/workspace`]: () => Response.json(spending()),
+      [`${BASE}/workspace?oversight=true`]: () => Response.json(spending({ open_balances: "999.00" })),
+      [post]: () => Response.json({ export_id: "e1" }, { status: 202 }),
+    });
+    renderPage(<WorkspaceReportPage />, workspace({ oversight_enabled: true }));
+    await screen.findByText("PKR 450.00");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("checkbox"));
+    await screen.findByText("PKR 999.00");
+    expect(screen.getByRole("button", { name: "Export PDF" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Export CSV" }));
+    expect(calls.at(-1)).toEqual({
+      key: post,
+      body: { scope: "workspace", format: "csv", filters: { from: PERIOD.from, to: PERIOD.to, oversight: true } },
+    });
+  });
+
   it("keeps open balances when the period has no expenses", async () => {
     stubFetch({
       [`${BASE}/workspace`]: () => Response.json(spending({ totals: EMPTY, by_month: [], by_category: [] })),

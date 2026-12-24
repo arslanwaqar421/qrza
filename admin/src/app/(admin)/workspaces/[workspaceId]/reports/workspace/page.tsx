@@ -3,6 +3,7 @@
 import { useState } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { ExportReport } from "@/components/export-report";
 import { isOversightOff, OversightOff } from "@/components/oversight-off";
 import { amountText, PeriodForm, PeriodLine, ReportLinks, Spending, useReport } from "@/components/reports";
 import { canReadWorkspaceReport } from "@/lib/client/permissions";
@@ -51,7 +52,12 @@ function Report() {
       {load.state === "loading" && <p className="muted">Loading…</p>}
       {load.state === "failed" &&
         (isOversightOff(load.error) ? <OversightOff workspace={workspace} /> : <ErrorText error={load.error} />)}
-      {load.state === "ready" && <Figures report={load.data} />}
+      {load.state === "ready" && (
+        <>
+          <ExportReport scope="workspace" from={load.data.from} to={load.data.to} oversight={oversight} />
+          <Figures report={load.data} />
+        </>
+      )}
     </section>
   );
 }

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
@@ -82,5 +83,22 @@ describe("group report", () => {
       `/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/report?view=oversight`,
     );
     expect(calls.map((c) => c.key)).toEqual([`${GROUP}?oversight=true`, `${REPORT}?oversight=true`]);
+  });
+
+  it("exports this group's report", async () => {
+    const post = `POST /api/bff/workspaces/${WORKSPACE_ID}/exports`;
+    const calls = stubFetch({
+      [GROUP]: () => Response.json(group()),
+      [REPORT]: () => Response.json(report()),
+      [post]: () => Response.json({ export_id: "e1" }, { status: 202 }),
+    });
+    renderAs(workspace({ role: "member" }));
+    await screen.findByRole("table", { name: "By person" });
+    expect(screen.getByRole("button", { name: "Export CSV" })).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Export PDF" }));
+    expect(calls.at(-1)).toEqual({
+      key: post,
+      body: { scope: "group", format: "pdf", filters: { from: "2025-12-25", to: "2026-12-24", group_id: GROUP_ID } },
+    });
   });
 });
