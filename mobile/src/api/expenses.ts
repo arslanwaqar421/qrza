@@ -1,6 +1,7 @@
 /** A group's expenses, one expense, its history and reversing it, as the signed-in user. */
 
 import { session } from "../auth/session";
+import type { Attachment } from "./files";
 import { segment } from "./http";
 import type { Group } from "./groups";
 import type { CursorPage } from "./paging";
@@ -60,6 +61,8 @@ export type Expense = ExpenseSummary & {
   debts: Debt[];
   /** Money has moved against it, so it can no longer be edited or reversed. */
   has_completed_settlements: boolean;
+  /** Receipts. */
+  attachments: Attachment[];
 };
 
 export type RevisionKind = "original" | "edit" | "correction" | "reversal";
@@ -270,6 +273,60 @@ export function canChange(
     workspaceRole === "admin" ||
     (me !== null && expense.created_by.id === me)
   );
+}
+
+/** The API's limit on one expense's receipts. */
+export const MAX_RECEIPTS = 10;
+
+/** An active, non-Viewer participant, with the workspace, group and expense active. */
+function mayWriteReceipts(
+  expense: Pick<Expense, "status">,
+  me: string | null,
+  workspace: Pick<Workspace, "status" | "role">,
+  group: Pick<Group, "status">,
+  participants: Pick<Participant, "user_id" | "role" | "status">[],
+): boolean {
+  if (workspace.status !== "active" || group.status !== "active") return false;
+  if (expense.status !== "active" || workspace.role === "viewer") return false;
+  return participants.some(
+    (participant) =>
+      participant.user_id === me &&
+      participant.status === "active" &&
+      participant.role !== "viewer",
+  );
+}
+
+/**
+ * Who may add a receipt: the expense's creator, a payer or someone in the
+ * split, if they may write in the group, while there is room for one more.
+ */
+export function canAttachReceipt(
+  expense: Pick<Expense, "status" | "created_by" | "payers" | "splits" | "attachments">,
+  me: string | null,
+  workspace: Pick<Workspace, "status" | "role">,
+  group: Pick<Group, "status">,
+  participants: Pick<Participant, "user_id" | "role" | "status">[],
+): boolean {
+  if (!mayWriteReceipts(expense, me, workspace, group, participants)) return false;
+  if (expense.attachments.length >= MAX_RECEIPTS) return false;
+  return (
+    expense.created_by.id === me ||
+    expense.payers.some((payer) => payer.user_id === me) ||
+    expense.splits.some((line) => line.user_id === me)
+  );
+}
+
+/** Who may remove a receipt: who added it, or a workspace Owner or Admin. */
+export function canRemoveReceipt(
+  attachment: Pick<Attachment, "attached_by">,
+  expense: Pick<Expense, "status">,
+  me: string | null,
+  workspace: Pick<Workspace, "status" | "role">,
+  group: Pick<Group, "status">,
+  participants: Pick<Participant, "user_id" | "role" | "status">[],
+): boolean {
+  if (!mayWriteReceipts(expense, me, workspace, group, participants)) return false;
+  return attachment.attached_by === me || workspace.role === "owner" || workspace.role === "admin";
 }
 
 /**
