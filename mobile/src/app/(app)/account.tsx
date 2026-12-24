@@ -82,6 +82,12 @@ export default function Account() {
         onPress={() => router.push("/change-password")}
       />
       <Button
+        title="Signed-in devices"
+        variant="secondary"
+        disabled={busy !== null}
+        onPress={() => router.push("/devices")}
+      />
+      <Button
         title="Sign out"
         variant="secondary"
         busy={busy === "signOut"}
