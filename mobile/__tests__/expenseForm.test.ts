@@ -16,6 +16,7 @@ import {
   own,
   parseMoney,
   parseWeight,
+  recurringInputOf,
   shiftDay,
 } from "../src/data/expenseForm";
 
@@ -771,5 +772,46 @@ describe("filling the form from an expense", () => {
       "2026-12-18",
     );
     expect(shares.inputs.shares).toEqual({ u1: "2", u3: "1" });
+  });
+});
+
+describe("scheduling", () => {
+  const scheduled = (extra: Partial<ExpenseForm>) =>
+    checkExpenseForm(form({ repeat: "monthly", startText: "2026-12-18", ...extra }), context());
+
+  it.each([
+    [{ startText: "" }, "Enter the date as YYYY-MM-DD, like 2026-12-18."],
+    [{ startText: "2027-02-29" }, "That date doesn't exist."],
+    [{ startText: "2026-12-17" }, "Use today or a later date."],
+    [{ startText: "2027-12-20" }, "Use a date within the next year."],
+    [{ intervalText: "0" }, "Enter a whole number from 1 to 12."],
+    [{ intervalText: "13" }, "Enter a whole number from 1 to 12."],
+    [{ intervalText: "1.5" }, "Enter a whole number from 1 to 12."],
+    [{ endText: "2026-12-17" }, "Use a date on or after the first date."],
+    [{ endText: "2101-01-01" }, "Use a date no later than 31 Dec 2100."],
+    [{ endText: "soon" }, "Enter the date as YYYY-MM-DD, like 2026-12-18."],
+  ])("refuses %p", (extra, message) => {
+    expect(failure(scheduled(extra)).first).toBe(message);
+  });
+
+  it("allows a start 366 days ahead and an end on the first date", () => {
+    expect(success(scheduled({ startText: "2027-12-19" })).schedule?.start_date).toBe("2027-12-19");
+    expect(success(scheduled({ endText: "2026-12-18" })).schedule?.end_date).toBe("2026-12-18");
+  });
+
+  it("sends once with interval 1 and no end, and a template without the date", () => {
+    const result = success(scheduled({ repeat: "once", intervalText: "9", endText: "junk" }));
+    const input = recurringInputOf(result.body, result.schedule!);
+    expect(input).toMatchObject({
+      rule: "once",
+      interval: 1,
+      start_date: "2026-12-18",
+      end_date: null,
+    });
+    expect(input.template).not.toHaveProperty("expense_date");
+  });
+
+  it("has no schedule when it doesn't repeat", () => {
+    expect(success(checkExpenseForm(form(), context()))).not.toHaveProperty("schedule");
   });
 });

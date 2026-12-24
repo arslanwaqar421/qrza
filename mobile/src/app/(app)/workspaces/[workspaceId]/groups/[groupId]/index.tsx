@@ -228,6 +228,16 @@ export default function GroupHome() {
                 })
               }
             />
+            <Button
+              title="Recurring"
+              variant="secondary"
+              onPress={() =>
+                router.push({
+                  pathname: "/workspaces/[workspaceId]/groups/[groupId]/recurring",
+                  params: { workspaceId: workspace.id, groupId: group.id },
+                })
+              }
+            />
             <GroupExpenses
               workspaceId={workspaceId}
               groupId={groupId}

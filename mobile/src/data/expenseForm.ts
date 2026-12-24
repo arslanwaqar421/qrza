@@ -20,6 +20,14 @@ import {
   type SplitParticipantInput,
   TITLE_MAX,
 } from "../api/expenses";
+import {
+  INTERVAL_MAX,
+  LATEST_END,
+  type RecurringInput,
+  type RecurringRule,
+  type Schedule,
+  START_AHEAD_DAYS,
+} from "../api/recurring";
 import { formatAmount } from "./money";
 import { cleanMultiline, expenseNotesError, expenseTitleError } from "./textRules";
 
@@ -173,9 +181,8 @@ function daysIn(year: number, month: number): number {
   return [4, 6, 9, 11].includes(month) ? 30 : 31;
 }
 
-/** A typed day: a real date from 1 Jan 2000 to tomorrow (by the device's today). */
-export function dateError(text: string, today: string): string | undefined {
-  const value = text.trim();
+/** A typed day that isn't a real calendar date. */
+function calendarError(value: string): string | undefined {
   const match = DAY.exec(value);
   if (!match) return "Enter the date as YYYY-MM-DD, like 2026-12-18.";
   const year = Number(match[1]);
@@ -184,9 +191,48 @@ export function dateError(text: string, today: string): string | undefined {
   if (month < 1 || month > 12 || day < 1 || day > daysIn(year, month)) {
     return "That date doesn't exist.";
   }
+  return undefined;
+}
+
+/** A typed day: a real date from 1 Jan 2000 to tomorrow (by the device's today). */
+export function dateError(text: string, today: string): string | undefined {
+  const value = text.trim();
+  const unreal = calendarError(value);
+  if (unreal) return unreal;
   if (value < EARLIEST_DAY) return "Use a date from 1 Jan 2000 onwards.";
   if (value > shiftDay(today, 1)) return "Use a date no later than tomorrow.";
   return undefined;
+}
+
+/** A schedule's first day: a real date from today to 366 days ahead. */
+export function startDateError(text: string, today: string): string | undefined {
+  const value = text.trim();
+  const unreal = calendarError(value);
+  if (unreal) return unreal;
+  if (value < today) return "Use today or a later date.";
+  if (value > shiftDay(today, START_AHEAD_DAYS)) return "Use a date within the next year.";
+  return undefined;
+}
+
+/** A schedule's optional last day: a real date from its first day to 2100. */
+export function endDateError(text: string, start: string): string | undefined {
+  const value = text.trim();
+  if (!value) return undefined;
+  const unreal = calendarError(value);
+  if (unreal) return unreal;
+  if (calendarError(start) === undefined && value < start) {
+    return "Use a date on or after the first date.";
+  }
+  if (value > LATEST_END) return "Use a date no later than 31 Dec 2100.";
+  return undefined;
+}
+
+/** "Every" as a whole number from 1 to 12, or null. */
+function parseInterval(text: string): number | null {
+  const value = normalizeNumber(text.trim(), 0);
+  if (!/^[0-9]{1,2}$/.test(value)) return null;
+  const interval = Number(value);
+  return interval >= 1 && interval <= INTERVAL_MAX ? interval : null;
 }
 
 // ---------------------------------------------------------------- the form
@@ -203,6 +249,12 @@ export type ExpenseForm = {
   dateChoice: DateChoice;
   /** YYYY-MM-DD, used when dateChoice is "other". */
   dateText: string;
+  /** Adding only: "none" adds it now; anything else schedules it. */
+  repeat: "none" | RecurringRule;
+  /** The first day (YYYY-MM-DD), "every" and the optional last day of a schedule. */
+  startText: string;
+  intervalText: string;
+  endText: string;
   amount: string;
   payerMode: PayerMode;
   /** Who paid, when payerMode is "other"; "" until someone is picked. */
@@ -235,6 +287,8 @@ export type FormErrors = {
   description?: string;
   category?: string;
   date?: string;
+  interval?: string;
+  end?: string;
   amount?: string;
   /** About who paid as a whole. */
   payer?: string;
@@ -248,7 +302,8 @@ export type FormErrors = {
 };
 
 export type Checked =
-  | { ok: true; body: ExpenseInput; reason: string | null }
+  // `schedule` is there only when the form repeats or is for a later date.
+  | { ok: true; body: ExpenseInput; reason: string | null; schedule?: Schedule }
   | { ok: false; errors: FormErrors; first: string };
 
 /** A value of a record keyed by user id, never an inherited property. */
@@ -264,6 +319,10 @@ export function newExpenseForm(people: readonly string[], categoryId: string): E
     categoryId,
     dateChoice: "today",
     dateText: "",
+    repeat: "none",
+    startText: "",
+    intervalText: "1",
+    endText: "",
     amount: "",
     payerMode: "me",
     otherPayer: "",
@@ -314,6 +373,10 @@ export function formFromExpense(expense: Expense, me: string, today: string): Ex
     categoryId: expense.category.id,
     dateChoice,
     dateText: dateChoice === "other" ? expense.expense_date : "",
+    repeat: "none",
+    startText: "",
+    intervalText: "1",
+    endText: "",
     amount: expense.amount.amount,
     payerMode,
     otherPayer,
@@ -354,8 +417,25 @@ export function checkExpenseForm(
   errors.title = expenseTitleError(form.title, TITLE_MAX);
   errors.description = expenseNotesError(form.description, DESCRIPTION_MAX);
   if (!form.categoryId) errors.category = "Pick a category.";
-  const day = dayOf(form, context.today);
-  errors.date = dateError(day, context.today);
+  let day: string;
+  let schedule: Schedule | undefined;
+  if (form.repeat === "none") {
+    day = dayOf(form, context.today);
+    errors.date = dateError(day, context.today);
+  } else {
+    day = form.startText.trim();
+    errors.date = startDateError(day, context.today);
+    const repeating = form.repeat !== "once";
+    const interval = repeating ? parseInterval(form.intervalText) : 1;
+    if (interval === null) errors.interval = `Enter a whole number from 1 to ${INTERVAL_MAX}.`;
+    if (repeating) errors.end = endDateError(form.endText, day);
+    schedule = {
+      rule: form.repeat,
+      interval: interval ?? 1,
+      start_date: day,
+      end_date: repeating ? form.endText.trim() || null : null,
+    };
+  }
   if (options.withReason) errors.reason = expenseNotesError(form.reason, REASON_MAX);
 
   const total = parseMoney(form.amount, currency);
@@ -467,6 +547,8 @@ export function checkExpenseForm(
     errors.amount ??
     errors.category ??
     errors.date ??
+    errors.interval ??
+    errors.end ??
     errors.description ??
     errors.payer ??
     Object.values(errors.payerAmounts)[0] ??
@@ -492,7 +574,13 @@ export function checkExpenseForm(
     split: { method, participants },
   };
   const reason = options.withReason ? cleanMultiline(form.reason) || null : null;
-  return { ok: true, body, reason };
+  return schedule ? { ok: true, body, reason, schedule } : { ok: true, body, reason };
+}
+
+/** What creating a schedule sends: the checked body without its date, and the schedule. */
+export function recurringInputOf(body: ExpenseInput, schedule: Schedule): RecurringInput {
+  const { expense_date: _, ...template } = body;
+  return { template, ...schedule };
 }
 
 /** The money part of a checked body, for a split preview. */
