@@ -1,6 +1,8 @@
 import {
   archiveWorkspace,
+  canRestoreWorkspace,
   listWorkspaces,
+  restoreWorkspace,
   updateWorkspace,
   type Workspace,
 } from "../src/api/workspaces";
@@ -43,6 +45,24 @@ describe("workspaces API", () => {
     expect(mockAuthorized).toHaveBeenCalledWith("/workspaces/..%2Fgroups/archive", {
       method: "POST",
     });
+  });
+
+  it("restores with POST on the encoded path", async () => {
+    mockAuthorized.mockResolvedValue(workspace);
+    await restoreWorkspace("../groups");
+    expect(mockAuthorized).toHaveBeenCalledWith("/workspaces/..%2Fgroups/restore", {
+      method: "POST",
+    });
+  });
+
+  it.each([
+    ["archived organization, owner", { status: "archived" as const }, true],
+    ["active workspace", {}, false],
+    ["archived, admin", { status: "archived" as const, role: "admin" as const }, false],
+    ["archived, viewer", { status: "archived" as const, role: "viewer" as const }, false],
+    ["archived personal", { status: "archived" as const, type: "personal" as const }, false],
+  ])("canRestoreWorkspace: %s", (_name, change, expected) => {
+    expect(canRestoreWorkspace({ ...workspace, role: "owner", ...change })).toBe(expected);
   });
 
   it("sends only the changes with PATCH", async () => {
