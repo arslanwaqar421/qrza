@@ -16,7 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
 
 _SELECT = (
-    "SELECT m.user_id, u.display_name, m.role, m.status, m.joined_at"
+    "SELECT m.user_id, u.display_name, m.role, m.status, m.joined_at,"
+    " app.user_is_deactivated(m.user_id) AS deactivated"
     " FROM workspace_members m JOIN users u ON u.id = m.user_id"
     " WHERE m.workspace_id = app.current_workspace() AND m.status = 'active'"
 )
@@ -29,6 +30,7 @@ class MemberRow:
     role: str
     status: str
     joined_at: datetime
+    deactivated: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +46,7 @@ def _member(row: Any) -> MemberRow:
         role=row.role,
         status=row.status,
         joined_at=row.joined_at,
+        deactivated=bool(row.deactivated),
     )
 
 
@@ -69,10 +72,12 @@ async def list_active(
     *,
     search: str | None = None,
     role: str | None = None,
+    hide_deactivated: bool = False,
 ) -> list[MemberRow]:
     """Active members in join order, after the ``LIST_KEY`` key ``after`` when
     given; ``search`` matches part of the display name (any case) and ``role``
-    keeps one role, each only when given."""
+    keeps one role, each only when given; ``hide_deactivated`` leaves out
+    people whose accounts are deactivated."""
     sql = _SELECT
     params: dict[str, Any] = {"limit": limit}
     if after is not None:
@@ -81,6 +86,8 @@ async def list_active(
     if search is not None:
         sql += " AND u.display_name ILIKE :pattern ESCAPE '\\'"
         params["pattern"] = _like_pattern(search)
+    if hide_deactivated:
+        sql += " AND NOT app.user_is_deactivated(m.user_id)"
     if role is not None:
         sql += " AND m.role = :role"
         params["role"] = role

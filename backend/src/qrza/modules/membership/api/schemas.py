@@ -39,6 +39,7 @@ class MemberResponse(BaseModel):
     role: Literal["owner", "admin", "member", "viewer"]
     status: Literal["active", "left", "removed"]
     joined_at: datetime
+    deactivated: bool
 
 
 class MemberListResponse(BaseModel):

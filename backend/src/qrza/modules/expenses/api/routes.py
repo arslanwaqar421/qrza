@@ -79,6 +79,7 @@ from qrza.modules.expenses.domain.errors import (
     InvalidExpenseError,
     RevisionConflictError,
     SettlementsExistError,
+    UserDeactivatedError,
 )
 from qrza.modules.expenses.domain.splits import Participant, SplitMethod
 from qrza.modules.expenses.domain.views import (
@@ -121,6 +122,7 @@ _STATUS: dict[type[ExpenseError], tuple[int, str]] = {
     RevisionConflictError: (412, "version_conflict"),
     SettlementsExistError: (409, "settlements_exist"),
     GroupArchivedError: (409, "group_archived"),
+    UserDeactivatedError: (409, "user_deactivated"),
     ExpenseReversedError: (409, "expense_reversed"),
     IdempotencyKeyReusedError: (409, "idempotency_key_reused"),
 }

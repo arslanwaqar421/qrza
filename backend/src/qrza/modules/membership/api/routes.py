@@ -4,8 +4,10 @@ Under /api/v1/workspaces/{workspace_id} (active members only; anyone else gets
 the same 404 as for a workspace that does not exist):
 
 - members: any member lists them (name and role, never an email; ``q`` matches
-  part of a name, ``role`` keeps one role) and reads ``directory``, the same
-  people as a lightweight picker (id, name and role; ``q`` too); Owner and
+  part of a name, ``role`` keeps one role; each shows ``deactivated``, and a search leaves out
+  deactivated accounts) and reads ``directory``, the same
+  people as a lightweight picker (id, name and role; ``q`` too; never
+  deactivated accounts); Owner and
   Admin change roles and remove people as the role matrix allows; anyone but
   the Owner leaves. The list takes ``limit`` (1 to 100) and ``cursor`` and
   answers ``{data, next_cursor}``. Role changes, removals and leaving are rate limited
@@ -139,6 +141,7 @@ def _member(member: Member) -> MemberResponse:
         role=member.role,
         status=member.status,
         joined_at=member.joined_at,
+        deactivated=member.deactivated,
     )
 
 
@@ -192,7 +195,9 @@ async def directory(
     cursor: PageCursor = None,
     search: Search = None,
 ) -> DirectoryResponse:
-    found, following = await members.list_members(scope, limit, cursor, search=search)
+    found, following = await members.list_members(
+        scope, limit, cursor, search=search, hide_deactivated=True
+    )
     return DirectoryResponse(
         data=[
             DirectoryEntryResponse(id=m.user_id, display_name=m.display_name, role=m.role)

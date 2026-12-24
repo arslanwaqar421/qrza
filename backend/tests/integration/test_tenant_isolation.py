@@ -174,6 +174,14 @@ DEFINER_EXECUTE = {
         "Reactivation: the deactivated user a live reactivation ticket the caller holds"
         " belongs to, before any user is known; nothing else about it."
     ),
+    "app.user_is_deactivated": (
+        "Member lists, participants and expense checks: whether the caller, or someone tied to"
+        " the current workspace, has a deactivated account; a boolean, false for anyone else."
+    ),
+    "app.email_is_deactivated": (
+        "Group invitations: the same boolean for the account behind an invitee's email, only"
+        " for someone tied to the current workspace."
+    ),
     "app.user_has_open_balances": (
         "Deactivation: whether the context user, and only them, owes or is owed on an open"
         " debt or is a party to a pending settlement in any workspace; a boolean."
@@ -251,6 +259,8 @@ NOT_FOR_REPORTS = {
     "app.auth_identity_owner",
     "app.reactivation_ticket_owner",
     "app.user_has_open_balances",
+    "app.user_is_deactivated",
+    "app.email_is_deactivated",
     "app.outbox_pending_recipients",
     "app.cleanup_workspaces",
     "app.ledger_mismatches",
