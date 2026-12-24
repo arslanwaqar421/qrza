@@ -623,6 +623,25 @@ describe("recording a payment", () => {
     await waitFor(() => expect(screen).toHavePathname(settleUrl));
   });
 
+  it("offers Add proof after recording, which replaces the form with the payment", async () => {
+    serve({
+      extra: (path, options) =>
+        path === "/workspaces/w1/settlements/s9" && !options.method
+          ? { ...settlementOf("s9", { status: "completed" }), history: [], attachments: [] }
+          : undefined,
+    });
+    await renderRouter("src/app", { initialUrl: settleUrl });
+    await act(async () => router.push(payUrl));
+    await fireEvent.press(await screen.findByRole("radio", { name: "JazzCash" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Record payment" }));
+    expect(await screen.findByRole("button", { name: "Done" })).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Add proof" }));
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/payments/s9"));
+    await act(async () => router.back());
+    await waitFor(() => expect(screen).toHavePathname(settleUrl));
+    expect(screen.queryByRole("button", { name: "Record payment" })).toBeNull();
+  });
+
   it("shows the payee's accounts to the one paying, with a reveal", async () => {
     const accounts = "/workspaces/w1/users/u3/payment-accounts";
     serve({
