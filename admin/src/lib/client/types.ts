@@ -373,3 +373,56 @@ export interface RevealedAccount {
   account_number: string;
   iban: string | null;
 }
+
+/** Report amounts are decimal text in ``currency``; a net is signed (API spec 11.3). */
+export interface PaidShare {
+  paid: string;
+  share: string;
+  net: string;
+}
+
+export interface Spent {
+  expense_count: number;
+  amount: string;
+}
+
+export interface CategoryRef {
+  id: string;
+  name: string | null;
+}
+
+/** The period the answer covers, both dates included (YYYY-MM-DD). */
+interface Report {
+  from: string;
+  to: string;
+  currency: string;
+}
+
+/** GET {ws}/reports/personal */
+export interface PersonalReport extends Report {
+  totals: PaidShare;
+  by_month: (PaidShare & { month: string })[];
+  by_category: (PaidShare & { category: CategoryRef })[];
+  /** Payments completed in the period. */
+  settled: { paid: string; received: string };
+  /** Open now, netted per person. */
+  outstanding: { owed_to_me: string; i_owe: string; net: string };
+}
+
+interface SpendingReport extends Report {
+  totals: Spent;
+  by_month: (Spent & { month: string })[];
+  by_category: (Spent & { category: CategoryRef })[];
+}
+
+/** GET {ws}/reports/groups/{group_id} */
+export interface GroupReport extends SpendingReport {
+  group_id: string;
+  people: (PaidShare & { person: { id: string; display_name: string | null } })[];
+}
+
+/** GET {ws}/reports/workspace */
+export interface WorkspaceReport extends SpendingReport {
+  /** Open now on the debts of the groups in the report. */
+  open_balances: string;
+}
