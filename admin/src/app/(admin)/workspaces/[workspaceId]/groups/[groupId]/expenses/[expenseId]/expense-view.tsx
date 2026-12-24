@@ -16,6 +16,7 @@ import type { Expense, ExpenseRevision, ExpenseSplit, SplitMethod } from "@/lib/
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
+import { Receipts } from "./receipts";
 import { RecordPayment } from "./record-payment";
 
 const METHOD_LABEL: Record<SplitMethod, string> = {
@@ -58,6 +59,7 @@ export function ExpenseView() {
         <Link href={groupHref}>Back to {group.name}</Link>
       </p>
       <ExpenseDetails expense={load.data} />
+      <Receipts expense={load.data} onChanged={reload} />
       <RecordPayment expense={load.data} onRecorded={reload} />
       <History path={`${path}/history${readQuery}`} revision={load.data.revision_no} />
       {/* Routes stay mounted (cacheComponents keeps them in hidden Activity boundaries), so the

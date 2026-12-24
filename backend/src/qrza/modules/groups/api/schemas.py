@@ -129,28 +129,49 @@ class GroupBalancesResponse(BaseModel):
 # ---------------------------------------------------------------- categories
 
 
+def _check_icon(value: object) -> object:
+    if isinstance(value, str) and not _ICON.match(value):
+        raise ValueError("must be 1 to 40 lowercase letters, digits, '-' or '_'")
+    return value
+
+
+def _check_color(value: object) -> object:
+    if isinstance(value, str):
+        value = value.upper()
+        if not _COLOR.match(value):
+            raise ValueError("must be a hex colour like #64748B")
+    return value
+
+
 class CreateCategoryRequest(_Body):
     name: str = Field(min_length=1, max_length=CATEGORY_NAME_MAX)
     icon: str = DEFAULT_CATEGORY_ICON
     color: str = DEFAULT_CATEGORY_COLOR
 
     _clean = field_validator("name", mode="before")(normalise_name)
+    _icon = field_validator("icon", mode="before")(_check_icon)
+    _color = field_validator("color", mode="before")(_check_color)
 
-    @field_validator("icon", mode="before")
-    @classmethod
-    def _valid_icon(cls, value: object) -> object:
-        if isinstance(value, str) and not _ICON.match(value):
-            raise ValueError("must be 1 to 40 lowercase letters, digits, '-' or '_'")
-        return value
 
-    @field_validator("color", mode="before")
-    @classmethod
-    def _valid_color(cls, value: object) -> object:
-        if isinstance(value, str):
-            value = value.upper()
-            if not _COLOR.match(value):
-                raise ValueError("must be a hex colour like #64748B")
-        return value
+class UpdateCategoryRequest(_Body):
+    """Fields left out stay as they are; at least one must be sent."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=CATEGORY_NAME_MAX)
+    icon: str | None = None
+    color: str | None = None
+
+    _clean = field_validator("name", mode="before")(normalise_name)
+    _icon = field_validator("icon", mode="before")(_check_icon)
+    _color = field_validator("color", mode="before")(_check_color)
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> Self:
+        sent = self.model_fields_set
+        if not sent & {"name", "icon", "color"}:
+            raise ValueError("send at least one of name, icon and color")
+        if any(getattr(self, field) is None for field in sent):
+            raise ValueError("name, icon and color cannot be null")
+        return self
 
 
 class CategoryResponse(BaseModel):
@@ -159,6 +180,8 @@ class CategoryResponse(BaseModel):
     icon: str
     color: str
     system: bool
+    version: int
+    status: Literal["active", "archived"]
 
 
 class CategoryListResponse(BaseModel):

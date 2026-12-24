@@ -708,6 +708,59 @@ async def test_custom_categories_follow_roles_and_workspaces(
         )
 
 
+async def test_only_owners_and_admins_update_workspace_categories(
+    app_sessions: Sessions, team: dict[str, uuid.UUID]
+) -> None:
+    ws = team["ws"]
+    category = uuid.uuid4()
+    await run(
+        app_sessions,
+        "INSERT INTO categories (id, workspace_id, name, icon, color, created_by)"
+        " VALUES (:id, :ws, 'Office', 'tag', '#123ABC', :me)",
+        user=team["member"],
+        workspace=ws,
+        id=category,
+        ws=ws,
+        me=team["member"],
+    )
+    update = "UPDATE categories SET name = :name WHERE id = :id RETURNING version"
+    # Even the Member who made it, and a Viewer, change nothing.
+    for who in ("member", "viewer"):
+        rows = await run(app_sessions, update, user=team[who], workspace=ws, id=category, name="X")
+        assert rows == []
+    for who, name, version in (("admin", "Desk", 2), ("owner", "Den", 3)):
+        rows = await run(app_sessions, update, user=team[who], workspace=ws, id=category, name=name)
+        assert [r.version for r in rows] == [version]
+    archived = await run(
+        app_sessions,
+        "UPDATE categories SET status = 'archived' WHERE id = :id RETURNING status, version",
+        user=team["admin"],
+        workspace=ws,
+        id=category,
+    )
+    assert [(r.status, r.version) for r in archived] == [("archived", 4)]
+    # Another workspace's people cannot reach it.
+    elsewhere = await make_workspace(app_sessions, team["outsider"])
+    rows = await run(
+        app_sessions, update, user=team["outsider"], workspace=elsewhere, id=category, name="Mine"
+    )
+    assert rows == []
+
+
+async def test_nobody_updates_a_system_category(
+    app_sessions: Sessions, team: dict[str, uuid.UUID]
+) -> None:
+    for who in ("owner", "admin", "member", "viewer"):
+        rows = await run(
+            app_sessions,
+            "UPDATE categories SET name = 'Meals', status = 'archived'"
+            " WHERE workspace_id IS NULL RETURNING id",
+            user=team[who],
+            workspace=team["ws"],
+        )
+        assert rows == []
+
+
 async def test_categories_are_read_only_in_an_archived_workspace(
     app_sessions: Sessions, team: dict[str, uuid.UUID]
 ) -> None:

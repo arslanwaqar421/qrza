@@ -562,3 +562,64 @@ async def test_a_key_used_in_a_group_you_left_is_still_taken(api: Api, team: Tea
     elsewhere = await create_group(api, team, team.member)
     reused = await keyed(api, team, elsewhere, team.member, json, key=key)
     assert codes(reused) == [(409, "idempotency_key_reused")]
+
+
+async def test_an_archived_category_stays_on_its_expenses_but_cannot_be_picked(
+    api: Api, team: Team
+) -> None:
+    group = await trip(api, team)
+    path = f"{team.path}/categories"
+    old = await api.ok("POST", path, team.owner, {"name": "Old"})
+    other = await api.ok("POST", path, team.owner, {"name": "Spare"})
+    json = body(team.member, team.member, team.other, category_id=old["id"])
+    created = await post(api, team, group, team.member, json)
+    assert created.status_code == 201, created.text
+    expense = created.json()
+    for category in (old, other):
+        await api.ok("POST", f"{path}/{category['id']}/archive", team.owner)
+
+    # Nothing new may pick it.
+    refused = await post(api, team, group, team.member, json)
+    assert refused.status_code == 422, refused.text
+    assert "unknown category" in refused.text
+
+    # The expense keeps it, in the detail and the list.
+    detail = await api.ok("GET", f"{team.path}/expenses/{expense['id']}", team.other)
+    assert (detail["category"]["id"], detail["category"]["name"]) == (old["id"], "Old")
+    listed = await api.ok("GET", f"{team.path}/groups/{group}/expenses", team.other)
+    assert [(e["category"]["id"], e["category"]["name"]) for e in listed["data"]] == [
+        (old["id"], "Old")
+    ]
+
+    # Editing with the category left alone works, again and again.
+    edit_path = f"/api/v1{team.path}/expenses/{expense['id']}"
+    for revision in (1, 2):
+        total = f"{300 + revision}.00"
+        change = {
+            **json,
+            "amount": {"amount": total, "currency": "PKR"},
+            "payers": [{"user_id": str(team.member.id), "amount": total}],
+        }
+        edited = await api.http.put(
+            edit_path, json=change, headers={**team.member.headers, "If-Match": f'"{revision}"'}
+        )
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["category"]["id"] == old["id"]
+
+    # Switching to another archived category is refused; to an active one is not,
+    # and then the old one cannot be picked back.
+    switch = {**json, "category_id": other["id"]}
+    refused = await api.http.put(
+        edit_path, json=switch, headers={**team.member.headers, "If-Match": '"3"'}
+    )
+    assert refused.status_code == 422, refused.text
+    assert "unknown category" in refused.text
+    active = {**json, "category_id": str(FOOD)}
+    moved = await api.http.put(
+        edit_path, json=active, headers={**team.member.headers, "If-Match": '"3"'}
+    )
+    assert moved.status_code == 200, moved.text
+    back = await api.http.put(
+        edit_path, json=json, headers={**team.member.headers, "If-Match": '"4"'}
+    )
+    assert back.status_code == 422, back.text
