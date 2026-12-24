@@ -137,6 +137,25 @@ const MESSAGES = new Map<string, string>(
     payment_account_not_found:
       "We couldn't find that payment account. It may have been removed.",
     payment_account_unavailable: "This payment account can't be shown right now. Try again later.",
+    invalid_schedule: "These dates can't be used. Check them and try again.",
+    recurring_limit:
+      "This group has as many recurring expenses as it can. Delete one first.",
+    recurring_creator_limit:
+      "You have as many recurring expenses in this group as you can. Delete one first.",
+    recurring_workspace_limit:
+      "This workspace has as many recurring expenses as it can. Delete one first.",
+    recurring_workspace_creator_limit:
+      "You have as many recurring expenses in this workspace as you can. Delete one first.",
+    recurring_not_found:
+      "We couldn't find that recurring expense. It may have been removed, or you no longer have access.",
+    recurring_ended: "This recurring expense has already ended.",
+    recurring_not_active: "This recurring expense isn't active, so it can't be paused.",
+    recurring_not_paused: "This recurring expense isn't paused, so it can't be resumed.",
+    invalid_skip: "That date can't be skipped. It may already be added or skipped.",
+    too_many_skips: "Too many dates are skipped already.",
+    // Not an API code: the add-expense screen's name for a schedule whose reply was lost.
+    recurring_maybe_saved:
+      "Can't reach QRZA, but it may have been saved. Check the group's recurring expenses before trying again.",
     // Not an API code: the add-expense screen's name for idempotency_key_reused.
     expense_already_saved:
       "An expense from this screen was already saved. Check the group's expenses before adding another.",

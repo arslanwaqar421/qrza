@@ -3,7 +3,7 @@ import { useCallback, useState } from "react";
 import { StyleSheet, Text } from "react-native";
 
 import { listCategories } from "../../../../../../../api/categories";
-import { ApiError } from "../../../../../../../api/errors";
+import { ApiError, NetworkError } from "../../../../../../../api/errors";
 import {
   createExpense,
   type ExpenseInput,
@@ -11,7 +11,8 @@ import {
 } from "../../../../../../../api/expenses";
 import { loadGroupWithWorkspace } from "../../../../../../../api/groups";
 import { listParticipants } from "../../../../../../../api/participants";
-import { useSession } from "../../../../../../../auth/useSession";
+import { createRecurring, type RecurringInput } from "../../../../../../../api/recurring";
+import { useSession }from "../../../../../../../auth/useSession";
 import {
   type ExpenseForm,
   type FormContext,
@@ -96,6 +97,22 @@ export default function NewExpense() {
     });
   }
 
+  async function schedule(input: RecurringInput) {
+    try {
+      await createRecurring(workspaceId, groupId, input);
+    } catch (error) {
+      // No idempotency key here, so say it may have been saved and leave the retry to them.
+      if (error instanceof NetworkError) {
+        throw new ApiError(0, "recurring_maybe_saved", null);
+      }
+      throw error;
+    }
+    router.replace({
+      pathname: "/workspaces/[workspaceId]/groups/[groupId]/recurring",
+      params: { workspaceId, groupId },
+    });
+  }
+
   const context: FormContext | null =
     data && myId
       ? {
@@ -130,6 +147,7 @@ export default function NewExpense() {
             notice={notice}
             setNotice={setNotice}
             onSave={save}
+            onSchedule={schedule}
           />
         ) : null}
       </Loadable>

@@ -14,6 +14,7 @@ export type NotificationRef = {
   workspace_id?: unknown;
   entity_type?: unknown;
   entity_id?: unknown;
+  data?: unknown;
 };
 
 /** The notifications inbox: where anything without a usable target goes. */
@@ -22,6 +23,18 @@ export const INBOX: Href = "/notifications";
 export function targetFor(ref: NotificationRef | null | undefined): Href {
   const workspaceId = ref?.workspace_id;
   if (!isUuid(workspaceId)) return INBOX;
+  // A recurring expense that failed names its group and template in `data`.
+  const data = typeof ref?.data === "object" && ref.data !== null ? ref.data : {};
+  const { group_id: groupId, recurring_expense_id: recurringId } = data as {
+    group_id?: unknown;
+    recurring_expense_id?: unknown;
+  };
+  if (isUuid(groupId) && isUuid(recurringId)) {
+    return {
+      pathname: "/workspaces/[workspaceId]/groups/[groupId]/recurring",
+      params: { workspaceId, groupId },
+    };
+  }
   const entityId = ref?.entity_id;
   if (isUuid(entityId)) {
     if (ref?.entity_type === "settlement") {

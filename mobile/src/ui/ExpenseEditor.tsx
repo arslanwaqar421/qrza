@@ -12,6 +12,7 @@ import {
   type SplitPreview,
   TITLE_MAX,
 } from "../api/expenses";
+import { type RecurringInput, REPEAT_UNITS } from "../api/recurring";
 import {
   checkExpenseForm,
   type DateChoice,
@@ -21,6 +22,7 @@ import {
   ledgerOf,
   own,
   type PayerMode,
+  recurringInputOf,
 } from "../data/expenseForm";
 import { formatAmount } from "../data/money";
 import { Button } from "./Button";
@@ -50,6 +52,15 @@ const DATE_CHOICES = [
   { value: "other", label: "Another day" },
 ] as const satisfies readonly { value: DateChoice; label: string }[];
 
+const REPEAT_CHOICES = [
+  { value: "none", label: "Doesn't repeat" },
+  { value: "once", label: "Once on a later date" },
+  { value: "daily", label: "Daily" },
+  { value: "weekly", label: "Weekly" },
+  { value: "monthly", label: "Monthly" },
+  { value: "yearly", label: "Yearly" },
+] as const satisfies readonly { value: ExpenseForm["repeat"]; label: string }[];
+
 const INPUT_LABELS: Record<InputMethod, string> = {
   exact: "Amount for",
   percentage: "Percent for",
@@ -72,6 +83,8 @@ type Props = {
   setNotice: (message: string | null) => void;
   /** Saves the checked expense; a rejection is shown as a notice. */
   onSave: (body: ExpenseInput, reason: string | null) => Promise<void>;
+  /** Saves it as a scheduled or recurring expense; the repeat options show only when given. */
+  onSchedule?: (input: RecurringInput) => Promise<void>;
   /** Called with a save's error after it is shown, e.g. to reload. */
   onSaveError?: (error: unknown) => void;
 };
@@ -94,6 +107,7 @@ export function ExpenseEditor({
   notice,
   setNotice,
   onSave,
+  onSchedule,
   onSaveError,
 }: Props) {
   const [attempted, setAttempted] = useState(false);
@@ -107,7 +121,13 @@ export function ExpenseEditor({
   useEffect(() => () => previewRequest.current?.abort(), []);
 
   const checked = checkExpenseForm(form, context, { withReason: editing, keepOrder: editing });
-  const ledgerKey = checked.ok ? JSON.stringify(ledgerOf(checked.body)) : null;
+  // The shares don't depend on when it's added, so a date still being typed for
+  // a schedule doesn't hide a split already checked.
+  const shares =
+    form.repeat === "none"
+      ? checked
+      : checkExpenseForm({ ...form, repeat: "none", dateChoice: "today" }, context);
+  const ledgerKey = shares.ok ? JSON.stringify(ledgerOf(shares.body)) : null;
   const current = preview !== null && preview.key === ledgerKey ? preview.result : null;
   const errors = attempted && !checked.ok ? checked.errors : undefined;
   const busy = checking || saving;
@@ -167,7 +187,8 @@ export function ExpenseEditor({
     inFlight.current = true;
     setSaving(true);
     try {
-      await onSave(checked.body, checked.reason);
+      if (!checked.schedule) await onSave(checked.body, checked.reason);
+      else if (onSchedule) await onSchedule(recurringInputOf(checked.body, checked.schedule));
       // Saved: the screen moves on, so the form stays locked.
     } catch (error) {
       failed(messageFor(error));
@@ -215,27 +236,74 @@ export function ExpenseEditor({
         <Text style={styles.muted}>No categories to pick from yet.</Text>
       )}
       <FieldError message={errors?.category} />
-      <Choice
-        label="Date"
-        options={DATE_CHOICES}
-        value={form.dateChoice}
-        onChange={(dateChoice) => update({ dateChoice })}
-        disabled={busy}
-      />
-      {form.dateChoice === "other" ? (
+      {onSchedule ? (
+        <Choice
+          label="Repeat"
+          options={REPEAT_CHOICES}
+          value={form.repeat}
+          onChange={(repeat) => update({ repeat })}
+          disabled={busy}
+        />
+      ) : null}
+      {form.repeat === "none" ? (
+        <>
+          <Choice
+            label="Date"
+            options={DATE_CHOICES}
+            value={form.dateChoice}
+            onChange={(dateChoice) => update({ dateChoice })}
+            disabled={busy}
+          />
+          {form.dateChoice === "other" ? (
+            <TextField
+              label="Date (YYYY-MM-DD)"
+              value={form.dateText}
+              onChangeText={(dateText) => update({ dateText })}
+              error={errors?.date}
+              maxLength={10}
+              editable={!busy}
+              placeholder={context.today}
+              keyboardType="numbers-and-punctuation"
+            />
+          ) : (
+            <FieldError message={errors?.date} />
+          )}
+        </>
+      ) : (
         <TextField
-          label="Date (YYYY-MM-DD)"
-          value={form.dateText}
-          onChangeText={(dateText) => update({ dateText })}
+          label={form.repeat === "once" ? "Date to add it" : "First date"}
+          value={form.startText}
+          onChangeText={(startText) => update({ startText })}
           error={errors?.date}
           maxLength={10}
           editable={!busy}
           placeholder={context.today}
           keyboardType="numbers-and-punctuation"
         />
-      ) : (
-        <FieldError message={errors?.date} />
       )}
+      {form.repeat !== "none" && form.repeat !== "once" ? (
+        <>
+          <TextField
+            label={`Every (${REPEAT_UNITS[form.repeat]}s)`}
+            value={form.intervalText}
+            onChangeText={(intervalText) => update({ intervalText })}
+            error={errors?.interval}
+            keyboardType="number-pad"
+            maxLength={2}
+            editable={!busy}
+          />
+          <TextField
+            label="Ends on (optional)"
+            value={form.endText}
+            onChangeText={(endText) => update({ endText })}
+            error={errors?.end}
+            maxLength={10}
+            editable={!busy}
+            placeholder="YYYY-MM-DD"
+            keyboardType="numbers-and-punctuation"
+          />
+        </>
+      ) : null}
       <TextField
         label="Notes (optional)"
         value={form.description}

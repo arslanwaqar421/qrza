@@ -211,6 +211,19 @@ afterEach(() => {
 });
 
 describe("a group's expenses", () => {
+  it("opens the recurring expenses, for a Viewer too", async () => {
+    serve({
+      role: "viewer",
+      extra: (path) =>
+        path === "/workspaces/w1/groups/g1/recurring-expenses"
+          ? { data: [], next_cursor: null }
+          : undefined,
+    });
+    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await fireEvent.press(await screen.findByRole("button", { name: "Recurring" }));
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/recurring"));
+  });
+
   it("lists expenses with where each leaves me", async () => {
     serve({
       pages: {

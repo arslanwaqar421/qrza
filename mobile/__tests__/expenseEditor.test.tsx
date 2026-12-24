@@ -202,6 +202,72 @@ describe("adding an expense", () => {
     await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/expenses/e7"));
   });
 
+  async function fillAndCheck() {
+    await renderRouter("src/app", { initialUrl: newUrl });
+    await fireEvent.changeText(await screen.findByLabelText("Title"), "Rent");
+    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "1500");
+    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
+    await screen.findByRole("button", { name: "Save expense" });
+  }
+
+  const recurringPath = "/workspaces/w1/groups/g1/recurring-expenses";
+  const template = {
+    title: "Rent",
+    description: null,
+    category_id: "c1",
+    amount: { amount: "1500.00", currency: "PKR" },
+    payers: [{ user_id: "u1", amount: "1500.00" }],
+    split: { method: "equal", participants: [{ user_id: "u1" }, { user_id: "u3" }] },
+  };
+
+  it.each([
+    ["Once on a later date", "Date to add it", { rule: "once", interval: 1, end_date: null }],
+    ["Monthly", "First date", { rule: "monthly", interval: 2, end_date: "2100-12-31" }],
+  ])("saves %s as a schedule and opens the list", async (choice, label, schedule) => {
+    serve({
+      extra: (path, options) =>
+        path === recurringPath
+          ? options.method
+            ? { id: "r1" }
+            : { data: [], next_cursor: null }
+          : undefined,
+    });
+    await fillAndCheck();
+    await fireEvent.press(screen.getByRole("radio", { name: choice }));
+    expect(screen.queryByRole("radio", { name: "Yesterday" })).toBeNull();
+    // Choosing when doesn't undo the checked split.
+    expect(screen.getByRole("button", { name: "Save expense" })).toBeTruthy();
+    await fireEvent.changeText(screen.getByLabelText(label), localToday());
+    if (schedule.rule === "once") {
+      expect(screen.queryByLabelText("Ends on (optional)")).toBeNull();
+    } else {
+      await fireEvent.changeText(screen.getByLabelText("Every (months)"), "2");
+      await fireEvent.changeText(screen.getByLabelText("Ends on (optional)"), "2100-12-31");
+    }
+    await fireEvent.press(screen.getByRole("button", { name: "Save expense" }));
+    expect(callsTo(recurringPath, "POST")).toEqual([
+      [recurringPath, { method: "POST", body: { template, start_date: localToday(), ...schedule } }],
+    ]);
+    expect(callsTo("/workspaces/w1/groups/g1/expenses", "POST")).toHaveLength(0);
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/recurring"));
+  });
+
+  it("says a schedule whose reply was lost may have been saved", async () => {
+    serve({
+      extra: (path) => {
+        if (path === recurringPath) throw new NetworkError("timeout");
+        return undefined;
+      },
+    });
+    await fillAndCheck();
+    await fireEvent.press(screen.getByRole("radio", { name: "Daily" }));
+    await fireEvent.changeText(screen.getByLabelText("First date"), localToday());
+    await fireEvent.press(screen.getByRole("button", { name: "Save expense" }));
+    expect(await screen.findByText(/it may have been saved/)).toBeTruthy();
+    expect(screen.getByLabelText("Title").props.value).toBe("Rent");
+    expect(callsTo(recurringPath, "POST")).toHaveLength(1);
+  });
+
   it("shows what is wrong in the app's words and sends nothing", async () => {
     serve();
     await renderRouter("src/app", { initialUrl: newUrl });
@@ -462,6 +528,7 @@ describe("editing an expense", () => {
     await fireEvent.press(await screen.findByRole("button", { name: "Edit expense" }));
     await waitFor(() => expect(screen).toHavePathname(editUrl));
     expect((await screen.findByLabelText("Title")).props.value).toBe("Dinner at Cafe Hunza");
+    expect(screen.queryByRole("radio", { name: "Doesn't repeat" })).toBeNull();
     expect(screen.getByLabelText("Amount (PKR)").props.value).toBe("1500.00");
     expect(screen.getByLabelText("Notes (optional)").props.value).toBe("Apricot cake too");
     expect(screen.getByLabelText("Date (YYYY-MM-DD)").props.value).toBe("2026-11-02");

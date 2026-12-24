@@ -51,3 +51,24 @@ describe("notificationIdOf and unreadText", () => {
     expect(unreadText({ count: 99, more: true })).toBe("99+");
   });
 });
+
+describe("a recurring expense that failed", () => {
+  const ref = (data: unknown) => ({ workspace_id: W, entity_type: null, entity_id: null, data });
+
+  it("opens the group's recurring expenses", () => {
+    expect(targetFor(ref({ group_id: E, recurring_expense_id: W }))).toEqual({
+      pathname: "/workspaces/[workspaceId]/groups/[groupId]/recurring",
+      params: { workspaceId: W, groupId: E },
+    });
+  });
+
+  it.each([null, {}, { group_id: E }, { group_id: "../x", recurring_expense_id: W }])(
+    "is as before for %p",
+    (data) => {
+      expect(targetFor(ref(data))).toEqual({
+        pathname: "/workspaces/[workspaceId]",
+        params: { workspaceId: W },
+      });
+    },
+  );
+});

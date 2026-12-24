@@ -8,14 +8,23 @@ type Props = {
   busy?: boolean;
   disabled?: boolean;
   variant?: "primary" | "secondary" | "danger";
+  /** What a screen reader says, when the title alone is ambiguous; by default the title. */
+  accessibilityLabel?: string;
 };
 
-export function Button({ title, onPress, busy = false, disabled = false, variant = "primary" }: Props) {
+export function Button({
+  title,
+  onPress,
+  busy = false,
+  disabled = false,
+  variant = "primary",
+  accessibilityLabel = title,
+}: Props) {
   const inactive = busy || disabled;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={title}
+      accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled: inactive, busy }}
       disabled={inactive}
       onPress={onPress}
