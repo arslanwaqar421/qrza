@@ -1,9 +1,9 @@
-"""/api/v1/workspaces: list, create, read, edit and archive workspaces.
+"""/api/v1/workspaces: list, create, read, edit, archive and restore workspaces.
 
 Who may do what (the database enforces the same): any member reads; Owner and
 Admin edit (``PATCH {ws}/settings`` for the settlement policy, the base currency
 until the first expense locks it, and the oversight switch, which only the Owner
-turns); only the Owner archives. Creating a workspace needs a verified email
+turns); only the Owner archives and restores. Creating a workspace needs a verified email
 (403 ``email_not_verified``). Archived workspaces are read-only. Writes
 are rate limited per user. The list takes ``limit`` (1 to 100) and ``cursor``
 and answers ``{data, next_cursor}``.
@@ -36,6 +36,7 @@ router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 WORKSPACE_CREATE_PER_USER = 10
 WORKSPACE_UPDATE_PER_USER = 60
 WORKSPACE_ARCHIVE_PER_USER = 30
+WORKSPACE_RESTORE_PER_USER = 30
 
 
 async def _limit(request: Request, user_id: uuid.UUID, action: str, limit: int) -> None:
@@ -129,5 +130,14 @@ async def archive_workspace(scope: Scope, request: Request) -> WorkspaceResponse
     await _limit(request, scope.user_id, "workspace_archive", WORKSPACE_ARCHIVE_PER_USER)
     try:
         return workspace_response(await workspaces.archive_workspace(scope))
+    except TenancyError as error:
+        raise api_error(error) from None
+
+
+@router.post("/{workspace_id}/restore", response_model=WorkspaceResponse)
+async def restore_workspace(scope: Scope, request: Request) -> WorkspaceResponse:
+    await _limit(request, scope.user_id, "workspace_restore", WORKSPACE_RESTORE_PER_USER)
+    try:
+        return workspace_response(await workspaces.restore_workspace(scope))
     except TenancyError as error:
         raise api_error(error) from None
