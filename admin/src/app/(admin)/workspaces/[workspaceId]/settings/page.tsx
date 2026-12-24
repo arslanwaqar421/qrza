@@ -5,7 +5,13 @@ import { useState, type FormEvent } from "react";
 import { ErrorText } from "@/components/error-text";
 import { api } from "@/lib/client/api";
 import { CURRENCIES } from "@/lib/client/currencies";
-import { canArchiveWorkspace, canEditWorkspace, canOversee, canSwitchOversight } from "@/lib/client/permissions";
+import {
+  canArchiveWorkspace,
+  canEditWorkspace,
+  canOversee,
+  canRestoreWorkspace,
+  canSwitchOversight,
+} from "@/lib/client/permissions";
 import type { SettlementPolicy, Workspace } from "@/lib/client/types";
 import { useWorkspace } from "@/lib/client/workspace";
 
@@ -55,6 +61,7 @@ export default function WorkspaceSettingsPage() {
         )
       )}
       {canArchiveWorkspace(workspace) && <ArchiveWorkspace workspace={workspace} onArchived={reload} />}
+      {canRestoreWorkspace(workspace) && <RestoreWorkspace workspace={workspace} onRestored={reload} />}
     </section>
   );
 }
@@ -229,6 +236,47 @@ function OversightSwitch({ workspace, onChanged }: { workspace: Workspace; onCha
         {busy ? "Saving…" : on ? "Turn oversight off" : "Turn oversight on"}
       </button>
     </section>
+  );
+}
+
+function RestoreWorkspace({ workspace, onRestored }: { workspace: Workspace; onRestored: () => void }) {
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function restore() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api<Workspace>(`/workspaces/${workspace.id}/restore`, { method: "POST" });
+      onRestored();
+    } catch (caught) {
+      setError(caught);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="stack card">
+      <h3>Restore this workspace</h3>
+      <p className="muted">Members can make changes again once it is restored.</p>
+      {error !== null && <ErrorText error={error} />}
+      {confirming ? (
+        <div className="row">
+          <button type="button" onClick={restore} disabled={busy}>
+            {busy ? "Restoring…" : `Restore ${workspace.name}`}
+          </button>
+          <button type="button" onClick={() => setConfirming(false)} className="secondary" disabled={busy}>
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <button type="button" onClick={() => setConfirming(true)} className="secondary">
+          Restore workspace…
+        </button>
+      )}
+    </div>
   );
 }
 

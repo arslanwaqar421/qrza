@@ -154,4 +154,43 @@ describe("workspace settings", () => {
     await waitFor(() => expect(reload).toHaveBeenCalled());
     expect(calls[0].key).toBe(`POST /api/bff/workspaces/${WORKSPACE_ID}/archive`);
   });
+
+  it("offers restore only to the Owner of an archived workspace", () => {
+    renderWith(workspace({ role: "owner", status: "archived" }));
+    expect(screen.getByRole("heading", { name: "Restore this workspace" })).toBeTruthy();
+    expect(screen.queryByText(/Archive this workspace/)).toBeNull();
+    cleanup();
+    renderWith(workspace({ role: "admin", status: "archived" }));
+    expect(screen.queryByText(/Restore this workspace/)).toBeNull();
+    cleanup();
+    renderWith(workspace({ role: "owner" }));
+    expect(screen.queryByText(/Restore this workspace/)).toBeNull();
+  });
+
+  it("asks before restoring, then reloads the workspace", async () => {
+    const calls = stubFetch({
+      [`POST /api/bff/workspaces/${WORKSPACE_ID}/restore`]: () => Response.json(workspace({ status: "active" })),
+    });
+    const reload = renderWith(workspace({ role: "owner", status: "archived" }));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Restore workspace…" }));
+    expect(calls).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "Restore Flat 4" }));
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(calls[0].key).toBe(`POST /api/bff/workspaces/${WORKSPACE_ID}/restore`);
+  });
+
+  it("shows the error and lets the Owner try again", async () => {
+    stubFetch({
+      [`POST /api/bff/workspaces/${WORKSPACE_ID}/restore`]: () =>
+        Response.json({ code: "unknown_failure", detail: "Restore failed." }, { status: 500 }),
+    });
+    const reload = renderWith(workspace({ role: "owner", status: "archived" }));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Restore workspace…" }));
+    await user.click(screen.getByRole("button", { name: "Restore Flat 4" }));
+    await waitFor(() => expect(screen.getByText("Restore failed.")).toBeTruthy());
+    expect(reload).not.toHaveBeenCalled();
+    expect((screen.getByRole("button", { name: "Restore Flat 4" }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });

@@ -19,6 +19,11 @@ export function canArchiveWorkspace(workspace: Workspace): boolean {
   return active(workspace) && workspace.type === "organization" && workspace.role === "owner";
 }
 
+/** Only the Owner restores an archived organization workspace. */
+export function canRestoreWorkspace(workspace: Workspace): boolean {
+  return workspace.status === "archived" && workspace.type === "organization" && workspace.role === "owner";
+}
+
 const GRANTABLE: readonly WorkspaceRole[] = ["admin", "member", "viewer"];
 const ADMIN_MANAGES: readonly WorkspaceRole[] = ["member", "viewer"];
 
