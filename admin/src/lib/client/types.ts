@@ -143,6 +143,9 @@ export interface Category {
   icon: string;
   color: string;
   system: boolean;
+  /** The ETag a change is based on (If-Match). */
+  version: number;
+  status: "active" | "archived";
 }
 
 export type SplitMethod = "equal" | "exact" | "percentage" | "shares";

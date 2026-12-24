@@ -92,6 +92,11 @@ export function canCreateCategory(workspace: Workspace): boolean {
   return active(workspace) && workspace.role !== "viewer";
 }
 
+/** Only Owners and Admins edit or archive a workspace's own categories. */
+export function canManageCategory(workspace: Workspace): boolean {
+  return active(workspace) && ADMINS.includes(workspace.role);
+}
+
 /** Owners, Admins and Members record expenses; a Viewer only reads. */
 export function canRecordExpense(workspace: Workspace): boolean {
   return active(workspace) && workspace.role !== "viewer";

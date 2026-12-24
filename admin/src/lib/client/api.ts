@@ -203,6 +203,7 @@ export function describeError(error: unknown): string {
     service_unavailable: "The service is busy. Try again shortly.",
     forbidden: "You don't have permission to do that.",
     not_found: "That item doesn't exist or you can't see it.",
+    category_exists: "A category with this name already exists.",
     validation_failed: "Some of the details aren't valid.",
     version_conflict: "Someone changed this since you opened it. Reload and try again.",
     settlements_exist: "Money has already been settled against this expense, so it can't be changed.",
