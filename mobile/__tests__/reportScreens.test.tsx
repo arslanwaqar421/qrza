@@ -1,4 +1,5 @@
-import { fireEvent, renderRouter, screen } from "expo-router/testing-library";
+import { router } from "expo-router";
+import { act, fireEvent, renderRouter, screen } from "expo-router/testing-library";
 
 import { ApiError } from "../src/api/errors";
 import type { RequestOptions } from "../src/api/http";
@@ -194,5 +195,217 @@ describe("group report", () => {
     });
     await open("/workspaces/w1/groups/g1/report");
     expect(await screen.findByText(/We couldn't find that/)).toBeTruthy();
+  });
+});
+
+// ---- Exports ----
+
+const mockFiles = {
+  download: jest.fn(async (..._args: unknown[]) => "file:///cache/exports/f.csv"),
+  share: jest.fn(async (..._args: unknown[]) => "shared" as "shared" | "unavailable"),
+};
+jest.mock("../src/exports/exportFile", () => ({
+  exportFileName: (scope: string, from: string, to: string, format: string) =>
+    `qrza-report-${scope}-${from}-${to}.${format}`,
+  downloadExport: (...args: unknown[]) => mockFiles.download(...args),
+  shareExport: (...args: unknown[]) => mockFiles.share(...args),
+  startExportCleanup: () => () => {},
+}));
+
+const EXPORTS = "/workspaces/w1/exports";
+type Reply = { status: string; error_code?: string | null; download_url?: string | null };
+const exportState = (reply: Reply) => ({
+  id: "e1",
+  scope: "personal",
+  format: "csv",
+  status: reply.status,
+  created_at: "2026-12-24T00:00:00Z",
+  finished_at: null,
+  error_code: reply.error_code ?? null,
+  download_url: reply.download_url ?? null,
+  download_expires_at: null,
+});
+
+/** Serves the report, a created export and each status read in turn (the last repeats). */
+function serveExports(reads: (Reply | Error)[], create: unknown = { export_id: "e1" }) {
+  let read = 0;
+  serve((path, options) => {
+    if (path === PERSONAL) return personal;
+    if (path === GROUP) return group;
+    if (path === EXPORTS) {
+      if (create instanceof Error) throw create;
+      return create;
+    }
+    if (path === `${EXPORTS}/e1`) {
+      const next = reads[Math.min(read, reads.length - 1)];
+      read += 1;
+      if (next instanceof Error) throw next;
+      return exportState(next);
+    }
+    void options;
+    return undefined;
+  });
+}
+const postCalls = () =>
+  mockSession.authorized.mock.calls.filter(([path, o]) => path === EXPORTS && o?.method === "POST");
+const readCalls = () =>
+  mockSession.authorized.mock.calls.filter(([path]) => path === `${EXPORTS}/e1`);
+/** renderRouter turns on fake timers: move them on, with updates applied. */
+const tick = (ms: number) =>
+  act(async () => {
+    await jest.advanceTimersByTimeAsync(ms);
+  });
+
+describe("exports", () => {
+  beforeEach(() => {
+    mockFiles.download.mockClear();
+    mockFiles.share.mockReset();
+    mockFiles.share.mockResolvedValue("shared");
+  });
+
+  async function exportCsv(url = "/workspaces/w1/reports") {
+    await open(url);
+    await screen.findByText("Export");
+    await fireEvent.press(screen.getByRole("button", { name: "Export CSV" }));
+  }
+
+  it("goes from queued to ready to the share sheet, for the dates on screen", async () => {
+    serveExports([
+      { status: "queued" },
+      { status: "running" },
+      { status: "ready", download_url: "https://storage.example/f?sig=1" },
+    ]);
+    await exportCsv();
+    expect(postCalls()[0][1]?.body).toEqual({
+      scope: "personal",
+      format: "csv",
+      filters: { from: "2025-12-24", to: "2026-12-24" },
+    });
+    expect(await screen.findByText("Preparing your file…")).toBeTruthy();
+    expect(readCalls()).toHaveLength(1);
+    await tick(2000);
+    expect(readCalls()).toHaveLength(2);
+    expect(mockFiles.download).not.toHaveBeenCalled();
+    await tick(2000);
+    expect(readCalls()).toHaveLength(3);
+    expect(mockFiles.download).toHaveBeenCalledWith(
+      "https://storage.example/f?sig=1",
+      "qrza-report-personal-2025-12-24-2026-12-24.csv",
+    );
+    expect(mockFiles.share).toHaveBeenCalledWith("file:///cache/exports/f.csv", "csv");
+    expect(await screen.findByRole("button", { name: "Share again" })).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Share again" }));
+    expect(mockFiles.share).toHaveBeenCalledTimes(2);
+    expect(mockFiles.download).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends the group for a group export, and one request for a double tap", async () => {
+    serveExports([{ status: "queued" }]);
+    await open("/workspaces/w1/groups/g1/report");
+    await screen.findByText("Export");
+    const button = screen.getByRole("button", { name: "Export PDF" });
+    await fireEvent.press(button);
+    await fireEvent.press(button);
+    expect(postCalls()).toHaveLength(1);
+    expect(postCalls()[0][1]?.body).toEqual({
+      scope: "group",
+      format: "pdf",
+      filters: { group_id: "g1", from: "2025-12-24", to: "2026-12-24" },
+    });
+    expect(JSON.stringify(postCalls()[0][1])).not.toContain("oversight");
+  });
+
+  it("stops after 2 minutes, then checks the same export again", async () => {
+    serveExports([{ status: "running" }]);
+    await exportCsv();
+    await tick(119_000);
+    expect(screen.queryByText("This is taking longer than usual.")).toBeNull();
+    await tick(2_000);
+    expect(screen.getByText("This is taking longer than usual.")).toBeTruthy();
+    const reads = readCalls().length;
+    await tick(10_000);
+    expect(readCalls()).toHaveLength(reads);
+    await fireEvent.press(screen.getByRole("button", { name: "Check again" }));
+    await tick(0);
+    expect(readCalls().length).toBeGreaterThan(reads);
+    expect(postCalls()).toHaveLength(1);
+  });
+
+  function failureCases(): [Reply, string][] {
+    const cases: [Reply, string][] = [
+      [{ status: "failed", error_code: "access_lost" }, "You can no longer open this report"],
+      [{ status: "failed", error_code: "export_too_large" }, "Choose a shorter period"],
+      [{ status: "failed", error_code: "report_timeout" }, "Choose a shorter period"],
+      [{ status: "failed", error_code: "storage_unavailable" }, "couldn't be stored"],
+      [{ status: "failed", error_code: "build_failed" }, "couldn't be built"],
+      [{ status: "failed", error_code: "build_timed_out" }, "took too long to build"],
+      [{ status: "failed", error_code: "mystery" }, "The export failed."],
+      [{ status: "expired" }, "no longer available"],
+    ];
+    return cases;
+  }
+
+  it.each(failureCases())("explains a failed or expired export: %#", async (reply, text) => {
+    serveExports([reply]);
+    await exportCsv();
+    expect(await screen.findByText(new RegExp(text))).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Export CSV" })).toBeEnabled();
+  });
+
+  it("explains too many exports without hiding the report", async () => {
+    serveExports([], new ApiError(429, "too_many_exports", null));
+    await exportCsv();
+    expect(await screen.findByText(/Wait for them to finish/)).toBeTruthy();
+    expect(screen.getByText("Dec 2026")).toBeTruthy();
+  });
+
+  it("explains the hourly limit without hiding the report", async () => {
+    serveExports([], new ApiError(429, "rate_limited", null));
+    await exportCsv();
+    expect(await screen.findByText(/hourly export limit/)).toBeTruthy();
+    expect(screen.queryByText(/wait a minute/i)).toBeNull();
+    expect(screen.getByText("Dec 2026")).toBeTruthy();
+  });
+
+  it("reads the export again for a new link when the download fails", async () => {
+    serveExports([
+      { status: "ready", download_url: "https://storage.example/old" },
+      { status: "ready", download_url: "https://storage.example/new" },
+    ]);
+    mockFiles.download.mockRejectedValueOnce(new Error("boom"));
+    await exportCsv();
+    await tick(0);
+    await fireEvent.press(await screen.findByRole("button", { name: "Try again" }));
+    await tick(0);
+    expect(mockFiles.download.mock.calls[1][0]).toBe("https://storage.example/new");
+    expect(postCalls()).toHaveLength(1);
+  });
+
+  it("says when sharing isn't available", async () => {
+    mockFiles.share.mockResolvedValue("unavailable");
+    serveExports([{ status: "ready", download_url: "https://storage.example/f" }]);
+    await exportCsv();
+    await tick(0);
+    expect(await screen.findByText("Sharing isn't available on this device.")).toBeTruthy();
+  });
+
+  it("stops reading when the screen is left, and carries on with the same export", async () => {
+    serveExports([{ status: "running" }]);
+    await exportCsv();
+    await tick(0);
+    await act(async () => {
+      router.push("/workspaces/w1/groups/g1/report");
+    });
+    await screen.findByText("Total spent");
+    const reads = readCalls().length;
+    await tick(10_000);
+    expect(readCalls()).toHaveLength(reads);
+    await act(async () => {
+      router.back();
+    });
+    await tick(0);
+    expect(readCalls().length).toBeGreaterThan(reads);
+    expect(postCalls()).toHaveLength(1);
+    expect(mockFiles.share).not.toHaveBeenCalled();
   });
 });
