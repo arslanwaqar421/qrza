@@ -10,6 +10,7 @@ import type { CursorPage } from "./paging";
 export type NotificationCategory =
   | "expense_added"
   | "expense_changed"
+  | "comment"
   | "settlement_pending"
   | "settlement_confirmed"
   | "settlement_rejected"
@@ -69,6 +70,44 @@ export function markNotificationRead(notificationId: string): Promise<void> {
 
 export function markAllNotificationsRead(): Promise<void> {
   return session.authorized<void>("/me/notifications/read-all", { method: "POST" });
+}
+
+export type NotificationChannels = { in_app: boolean; push: boolean; email: boolean };
+
+/** One row of the preference matrix. `category` is a string: the API may add types. */
+export type NotificationPreference = {
+  category: string;
+  /** Always delivered on every channel; the API ignores a preference for it. */
+  mandatory: boolean;
+  channels: NotificationChannels;
+};
+
+export type NotificationPreferences = { items: NotificationPreference[] };
+
+/** What the PUT takes for each category: no `mandatory`, the API refuses extra fields. */
+export type NotificationPreferenceChange = {
+  category: string;
+  channels: NotificationChannels;
+};
+
+export function getNotificationPreferences(signal?: AbortSignal): Promise<NotificationPreferences> {
+  return session.authorized<NotificationPreferences>("/me/notification-preferences", { signal });
+}
+
+/** Replace the whole matrix: every category once, each with every channel. */
+export function saveNotificationPreferences(
+  items: NotificationPreferenceChange[],
+): Promise<NotificationPreferences> {
+  return session.authorized<NotificationPreferences>("/me/notification-preferences", {
+    method: "PUT",
+    // Rebuilt field by field, so a whole loaded row can't leak `mandatory` into the body.
+    body: {
+      items: items.map(({ category, channels }) => ({
+        category,
+        channels: { in_app: channels.in_app, push: channels.push, email: channels.email },
+      })),
+    },
+  });
 }
 
 export type PushPlatform = "ios" | "android";

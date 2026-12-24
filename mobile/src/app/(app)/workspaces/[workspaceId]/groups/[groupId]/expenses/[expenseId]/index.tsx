@@ -4,7 +4,9 @@ import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
 
 import { ApiError, messageFor } from "../../../../../../../../api/errors";
 import {
+  canAttachReceipt,
   canChange,
+  canRemoveReceipt,
   type Debt,
   type Expense,
   getExpense,
@@ -25,6 +27,7 @@ import { myNetText } from "../../../../../../../../data/expenseText";
 import { formatAmount } from "../../../../../../../../data/money";
 import { cleanMultiline, reasonError } from "../../../../../../../../data/textRules";
 import { useQuery } from "../../../../../../../../data/useQuery";
+import { Attachments } from "../../../../../../../../ui/Attachments";
 import { Button } from "../../../../../../../../ui/Button";
 import { ExpenseComments } from "../../../../../../../../ui/ExpenseComments";
 import { Loadable } from "../../../../../../../../ui/Loadable";
@@ -255,6 +258,21 @@ export default function ExpenseScreen() {
                 />
               ))}
             </View>
+
+            <Attachments
+              key={expense.id}
+              workspaceId={workspaceId}
+              target={{ kind: "expenses", id: expense.id }}
+              purpose="expense_receipt"
+              noun="Receipt"
+              items={expense.attachments}
+              nameOf={nameOf}
+              canAdd={canAttachReceipt(expense, myId, data.workspace, data.group, data.participants)}
+              canRemove={(item) =>
+                canRemoveReceipt(item, expense, myId, data.workspace, data.group, data.participants)
+              }
+              onChanged={query.reload}
+            />
 
             <Text style={styles.heading} accessibilityRole="header">
               Open debts

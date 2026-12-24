@@ -96,6 +96,7 @@ function expenseWith(extra: Partial<Expense> = {}): Expense {
     ],
     debts: [],
     has_completed_settlements: false,
+    attachments: [],
     ...extra,
   };
 }

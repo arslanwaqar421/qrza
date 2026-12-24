@@ -143,6 +143,9 @@ export interface Category {
   icon: string;
   color: string;
   system: boolean;
+  /** The ETag a change is based on (If-Match). */
+  version: number;
+  status: "active" | "archived";
 }
 
 export type SplitMethod = "equal" | "exact" | "percentage" | "shares";
@@ -200,12 +203,22 @@ export interface ExpenseDebt {
   status: string;
 }
 
+/** A file attached to an expense or settlement; its bytes come from /api/files. */
+export interface Attachment {
+  file_id: string;
+  content_type: string;
+  size_bytes: number;
+  attached_by: string;
+  attached_at: string;
+}
+
 export interface Expense extends ExpenseSummary {
   description: string | null;
   payers: ExpensePayer[];
   splits: ExpenseSplit[];
   debts: ExpenseDebt[];
   has_completed_settlements: boolean;
+  attachments: Attachment[];
 }
 
 export interface ExpenseRevision {
@@ -244,6 +257,11 @@ export interface Settlement {
   completed_at: string | null;
   responded_at: string | null;
   response_note: string | null;
+}
+
+/** One settlement as ``GET /settlements/{id}`` returns it: with its payment proofs. */
+export interface SettlementDetail extends Settlement {
+  attachments: Attachment[];
 }
 
 export type DebtStatus = "open" | "partially_settled" | "settled" | "superseded" | "written_off";
@@ -372,4 +390,70 @@ export interface RevealedAccount {
   id: string;
   account_number: string;
   iban: string | null;
+}
+
+/** Report amounts are decimal text in ``currency``; a net is signed (API spec 11.3). */
+export interface PaidShare {
+  paid: string;
+  share: string;
+  net: string;
+}
+
+export interface Spent {
+  expense_count: number;
+  amount: string;
+}
+
+export interface CategoryRef {
+  id: string;
+  name: string | null;
+}
+
+/** The period the answer covers, both dates included (YYYY-MM-DD). */
+interface Report {
+  from: string;
+  to: string;
+  currency: string;
+}
+
+/** GET {ws}/reports/personal */
+export interface PersonalReport extends Report {
+  totals: PaidShare;
+  by_month: (PaidShare & { month: string })[];
+  by_category: (PaidShare & { category: CategoryRef })[];
+  /** Payments completed in the period. */
+  settled: { paid: string; received: string };
+  /** Open now, netted per person. */
+  outstanding: { owed_to_me: string; i_owe: string; net: string };
+}
+
+interface SpendingReport extends Report {
+  totals: Spent;
+  by_month: (Spent & { month: string })[];
+  by_category: (Spent & { category: CategoryRef })[];
+}
+
+/** GET {ws}/reports/groups/{group_id} */
+export interface GroupReport extends SpendingReport {
+  group_id: string;
+  people: (PaidShare & { person: { id: string; display_name: string | null } })[];
+}
+
+/** GET {ws}/reports/workspace */
+export interface WorkspaceReport extends SpendingReport {
+  /** Open now on the debts of the groups in the report. */
+  open_balances: string;
+}
+
+export type ExportScope = "personal" | "group" | "workspace";
+export type ExportFormat = "csv" | "pdf";
+
+/** GET {ws}/exports/{export_id} */
+export interface ReportExport {
+  id: string;
+  format: ExportFormat;
+  status: "queued" | "running" | "ready" | "failed" | "expired";
+  error_code: string | null;
+  /** Only while ready; a new 5-minute link on every read. */
+  download_url: string | null;
 }

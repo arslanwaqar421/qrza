@@ -58,6 +58,24 @@ describe("account page", () => {
     expect(setAccount).toHaveBeenCalledWith(expect.objectContaining({ display_name: "Ayesha K" }));
   });
 
+  it("keeps unsaved notification choices when the profile is saved", async () => {
+    const calls = stubFetch({
+      "GET /api/bff/me": () => Response.json(profile()),
+      "PATCH /api/bff/me": () => Response.json(profile({ display_name: "Ayesha K" })),
+      "GET /api/bff/me/notification-preferences": () =>
+        Response.json({
+          items: [{ category: "comment", mandatory: false, channels: { in_app: true, push: true, email: false } }],
+        }),
+    });
+    render(<AccountPage />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("checkbox", { name: "Comments, email" }));
+    await user.type(await screen.findByLabelText("Display name"), " K");
+    await user.click(screen.getByRole("button", { name: "Save profile" }));
+    await waitFor(() => expect(calls.filter((c) => c.key === "GET /api/bff/me")).toHaveLength(2));
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Comments, email" }).checked).toBe(true);
+  });
+
   it("clears the phone with null and refuses a number without its country code", async () => {
     const calls = stubFetch({
       "GET /api/bff/me": () => Response.json(profile()),

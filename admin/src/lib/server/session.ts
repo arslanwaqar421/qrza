@@ -64,12 +64,17 @@ async function exchange(refreshToken: string, from: NextRequest): Promise<Refres
  * so the route can store it. Throws RefreshUnavailableError when a needed
  * refresh cannot be done now, CallFailedAfterRefreshError when the API call
  * fails after a refresh, and the fetch error when the API is unreachable.
+ * A route that makes several calls passes the pair an earlier call refreshed
+ * as `tokens`, so the spent refresh token is never presented again.
  */
 export async function callAsUser(
   request: NextRequest,
   call: Omit<BackendCall, "accessToken" | "from">,
+  tokens?: TokenPair,
 ): Promise<SessionCallResult> {
-  const { access, refresh } = readTokens(request);
+  const { access, refresh } = tokens
+    ? { access: tokens.access_token, refresh: tokens.refresh_token }
+    : readTokens(request);
   let refreshed: TokenPair | undefined;
 
   const refreshNow = async (): Promise<boolean> => {
