@@ -4,27 +4,20 @@ import { colors, space } from "./theme";
 
 type Props = {
   title: string;
+  /** What a screen reader says, where the title alone isn't clear. */
+  accessibilityLabel?: string;
   onPress: () => void;
   busy?: boolean;
   disabled?: boolean;
   variant?: "primary" | "secondary" | "danger";
-  /** What a screen reader says, when the title alone is ambiguous; by default the title. */
-  accessibilityLabel?: string;
 };
 
-export function Button({
-  title,
-  onPress,
-  busy = false,
-  disabled = false,
-  variant = "primary",
-  accessibilityLabel = title,
-}: Props) {
+export function Button({ title, accessibilityLabel, onPress, busy = false, disabled = false, variant = "primary" }: Props) {
   const inactive = busy || disabled;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
+      accessibilityLabel={accessibilityLabel ?? title}
       accessibilityState={{ disabled: inactive, busy }}
       disabled={inactive}
       onPress={onPress}

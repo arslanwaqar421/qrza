@@ -79,6 +79,11 @@ export function canReadAuditLog(workspace: Workspace): boolean {
   return ADMINS.includes(workspace.role);
 }
 
+/** Owners and Admins read the workspace's report (backend reporting service). */
+export function canReadWorkspaceReport(workspace: Workspace): boolean {
+  return ADMINS.includes(workspace.role);
+}
+
 /**
  * Only the Owner turns oversight on or off (backend tenancy service), in an
  * active organization workspace: a personal one has nobody else's groups.
@@ -90,6 +95,11 @@ export function canSwitchOversight(workspace: Workspace): boolean {
 /** Owners, Admins and Members add categories. */
 export function canCreateCategory(workspace: Workspace): boolean {
   return active(workspace) && workspace.role !== "viewer";
+}
+
+/** Only Owners and Admins edit or archive a workspace's own categories. */
+export function canManageCategory(workspace: Workspace): boolean {
+  return active(workspace) && ADMINS.includes(workspace.role);
 }
 
 /** Owners, Admins and Members record expenses; a Viewer only reads. */
@@ -111,6 +121,65 @@ export function canChangeExpense(
     expense.status === "active" &&
     !expense.has_completed_settlements &&
     (expense.created_by.id === userId || ADMINS.includes(workspace.role))
+  );
+}
+
+/** An expense carries at most 10 receipts (API spec 8.4). */
+export const MAX_RECEIPTS = 10;
+
+/**
+ * Attach a receipt: the expense's creator or someone on it (a payer or in the
+ * split), never a Viewer, while the expense is active and has room (backend
+ * attachments service). The caller adds the group and oversight checks.
+ */
+export function canAttachReceipt(
+  workspace: Workspace,
+  expense: Pick<Expense, "status" | "created_by" | "payers" | "splits" | "attachments">,
+  userId: string,
+): boolean {
+  return (
+    canRecordExpense(workspace) &&
+    expense.status === "active" &&
+    expense.attachments.length < MAX_RECEIPTS &&
+    (expense.created_by.id === userId ||
+      expense.payers.some((p) => p.user_id === userId) ||
+      expense.splits.some((s) => s.user_id === userId))
+  );
+}
+
+/** A settlement carries at most 3 payment proofs (decisions.md 2026-12-21, item 15). */
+export const MAX_PROOFS = 3;
+
+/**
+ * Add a payment proof: the payer or the recipient, never a Viewer, while the
+ * payment is pending or completed and has room. Proofs are never detached. The
+ * caller adds the group and oversight checks.
+ */
+export function canAddProof(
+  workspace: Workspace,
+  settlement: { status: string; payer: { id: string }; recipient: { id: string } },
+  proofCount: number,
+  userId: string,
+): boolean {
+  return (
+    canRecordExpense(workspace) &&
+    (settlement.status === "pending" || settlement.status === "completed") &&
+    proofCount < MAX_PROOFS &&
+    (settlement.payer.id === userId || settlement.recipient.id === userId)
+  );
+}
+
+/** Take a receipt off: who attached it, an Owner or an Admin, while the expense is active. */
+export function canRemoveReceipt(
+  workspace: Workspace,
+  expense: Pick<Expense, "status">,
+  attachment: { attached_by: string },
+  userId: string,
+): boolean {
+  return (
+    active(workspace) &&
+    expense.status === "active" &&
+    (attachment.attached_by === userId || ADMINS.includes(workspace.role))
   );
 }
 

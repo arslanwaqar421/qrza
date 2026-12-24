@@ -55,6 +55,7 @@ function expense(debts: ExpenseDebt[] = [debt()], overrides: Partial<Expense> = 
     splits: [],
     debts,
     has_completed_settlements: false,
+    attachments: [],
     ...overrides,
   };
 }
@@ -367,5 +368,46 @@ describe("record a payment", () => {
       expect(container.innerHTML).toBe("");
       cleanup();
     }
+  });
+});
+
+describe("proof after recording", () => {
+  it("offers Add proof for the new payment and attaches it", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const FILE = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    let attached = false;
+    const proofFile = { file_id: FILE, content_type: "image/png", size_bytes: 4, attached_by: "me", attached_at: "2026-12-18T11:00:00Z" };
+    const calls = stubFetch({
+      ...people,
+      [`POST ${API}/settlements`]: () => Response.json(settlement("pending"), { status: 201 }),
+      [`GET ${API}/settlements/s1`]: () =>
+        Response.json({ ...settlement("pending"), attachments: attached ? [proofFile] : [] }),
+      [`POST ${API}/settlements/s1/attachments`]: () => {
+        attached = true;
+        return Response.json(proofFile, { status: 201 });
+      },
+    });
+    const inner = globalThis.fetch;
+    const uploads: FormData[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      if (String(input) === "/api/files/upload") {
+        uploads.push(init.body as FormData);
+        return Response.json({ file_id: FILE }, { status: 201 });
+      }
+      return inner(input, init);
+    }) as typeof fetch;
+    render(wrap(<RecordPayment expense={expense()} onRecorded={vi.fn()} />));
+    const user = userEvent.setup();
+    await screen.findByText("You paying Sana (PKR 1,200.00 owed)");
+    // No proof offer before a payment is recorded.
+    expect(screen.queryByRole("button", { name: "Add proof" })).toBeNull();
+    await user.selectOptions(screen.getByLabelText("Paid by"), "jazzcash");
+    await user.click(screen.getByRole("button", { name: "Record payment" }));
+    expect(await screen.findByText("Payment recorded. It counts once Sana confirms it.")).toBeTruthy();
+    await screen.findByRole("button", { name: "Add proof" });
+    await user.upload(screen.getByTestId("receipt-input"), new File([new Uint8Array([0x89])], "p.png", { type: "image/png" }));
+    expect(await screen.findByRole("img", { name: "Proof 1" })).toBeTruthy();
+    expect(uploads[0].get("purpose")).toBe("settlement_proof");
+    expect(calls.find((c) => c.key === `POST ${API}/settlements/s1/attachments`)?.body).toEqual({ file_id: FILE });
   });
 });

@@ -219,6 +219,16 @@ export default function GroupHome() {
               }
             />
             <Button
+              title="Report"
+              variant="secondary"
+              onPress={() =>
+                router.push({
+                  pathname: "/workspaces/[workspaceId]/groups/[groupId]/report",
+                  params: { workspaceId: workspace.id, groupId: group.id },
+                })
+              }
+            />
+            <Button
               title="Recurring"
               variant="secondary"
               onPress={() =>

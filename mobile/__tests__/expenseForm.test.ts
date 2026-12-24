@@ -643,6 +643,7 @@ describe("filling the form from an expense", () => {
     ],
     debts: [],
     has_completed_settlements: false,
+    attachments: [],
   };
 
   it("fills an equal split I paid, dated yesterday", () => {

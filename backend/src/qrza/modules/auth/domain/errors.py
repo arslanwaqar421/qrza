@@ -56,3 +56,24 @@ class ProviderEmailNotVerifiedError(AuthError):
 class AccountExistsLinkRequiredError(AuthError):
     """The provider's verified email already has an account: never merged silently.
     The user signs in to it and links the provider from settings."""
+
+
+class ReauthenticationRequiredError(AuthError):
+    """Linking or unlinking a provider without a sign-in on this session in the
+    last five minutes."""
+
+
+class IdentityAlreadyLinkedError(AuthError):
+    """The provider subject already has an active link, to this user or another."""
+
+
+class ProviderAlreadyLinkedError(AuthError):
+    """The user already has an active identity at this provider, with another subject."""
+
+
+class IdentityNotFoundError(AuthError):
+    """The user has no active identity at this provider."""
+
+
+class LastSignInMethodError(AuthError):
+    """Unlinking would leave the user with no password and no other identity."""

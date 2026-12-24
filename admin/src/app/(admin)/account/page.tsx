@@ -9,6 +9,7 @@ import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/client/passwords
 import { useSetAccount } from "@/lib/client/session";
 import { useLoad } from "@/lib/client/use-load";
 
+import { NotificationPreferences } from "./notification-preferences";
 import { PaymentAccounts } from "./payment-accounts";
 
 const LOCALE_LABEL: Record<Locale, string> = { en: "English", ur: "اردو (Urdu)" };
@@ -16,7 +17,7 @@ const LOCALE_LABEL: Record<Locale, string> = { en: "English", ur: "اردو (Urd
 /** E.164, as the API checks it: a plus, then 8 to 15 digits not starting with 0. */
 const E164 = /^\+[1-9][0-9]{7,14}$/;
 
-/** The signed-in user's own account: profile, password and payment accounts. */
+/** The signed-in user's own account: profile, password, notifications and payment accounts. */
 export default function AccountPage() {
   const { load, reload } = useLoad<Profile>("/me");
   return (
@@ -29,6 +30,7 @@ export default function AccountPage() {
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" && <ProfileForm profile={load.data} onSaved={reload} />}
       <ChangePassword />
+      <NotificationPreferences />
       <PaymentAccounts />
     </section>
   );

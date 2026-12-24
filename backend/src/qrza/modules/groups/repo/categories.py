@@ -11,10 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from qrza.core.paging import KeyShape, KeyValue, after_key_first_descending, after_params
 
 _SELECT = (
-    "SELECT c.id, c.name, c.icon, c.color, c.workspace_id IS NULL AS system FROM categories c"
-    " WHERE c.status = 'active'"
-    " AND (c.workspace_id IS NULL OR c.workspace_id = app.current_workspace())"
+    "SELECT c.id, c.name, c.icon, c.color, c.workspace_id IS NULL AS system,"
+    " c.version, c.status FROM categories c"
+    " WHERE (c.workspace_id IS NULL OR c.workspace_id = app.current_workspace())"
 )
+_ACTIVE = " AND c.status = 'active'"
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,11 +25,19 @@ class CategoryRow:
     icon: str
     color: str
     system: bool
+    version: int
+    status: str
 
 
 def _category(row: Any) -> CategoryRow:
     return CategoryRow(
-        id=row.id, name=row.name, icon=row.icon, color=row.color, system=bool(row.system)
+        id=row.id,
+        name=row.name,
+        icon=row.icon,
+        color=row.color,
+        system=bool(row.system),
+        version=row.version,
+        status=row.status,
     )
 
 
@@ -48,7 +57,7 @@ async def list_active(
 ) -> list[CategoryRow]:
     """System categories first, then the workspace's own, each by name; ``limit``
     of them after the ``LIST_KEY`` key ``after`` when given."""
-    sql = _SELECT
+    sql = _SELECT + _ACTIVE
     params: dict[str, Any] = {"limit": limit}
     if after is not None:
         sql += " AND " + after_key_first_descending(_SORT, marks=_MARKS)
@@ -60,25 +69,62 @@ async def list_active(
 
 
 async def get(session: AsyncSession, category_id: uuid.UUID) -> CategoryRow | None:
+    """The category, active or archived, if it is a system one or the workspace's."""
     row = (
         await session.execute(text(f"{_SELECT} AND c.id = :id"), {"id": category_id})
     ).one_or_none()
     return _category(row) if row is not None else None
 
 
-async def name_taken(session: AsyncSession, name: str) -> bool:
-    """A live system or workspace category already has this name, in any case,
-    compared NFKC-normalised as the unique index does."""
+async def name_taken(
+    session: AsyncSession, name: str, *, except_id: uuid.UUID | None = None
+) -> bool:
+    """A live system or workspace category (other than ``except_id``) already has
+    this name, in any case, compared NFKC-normalised as the unique index does."""
     found = (
         await session.execute(
             text(
-                f"SELECT EXISTS ({_SELECT}"
-                " AND lower(normalize(c.name, NFKC)) = lower(normalize(:name, NFKC)))"
+                f"SELECT EXISTS ({_SELECT}{_ACTIVE}"  # noqa: S608
+                " AND lower(normalize(c.name, NFKC)) = lower(normalize(:name, NFKC))"
+                " AND c.id IS DISTINCT FROM CAST(:except_id AS uuid))"
             ),
-            {"name": name},
+            {"name": name, "except_id": except_id},
         )
     ).scalar_one()
     return bool(found)
+
+
+async def update(
+    session: AsyncSession,
+    category_id: uuid.UUID,
+    version: int,
+    *,
+    name: str | None,
+    icon: str | None,
+    color: str | None,
+) -> bool:
+    """Set the given fields of an active workspace category still at ``version``;
+    False when no such row changed (the guard trigger bumps ``version``)."""
+    result = await session.execute(
+        text(
+            "UPDATE categories SET name = COALESCE(:name, name), icon = COALESCE(:icon, icon),"
+            " color = COALESCE(:color, color)"
+            " WHERE id = :id AND version = :version AND status = 'active'"
+            " AND workspace_id = app.current_workspace() RETURNING id"
+        ),
+        {"id": category_id, "version": version, "name": name, "icon": icon, "color": color},
+    )
+    return result.first() is not None
+
+
+async def archive(session: AsyncSession, category_id: uuid.UUID) -> None:
+    await session.execute(
+        text(
+            "UPDATE categories SET status = 'archived'"
+            " WHERE id = :id AND status = 'active' AND workspace_id = app.current_workspace()"
+        ),
+        {"id": category_id},
+    )
 
 
 async def insert(
