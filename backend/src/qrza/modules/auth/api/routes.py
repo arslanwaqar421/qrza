@@ -72,6 +72,8 @@ from qrza.modules.auth.api.schemas import (
     AccountResponse,
     ChangePasswordRequest,
     ForgotPasswordRequest,
+    IdentityResponse,
+    LinkIdentityRequest,
     LoginRequest,
     OAuthNonceResponse,
     OAuthSignInRequest,
@@ -85,18 +87,23 @@ from qrza.modules.auth.api.schemas import (
 from qrza.modules.auth.domain.errors import (
     AccountExistsLinkRequiredError,
     EmailTakenError,
+    IdentityAlreadyLinkedError,
+    IdentityNotFoundError,
     InvalidCredentialsError,
     InvalidIdTokenError,
     InvalidRefreshTokenError,
     InvalidSingleUseTokenError,
+    LastSignInMethodError,
     NotAuthenticatedError,
     PasswordHashingBusyError,
+    ProviderAlreadyLinkedError,
     ProviderEmailNotVerifiedError,
+    ReauthenticationRequiredError,
     SignInProviderUnavailableError,
     WrongCurrentPasswordError,
 )
 from qrza.modules.auth.domain.model import SignedIn, TokenPair
-from qrza.modules.auth.service import accounts, oauth, verification
+from qrza.modules.auth.service import accounts, identities, oauth, verification
 from qrza.modules.auth.service.google import GoogleSignIn
 from qrza.modules.auth.service.passwords import PasswordWork
 
@@ -124,6 +131,8 @@ PASSWORD_CHANGE_PER_USER_HOURLY = 20
 # Google sign-in, per IP: asking for a nonce, signing in with an ID token, and
 # the web's start and finish, each.
 OAUTH_PER_IP = 30
+# Linking and unlinking a provider, per user.
+IDENTITY_CHANGES_PER_USER = 10
 # The browser binding of the admin web's Google sign-in: answered by the start,
 # sent back to the callback (by the admin's server, which keeps it in a cookie).
 OAUTH_BINDING_HEADER = "X-OAuth-Binding"
@@ -374,6 +383,81 @@ async def oauth_sign_in(
             client=client,
         ),
     )
+
+
+def _reauthentication_required() -> ApiError:
+    return ApiError(
+        403, "reauthentication_required", "Sign in again to change your linked sign-in methods."
+    )
+
+
+@router.post(
+    "/identities",
+    status_code=status.HTTP_201_CREATED,
+    response_model=IdentityResponse,
+)
+async def link_identity(
+    *,
+    body: LinkIdentityRequest,
+    request: Request,
+    response: Response,
+    user: CurrentUser,
+    sessions: Sessions,
+) -> IdentityResponse:
+    google = _google(request, body.provider)
+    redis = _redis(request)
+    await enforce(
+        redis, [RateRule("identity_change:user", str(user.user_id), IDENTITY_CHANGES_PER_USER)]
+    )
+    try:
+        linked = await identities.link_google(
+            sessions, redis, google, user, id_token=body.id_token, nonce=body.nonce
+        )
+    except ReauthenticationRequiredError:
+        raise _reauthentication_required() from None
+    except InvalidIdTokenError:
+        raise ApiError(
+            401, "oauth_failed", "Sign-in with the provider failed. Try again."
+        ) from None
+    except IdentityAlreadyLinkedError:
+        raise ApiError(
+            409, "identity_already_linked", "This account is already linked to a user."
+        ) from None
+    except ProviderAlreadyLinkedError:
+        raise ApiError(
+            409, "provider_already_linked", "Another account of this provider is linked."
+        ) from None
+    except SignInProviderUnavailableError:
+        raise _busy() from None
+    response.headers.update(NO_STORE)
+    return IdentityResponse(
+        provider=linked.provider, provider_email=linked.provider_email, linked_at=linked.linked_at
+    )
+
+
+@router.delete("/identities/{provider}", status_code=status.HTTP_204_NO_CONTENT)
+async def unlink_identity(
+    *, provider: str, request: Request, user: CurrentUser, sessions: Sessions
+) -> Response:
+    if provider != "google":
+        raise ApiError(404, "oauth_provider_not_found", "This sign-in provider is not available.")
+    await enforce(
+        _redis(request),
+        [RateRule("identity_change:user", str(user.user_id), IDENTITY_CHANGES_PER_USER)],
+    )
+    try:
+        await identities.unlink(sessions, user, provider)
+    except ReauthenticationRequiredError:
+        raise _reauthentication_required() from None
+    except IdentityNotFoundError:
+        raise ApiError(404, "identity_not_found", "This provider is not linked.") from None
+    except LastSignInMethodError:
+        raise ApiError(
+            409,
+            "last_sign_in_method",
+            "This is your only way to sign in. Set a password or link another method first.",
+        ) from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers=NO_STORE)
 
 
 @router.get("/oauth/{provider}/authorize", status_code=status.HTTP_302_FOUND)
