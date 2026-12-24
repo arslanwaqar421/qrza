@@ -181,6 +181,24 @@ class IdentityResponse(BaseModel):
     linked_at: datetime
 
 
+class IdentityListResponse(BaseModel):
+    items: list[IdentityResponse]
+    has_password: bool
+
+
+class AuthorizationUrlResponse(BaseModel):
+    authorization_url: str
+
+
+class FinishWebLinkRequest(_Body):
+    code: str = Field(min_length=1, max_length=AUTHORIZATION_CODE_MAX_LENGTH)
+    state: str = Field(
+        min_length=OAUTH_VALUE_MIN_LENGTH,
+        max_length=OAUTH_VALUE_MAX_LENGTH,
+        pattern=SINGLE_USE_TOKEN_PATTERN,
+    )
+
+
 class OAuthNonceResponse(BaseModel):
     nonce: str
     expires_at: datetime

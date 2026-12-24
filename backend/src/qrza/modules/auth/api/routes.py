@@ -28,6 +28,11 @@ the token pair like the app's sign-in. The start answers a browser binding in th
 ``X-OAuth-Binding`` header, never in a URL, and the callback needs it back in the
 same header: the state and code in a leaked redirect URL sign nobody in
 (docs/decisions.md).
+
+The admin web reads the account's sign-in methods (``GET /identities``) and links
+Google with the same code flow (``/identities/{provider}/authorize`` and
+``/finish``). Finishing answers 400 for ``oauth_failed``, not 401: the caller is
+signed in, and the admin takes a 401 there for a lost session.
 """
 
 from collections.abc import Awaitable
@@ -70,8 +75,11 @@ from qrza.modules.auth.api.schemas import (
     OAUTH_VALUE_MIN_LENGTH,
     SINGLE_USE_TOKEN_PATTERN,
     AccountResponse,
+    AuthorizationUrlResponse,
     ChangePasswordRequest,
+    FinishWebLinkRequest,
     ForgotPasswordRequest,
+    IdentityListResponse,
     IdentityResponse,
     LinkIdentityRequest,
     LoginRequest,
@@ -102,7 +110,7 @@ from qrza.modules.auth.domain.errors import (
     SignInProviderUnavailableError,
     WrongCurrentPasswordError,
 )
-from qrza.modules.auth.domain.model import SignedIn, TokenPair
+from qrza.modules.auth.domain.model import AuthenticatedUser, SignedIn, TokenPair
 from qrza.modules.auth.service import accounts, identities, oauth, verification
 from qrza.modules.auth.service.google import GoogleSignIn
 from qrza.modules.auth.service.passwords import PasswordWork
@@ -131,10 +139,10 @@ PASSWORD_CHANGE_PER_USER_HOURLY = 20
 # Google sign-in, per IP: asking for a nonce, signing in with an ID token, and
 # the web's start and finish, each.
 OAUTH_PER_IP = 30
-# Linking and unlinking a provider, per user.
+# Linking (including starting and finishing a web link) and unlinking, per user.
 IDENTITY_CHANGES_PER_USER = 10
-# The browser binding of the admin web's Google sign-in: answered by the start,
-# sent back to the callback (by the admin's server, which keeps it in a cookie).
+# The browser binding of the admin web's Google sign-in and link: answered by the
+# start, sent back to finish (by the admin's server, which keeps it in a cookie).
 OAUTH_BINDING_HEADER = "X-OAuth-Binding"
 # Clients and proxies may keep the JWK Set this long (seconds); a rotation keeps
 # the previous key verifying far longer than this.
@@ -391,6 +399,101 @@ def _reauthentication_required() -> ApiError:
     )
 
 
+async def _limit_identity_changes(redis: Redis, user: AuthenticatedUser) -> None:
+    await enforce(
+        redis, [RateRule("identity_change:user", str(user.user_id), IDENTITY_CHANGES_PER_USER)]
+    )
+
+
+def _identity_response(linked: identities.LinkedIdentity) -> IdentityResponse:
+    return IdentityResponse(
+        provider=linked.provider, provider_email=linked.provider_email, linked_at=linked.linked_at
+    )
+
+
+def _identity_already_linked() -> ApiError:
+    return ApiError(409, "identity_already_linked", "This account is already linked to a user.")
+
+
+def _provider_already_linked() -> ApiError:
+    return ApiError(409, "provider_already_linked", "Another account of this provider is linked.")
+
+
+@router.get("/identities", response_model=IdentityListResponse)
+async def list_identities(
+    *, response: Response, user: CurrentUser, sessions: Sessions
+) -> IdentityListResponse:
+    methods = await identities.sign_in_methods(sessions, user)
+    response.headers.update(NO_STORE)
+    return IdentityListResponse(
+        items=[_identity_response(linked) for linked in methods.identities],
+        has_password=methods.has_password,
+    )
+
+
+@router.post("/identities/{provider}/authorize", response_model=AuthorizationUrlResponse)
+async def authorize_identity_link(
+    *,
+    provider: str,
+    request: Request,
+    response: Response,
+    user: CurrentUser,
+    sessions: Sessions,
+) -> AuthorizationUrlResponse:
+    google = _google(request, provider, web=True)
+    redis = _redis(request)
+    await _limit_identity_changes(redis, user)
+    try:
+        url, binding = await identities.start_web_link(sessions, redis, google, user)
+    except ReauthenticationRequiredError:
+        raise _reauthentication_required() from None
+    except ProviderAlreadyLinkedError:
+        raise _provider_already_linked() from None
+    except SignInProviderUnavailableError:
+        raise _busy() from None
+    response.headers.update(NO_STORE)
+    response.headers[OAUTH_BINDING_HEADER] = binding
+    return AuthorizationUrlResponse(authorization_url=url)
+
+
+@router.post(
+    "/identities/{provider}/finish",
+    status_code=status.HTTP_201_CREATED,
+    response_model=IdentityResponse,
+)
+async def finish_identity_link(
+    *,
+    provider: str,
+    body: FinishWebLinkRequest,
+    binding: Annotated[str | None, Header(alias=OAUTH_BINDING_HEADER)] = None,
+    request: Request,
+    response: Response,
+    user: CurrentUser,
+    sessions: Sessions,
+) -> IdentityResponse:
+    google = _google(request, provider, web=True)
+    redis = _redis(request)
+    await _limit_identity_changes(redis, user)
+    try:
+        linked = await identities.finish_web_link(
+            sessions, redis, google, user, code=body.code, state=body.state, binding=binding
+        )
+    except ReauthenticationRequiredError:
+        raise _reauthentication_required() from None
+    except InvalidIdTokenError:
+        raise ApiError(
+            400, "oauth_failed", "Linking with the provider failed. Try again."
+        ) from None
+    except IdentityAlreadyLinkedError:
+        raise _identity_already_linked() from None
+    except ProviderAlreadyLinkedError:
+        raise _provider_already_linked() from None
+    except SignInProviderUnavailableError:
+        raise _busy() from None
+    response.headers.update(NO_STORE)
+    return _identity_response(linked)
+
+
 @router.post(
     "/identities",
     status_code=status.HTTP_201_CREATED,
@@ -406,9 +509,7 @@ async def link_identity(
 ) -> IdentityResponse:
     google = _google(request, body.provider)
     redis = _redis(request)
-    await enforce(
-        redis, [RateRule("identity_change:user", str(user.user_id), IDENTITY_CHANGES_PER_USER)]
-    )
+    await _limit_identity_changes(redis, user)
     try:
         linked = await identities.link_google(
             sessions, redis, google, user, id_token=body.id_token, nonce=body.nonce
@@ -420,19 +521,13 @@ async def link_identity(
             401, "oauth_failed", "Sign-in with the provider failed. Try again."
         ) from None
     except IdentityAlreadyLinkedError:
-        raise ApiError(
-            409, "identity_already_linked", "This account is already linked to a user."
-        ) from None
+        raise _identity_already_linked() from None
     except ProviderAlreadyLinkedError:
-        raise ApiError(
-            409, "provider_already_linked", "Another account of this provider is linked."
-        ) from None
+        raise _provider_already_linked() from None
     except SignInProviderUnavailableError:
         raise _busy() from None
     response.headers.update(NO_STORE)
-    return IdentityResponse(
-        provider=linked.provider, provider_email=linked.provider_email, linked_at=linked.linked_at
-    )
+    return _identity_response(linked)
 
 
 @router.delete("/identities/{provider}", status_code=status.HTTP_204_NO_CONTENT)
@@ -441,10 +536,7 @@ async def unlink_identity(
 ) -> Response:
     if provider != "google":
         raise ApiError(404, "oauth_provider_not_found", "This sign-in provider is not available.")
-    await enforce(
-        _redis(request),
-        [RateRule("identity_change:user", str(user.user_id), IDENTITY_CHANGES_PER_USER)],
-    )
+    await _limit_identity_changes(_redis(request), user)
     try:
         await identities.unlink(sessions, user, provider)
     except ReauthenticationRequiredError:

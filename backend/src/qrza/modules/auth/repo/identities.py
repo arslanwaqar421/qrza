@@ -89,6 +89,18 @@ async def active_of(session: AsyncSession, provider: str) -> Identity | None:
     return None if row is None else _identity(row)
 
 
+async def all_active(session: AsyncSession) -> list[Identity]:
+    """The context user's active identities."""
+    rows = await session.execute(
+        text(
+            f"SELECT {_COLUMNS} FROM auth_identities"  # noqa: S608 - constant columns
+            " WHERE user_id = app.current_user_id() AND unlinked_at IS NULL"
+            " ORDER BY linked_at, id"
+        )
+    )
+    return [_identity(row) for row in rows]
+
+
 async def find_own(session: AsyncSession, provider: str, subject: str) -> Identity | None:
     """The context user's row for this subject, linked or not."""
     row = (
