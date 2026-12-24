@@ -366,7 +366,7 @@ describe("receipts", () => {
   });
 
   it.each([
-    ["attachment_limit_reached", "This expense already has 10 receipts. Remove one first."],
+    ["attachment_limit_reached", "No more files can be attached here: the limit is reached."],
     ["storage_quota_exceeded", "This workspace has used up its file storage."],
     ["already_attached", "That file is already attached."],
     ["expense_reversed", "This expense has already been reversed."],

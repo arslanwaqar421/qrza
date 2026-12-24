@@ -137,6 +137,28 @@ export function canAttachReceipt(
   );
 }
 
+/** A settlement carries at most 3 payment proofs (decisions.md 2026-12-21, item 15). */
+export const MAX_PROOFS = 3;
+
+/**
+ * Add a payment proof: the payer or the recipient, never a Viewer, while the
+ * payment is pending or completed and has room. Proofs are never detached. The
+ * caller adds the group and oversight checks.
+ */
+export function canAddProof(
+  workspace: Workspace,
+  settlement: { status: string; payer: { id: string }; recipient: { id: string } },
+  proofCount: number,
+  userId: string,
+): boolean {
+  return (
+    canRecordExpense(workspace) &&
+    (settlement.status === "pending" || settlement.status === "completed") &&
+    proofCount < MAX_PROOFS &&
+    (settlement.payer.id === userId || settlement.recipient.id === userId)
+  );
+}
+
 /** Take a receipt off: who attached it, an Owner or an Admin, while the expense is active. */
 export function canRemoveReceipt(
   workspace: Workspace,

@@ -44,7 +44,10 @@ export function AttachmentList({
   canRemove,
   onRemove,
   busy = false,
+  noun = "Receipt",
 }: {
+  /** What a file is called in labels: "Receipt" or "Proof". */
+  noun?: string;
   workspaceId: string;
   attachments: readonly Attachment[];
   oversight: boolean;
@@ -57,7 +60,7 @@ export function AttachmentList({
   return (
     <ul className="list">
       {attachments.map((attachment, index) => {
-        const label = `Receipt ${index + 1}`;
+        const label = `${noun} ${index + 1}`;
         return (
           <li key={attachment.file_id} className="row">
             <Thumbnail src={fileUrl(workspaceId, attachment.file_id, oversight)} label={label} />
