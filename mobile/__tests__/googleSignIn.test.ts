@@ -7,6 +7,7 @@ import {
   googleRedirectUri,
   signInWithGoogle,
 } from "../src/auth/google";
+import { ApiError } from "../src/api/errors";
 import { session } from "../src/auth/session";
 
 const CLIENT = "123-abc.apps.googleusercontent.com";
@@ -116,6 +117,18 @@ describe("Google sign-in", () => {
     else exchange.mockResolvedValue(exchanged);
     await expect(signInWithGoogle()).rejects.toBeInstanceOf(GoogleSignInError);
     expect(mockSession.signInWithGoogle).not.toHaveBeenCalled();
+  });
+
+  it("passes on the 409 of a deactivated account, with its reactivation ticket", async () => {
+    mockPrompt.mockResolvedValue({ type: "success", params: { code: "c" } });
+    exchange.mockResolvedValue({ idToken: "id.token.jwt" });
+    mockSession.signInWithGoogle.mockRejectedValueOnce(
+      new ApiError(409, "account_deactivated", null, [], null, "ticket-123"),
+    );
+    const error = await signInWithGoogle().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).code).toBe("account_deactivated");
+    expect((error as ApiError).reactivationTicket).toBe("ticket-123");
   });
 
   it("is not started without a client id", async () => {

@@ -10,6 +10,11 @@ export class ApiError extends Error {
   readonly code: string;
   readonly fieldErrors: FieldError[];
   readonly requestId: string | null;
+  /**
+   * The single-use ticket on a 409 `account_deactivated`. Held only in memory:
+   * never logged or stored.
+   */
+  readonly reactivationTicket: string | null;
 
   constructor(
     status: number,
@@ -17,6 +22,7 @@ export class ApiError extends Error {
     detail: string | null,
     fieldErrors: FieldError[] = [],
     requestId: string | null = null,
+    reactivationTicket: string | null = null,
   ) {
     super(detail ?? code);
     this.name = "ApiError";
@@ -24,6 +30,7 @@ export class ApiError extends Error {
     this.code = code;
     this.fieldErrors = fieldErrors;
     this.requestId = requestId;
+    this.reactivationTicket = reactivationTicket;
   }
 }
 
@@ -121,6 +128,7 @@ const MESSAGES = new Map<string, string>(
     invalid_settlement: "Some details of this payment aren't right. Check them and try again.",
     idempotency_key_reused:
       "A payment from this screen was already saved. Check Settle up before recording another.",
+    account_deactivated: "This account is deactivated.",
     token_invalid: "This link is invalid or has expired. Ask for a new one.",
     email_not_verified: "Verify your email address first, then answer the invitation.",
     invitation_email_mismatch:
