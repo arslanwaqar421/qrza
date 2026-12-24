@@ -91,6 +91,16 @@ export default function WorkspaceHome() {
                 })
               }
             />
+            <Button
+              title="Reports"
+              variant="secondary"
+              onPress={() =>
+                router.push({
+                  pathname: "/workspaces/[workspaceId]/reports",
+                  params: { workspaceId: workspace.id },
+                })
+              }
+            />
             <Text style={styles.heading} accessibilityRole="header">Groups</Text>
             <Loadable
               loading={groupsQuery.loading}

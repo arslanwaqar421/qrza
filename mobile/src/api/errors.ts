@@ -137,6 +137,9 @@ const MESSAGES = new Map<string, string>(
     payment_account_not_found:
       "We couldn't find that payment account. It may have been removed.",
     payment_account_unavailable: "This payment account can't be shown right now. Try again later.",
+    invalid_period:
+      "Those dates don't work for a report. Use at most 366 days, ending on or after the start.",
+    report_timeout: "The report took too long. Try a shorter period.",
     // Not an API code: the add-expense screen's name for idempotency_key_reused.
     expense_already_saved:
       "An expense from this screen was already saved. Check the group's expenses before adding another.",
