@@ -128,6 +128,40 @@ export async function signIn(email: string, password: string): Promise<Account> 
   return ((await response.json()) as { user: Account }).user;
 }
 
+/** A sign-in method of the signed-in user (GET /api/session/identities). */
+export interface Identity {
+  provider: string;
+  provider_email: string | null;
+  linked_at: string;
+}
+
+export interface SignInMethods {
+  items: Identity[];
+  has_password: boolean;
+  /** Whether this admin offers Google at all (QRZA_ADMIN_GOOGLE_SIGN_IN). */
+  google_available: boolean;
+}
+
+/**
+ * Call one of the admin server's own /api/session routes as the signed-in
+ * user. Throws ApiError for any non-2xx answer; a 401 tells the app shell the
+ * session is gone.
+ */
+export async function sessionCall<T>(path: string, method = "GET"): Promise<T> {
+  const response = await send(`/api/session${path}`, method);
+  if (response.status === 401) {
+    onSignedOut();
+    throw await toError(response);
+  }
+  if (!response.ok) throw await toError(response);
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+/** Why Google can't be unlinked while it is the only way to sign in. */
+export const LAST_SIGN_IN_METHOD =
+  'Google is your only way to sign in. Use "Forgot password" on the sign-in page to set a password, then unlink Google.';
+
 /** Finish a Google sign-in the admin server has waiting. Throws ApiError (oauth_failed, ...). */
 export async function finishGoogleSignIn(): Promise<void> {
   const response = await send("/api/session/google/finish", "POST");
@@ -240,7 +274,12 @@ export function describeError(error: unknown): string {
     report_timeout: "The report took too long. Try a shorter period.",
     too_many_exports: "You already have exports being prepared. Wait for them to finish, then try again.",
     reveal_rate_limited: "You've seen too many full account numbers in the last hour. Try again later.",
-    reauthentication_required: "Confirm your password to see the full number.",
+    reauthentication_required: "Confirm your password to make this change.",
+    identity_already_linked: "That Google account is already linked to another QRZA user.",
+    provider_already_linked: "A Google account is already linked to yours. Unlink it first to link another.",
+    identity_not_found: "Google isn't linked to your account.",
+    last_sign_in_method: LAST_SIGN_IN_METHOD,
+    oauth_failed: "Linking with Google didn't work. Try again.",
     invalid_provider: "Choose a bank or wallet from the list.",
     invalid_iban: "Enter a valid Pakistani IBAN for the chosen bank (PK and 22 more characters).",
     invalid_account_number: "Enter a valid account number for the chosen bank or wallet.",

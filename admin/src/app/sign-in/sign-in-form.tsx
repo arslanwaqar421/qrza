@@ -9,7 +9,7 @@ import { describeError, finishGoogleSignIn, safeNextPath, signIn } from "@/lib/c
 /** What the sign-in page says after a Google sign-in came back (`?google=`). */
 const GOOGLE_OUTCOMES: Record<string, string> = {
   account_exists_link_required:
-    "An account with this email already exists. Sign in with your password. Linking Google to it comes later.",
+    "An account with this email already exists. Sign in with your password, then link Google on the Account page.",
   email_not_verified: "Google hasn't verified this email address, so it can't be used to sign in.",
   oauth_failed: "Signing in with Google didn't work. Try again.",
   rate_limited: "Too many attempts. Wait a minute and try again.",
