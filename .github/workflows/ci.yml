@@ -17,9 +17,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Works out which apps a change touches, so each app's job runs only when
-  # it needs to. A change to this workflow runs everything; so does any case
-  # where the file list can't be read.
+  # On a PR, works out which apps it touches, so each app's job runs only
+  # when it needs to. A change to this workflow runs everything; so does any
+  # case where the file list can't be read, and every push to main.
   changes:
     name: Changed apps
     runs-on: ubuntu-latest
@@ -36,19 +36,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.sha }}
         run: |
           all() { for app in backend admin mobile; do echo "$app=true" >> "$GITHUB_OUTPUT"; done; exit 0; }
-          if [ "$EVENT" = pull_request ]; then
-            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') || all
-          elif [ -n "$BEFORE" ] && [ "${BEFORE//0/}" != "" ]; then
-            files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$AFTER" --jq '.files[].filename') || all
-          else
-            all
-          fi
-          # The compare API lists at most 300 files; past that, run everything.
-          [ "$(echo "$files" | wc -l)" -lt 300 ] || all
+          # Pushes to main run everything: the safety net for anything the
+          # PR filter missed, or PRs that pass alone but break together.
+          [ "$EVENT" = pull_request ] || all
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') || all
+          # The PR files API lists at most 3000 files; past that, run everything.
+          [ "$(echo "$files" | wc -l)" -lt 3000 ] || all
           grep -qx '.github/workflows/ci.yml' <<< "$files" && all
           has() { grep -qE "$1" <<< "$files" && echo true || echo false; }
           {
