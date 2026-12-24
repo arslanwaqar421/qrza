@@ -26,6 +26,7 @@ from qrza.modules.auth.domain.errors import (
     InvalidRefreshTokenError,
     NotAuthenticatedError,
     ProviderEmailNotVerifiedError,
+    SessionNotFoundError,
     WrongCurrentPasswordError,
 )
 from qrza.modules.auth.domain.model import (
@@ -375,6 +376,26 @@ async def logout(sessions: Sessions, user: AuthenticatedUser) -> None:
     async with tenant_session(sessions, _context(user.user_id)) as session:
         await sessions_repo.revoke_session_family(session, user.session_id, "logout")
     log.info("logout", user_id=str(user.user_id), session_id=str(user.session_id))
+
+
+async def list_sessions(
+    sessions: Sessions, user: AuthenticatedUser
+) -> list[sessions_repo.LiveSession]:
+    """The caller's live sessions, the most recently used first."""
+    async with tenant_session(sessions, _context(user.user_id)) as session:
+        return await sessions_repo.list_live(session)
+
+
+async def revoke_session(
+    sessions: Sessions, user: AuthenticatedUser, session_id: uuid.UUID
+) -> None:
+    """Sign one of the caller's devices out (its whole family). The caller's own
+    session may be revoked too, which is a logout."""
+    async with tenant_session(sessions, _context(user.user_id)) as session:
+        if not await sessions_repo.is_live(session, session_id):
+            raise SessionNotFoundError
+        await sessions_repo.revoke_session_family(session, session_id, "logout")
+    log.info("session_revoked", user_id=str(user.user_id), session_id=str(session_id))
 
 
 async def logout_all(sessions: Sessions, user: AuthenticatedUser) -> None:

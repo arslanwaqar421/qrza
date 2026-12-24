@@ -30,7 +30,9 @@ same header: the state and code in a leaked redirect URL sign nobody in
 (docs/decisions.md).
 """
 
+import uuid
 from collections.abc import Awaitable
+from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -80,6 +82,8 @@ from qrza.modules.auth.api.schemas import (
     RefreshRequest,
     RegisterRequest,
     ResetPasswordRequest,
+    SessionListResponse,
+    SessionResponse,
     SignInResponse,
     TokenResponse,
     VerifyEmailRequest,
@@ -99,6 +103,7 @@ from qrza.modules.auth.domain.errors import (
     ProviderAlreadyLinkedError,
     ProviderEmailNotVerifiedError,
     ReauthenticationRequiredError,
+    SessionNotFoundError,
     SignInProviderUnavailableError,
     WrongCurrentPasswordError,
 )
@@ -522,6 +527,26 @@ async def oauth_callback(
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(user: CurrentUser, sessions: Sessions) -> Response:
     await accounts.logout(sessions, user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/sessions", response_model=SessionListResponse)
+async def list_sessions(
+    user: CurrentUser, sessions: Sessions, response: Response
+) -> SessionListResponse:
+    live = await accounts.list_sessions(sessions, user)
+    response.headers.update(NO_STORE)
+    return SessionListResponse(
+        items=[SessionResponse(**asdict(item), current=item.id == user.session_id) for item in live]
+    )
+
+
+@router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_session(session_id: uuid.UUID, user: CurrentUser, sessions: Sessions) -> Response:
+    try:
+        await accounts.revoke_session(sessions, user, session_id)
+    except SessionNotFoundError:
+        raise ApiError(404, "session_not_found", "This session was not found.") from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

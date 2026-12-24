@@ -53,6 +53,11 @@ class ProviderEmailNotVerifiedError(AuthError):
     """A new account from a provider whose email is missing or not verified there."""
 
 
+class SessionNotFoundError(AuthError):
+    """No live session of the caller has this id: unknown, someone else's, revoked
+    or expired, all the same."""
+
+
 class AccountExistsLinkRequiredError(AuthError):
     """The provider's verified email already has an account: never merged silently.
     The user signs in to it and links the provider from settings."""
