@@ -344,8 +344,13 @@ async def edit_expense(
     draft: ExpenseDraft,
     reason: str | None,
 ) -> ExpenseDetail:
-    await _editable(scope, expense_id)
+    current = await _editable(scope, expense_id)
     _check_date(draft)
+    # An archived category stays on an expense that has it; switching to one is refused.
+    if draft.category_id != current.category_id and not await reads.category_usable(
+        scope.session, draft.category_id
+    ):
+        raise InvalidExpenseError("unknown category or person")
     await posting.edit_expense(scope.session, expense_id, expected_revision, draft, reason=reason)
     return await _detail(scope, expense_id)
 

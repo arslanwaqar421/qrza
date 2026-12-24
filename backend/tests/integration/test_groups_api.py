@@ -798,7 +798,15 @@ async def test_categories_list_the_system_set_then_the_workspace_s_own(
     assert len(listed["data"]) == 12
     assert all(c["system"] for c in listed["data"])
     assert "Food & Dining" in {c["name"] for c in listed["data"]}
-    assert set(listed["data"][0]) == {"id", "name", "icon", "color", "system"}
+    assert set(listed["data"][0]) == {
+        "id",
+        "name",
+        "icon",
+        "color",
+        "system",
+        "version",
+        "status",
+    }
 
     created = await api.call(
         "POST",
