@@ -53,6 +53,8 @@ export function notificationHref(
   const groupId = item.data.group_id;
   if (typeof groupId !== "string" || !isUuid(groupId)) return base;
   const group = `${base}/groups/${groupId}`;
+  const recurringId = item.data.recurring_expense_id;
+  if (typeof recurringId === "string" && isUuid(recurringId)) return `${group}/recurring`;
   if (item.entity_type === "expense" && item.entity_id !== null && isUuid(item.entity_id)) {
     return `${group}/expenses/${item.entity_id}`;
   }

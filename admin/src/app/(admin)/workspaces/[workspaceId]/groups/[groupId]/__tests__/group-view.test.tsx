@@ -68,6 +68,14 @@ describe("group view", () => {
     const activity = await screen.findByRole("link", { name: "Activity" });
     expect(activity.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/activity?view=oversight`);
     expect(screen.getByRole("link", { name: "Overview" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.queryByRole("link", { name: "Recurring" })).toBeNull();
+  });
+
+  it("shows a participant the Recurring tab", async () => {
+    stubFetch({ [`GET ${URL_BASE}`]: () => Response.json(group()) });
+    renderAs(workspace({ role: "member" }));
+    const tab = await screen.findByRole("link", { name: "Recurring" });
+    expect(tab.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/recurring`);
   });
 
   it("lets a manager rename the group", async () => {
