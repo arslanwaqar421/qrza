@@ -8,13 +8,23 @@ import { useAllPages } from "@/lib/client/all-pages";
 import { api } from "@/lib/client/api";
 import { amountPattern } from "@/lib/client/currencies";
 import { useGroup } from "@/lib/client/group";
+import { RECURRING_RULE_LABEL } from "@/lib/client/labels";
 import { trimDecimal } from "@/lib/client/money";
-import type { Category, Expense, Participant, SplitMethod } from "@/lib/client/types";
+import type {
+  Category,
+  Expense,
+  Participant,
+  RecurringExpense,
+  RecurringRule,
+  RecurringTemplate,
+  SplitMethod,
+} from "@/lib/client/types";
 import { useWorkspace } from "@/lib/client/workspace";
 
 /** What the API takes for a percentage or a share count (schemas.py _WEIGHT). */
 const WEIGHT = "[0-9]{1,8}(\\.[0-9]{1,4})?";
 const MAX_PAYERS = 10;
+const MAX_INTERVAL = 12;
 
 const METHODS: { value: SplitMethod; label: string; input: string | null }[] = [
   { value: "equal", label: "Split equally", input: null },
@@ -35,10 +45,10 @@ type Shares = Record<string, { included: boolean; value: string }>;
  * The value a split line holds for its method, to fill the form when editing.
  * Percentages and shares come as numeric text with four decimals ("2.0000").
  */
-function splitValue(split: Expense["splits"][number]): string {
-  if (split.amount !== null) return split.amount;
-  if (split.percent !== null) return trimDecimal(split.percent);
-  if (split.shares !== null) return trimDecimal(split.shares);
+function splitValue(split: RecurringTemplate["split"]["participants"][number]): string {
+  if (split.amount != null) return split.amount;
+  if (split.percent != null) return trimDecimal(split.percent);
+  if (split.shares != null) return trimDecimal(split.shares);
   return "";
 }
 
@@ -47,12 +57,66 @@ function today(): string {
   return new Date().toLocaleDateString("en-CA");
 }
 
+/** What the form is filled from when editing an expense or a recurring one. */
+interface Initial {
+  title: string;
+  description: string | null;
+  category: { id: string; name: string | null };
+  date: string;
+  currency: string;
+  amount: string;
+  payers: PayerRow[];
+  method: SplitMethod;
+  splits: RecurringTemplate["split"]["participants"];
+}
+
+function initialValues(expense?: Expense, recurring?: RecurringExpense): Initial | undefined {
+  if (expense) {
+    return {
+      title: expense.title,
+      description: expense.description,
+      category: expense.category,
+      date: expense.expense_date,
+      currency: expense.amount.currency,
+      amount: expense.amount.amount,
+      payers: expense.payers,
+      method: expense.split_method,
+      splits: expense.splits,
+    };
+  }
+  if (recurring) {
+    const { template } = recurring;
+    return {
+      title: template.title,
+      description: template.description,
+      category: { id: template.category_id, name: null },
+      date: recurring.start_date,
+      currency: template.amount.currency,
+      amount: template.amount.amount,
+      payers: template.payers,
+      method: template.split.method,
+      splits: template.split.participants,
+    };
+  }
+  return undefined;
+}
+
 /**
- * Add an expense to the group, or edit one (``expense``) as a new revision.
+ * Add an expense to the group (once now, or recurring and scheduled with
+ * "Repeat"), edit one (``expense``) as a new revision, or change what a
+ * recurring one (``recurring``) adds in future.
  * People come from the group's active participants; the API checks the money
  * (payers add up to the amount, exact shares and percentages add up).
  */
-export function ExpenseForm({ expense, userId }: { expense?: Expense; userId: string }) {
+export function ExpenseForm({
+  expense,
+  recurring,
+  userId,
+}: {
+  expense?: Expense;
+  recurring?: RecurringExpense;
+  userId: string;
+}) {
   const { workspace } = useWorkspace();
   const { group } = useGroup();
   const router = useRouter();
@@ -64,27 +128,33 @@ export function ExpenseForm({ expense, userId }: { expense?: Expense; userId: st
   if (categories.state === "failed") return <ErrorText error={categories.error} />;
 
   const active = people.data.filter((p) => p.status === "active");
+  const base = `/workspaces/${workspace.id}/groups/${group.id}`;
   return (
     <Fields
       expense={expense}
+      recurring={recurring}
       userId={userId}
       people={active}
       everyone={people.data}
       categories={categories.data}
-      onSaved={(saved) => router.push(`/workspaces/${workspace.id}/groups/${group.id}/expenses/${saved.id}`)}
+      onSaved={(saved) => router.push(`${base}/expenses/${saved.id}`)}
+      onScheduled={() => router.push(`${base}/recurring`)}
     />
   );
 }
 
 function Fields({
   expense,
+  recurring,
   userId,
   people,
   everyone,
   categories,
   onSaved,
+  onScheduled,
 }: {
   expense?: Expense;
+  recurring?: RecurringExpense;
   userId: string;
   /** Active participants: who can pay and share. */
   people: Participant[];
@@ -92,10 +162,13 @@ function Fields({
   everyone: Participant[];
   categories: Category[];
   onSaved: (expense: Expense) => void;
+  /** A recurring expense was added or changed. */
+  onScheduled: () => void;
 }) {
   const { workspace } = useWorkspace();
   const { group } = useGroup();
-  const currency = expense?.amount.currency ?? workspace.base_currency;
+  const initial = initialValues(expense, recurring);
+  const currency = initial?.currency ?? workspace.base_currency;
   // What the API takes for an amount in this currency (no decimals for JPY).
   const amountRule = amountPattern(currency);
   const firstPayer = people.some((p) => p.user_id === userId) ? userId : (people[0]?.user_id ?? "");
@@ -103,19 +176,23 @@ function Fields({
   const initialShares = (): Shares =>
     Object.fromEntries(
       people.map((p) => {
-        const split = expense?.splits.find((s) => s.user_id === p.user_id);
-        return [p.user_id, { included: expense ? split !== undefined : true, value: split ? splitValue(split) : "" }];
+        const split = initial?.splits.find((s) => s.user_id === p.user_id);
+        return [p.user_id, { included: initial ? split !== undefined : true, value: split ? splitValue(split) : "" }];
       }),
     );
 
   // The revision the form was filled from, sent as If-Match: the parent remounts the form
   // (its key) for a newer revision, so the values and the precondition always match.
   const [baseRevision] = useState(expense?.revision_no);
-  const [amount, setAmount] = useState(expense?.amount.amount ?? "");
+  const [baseVersion] = useState(recurring?.version);
+  // "" is an ordinary expense, added now; it is not offered for a recurring one.
+  const [repeat, setRepeat] = useState<RecurringRule | "">(recurring?.rule ?? "");
+  const repeating = repeat !== "" && repeat !== "once";
+  const [amount, setAmount] = useState(initial?.amount ?? "");
   const [payers, setPayers] = useState<PayerRow[]>(
-    expense?.payers.map((p) => ({ ...p })) ?? [{ user_id: firstPayer, amount: "" }],
+    initial?.payers.map((p) => ({ ...p })) ?? [{ user_id: firstPayer, amount: "" }],
   );
-  const [method, setMethod] = useState<SplitMethod>(expense?.split_method ?? "equal");
+  const [method, setMethod] = useState<SplitMethod>(initial?.method ?? "equal");
   const [shares, setShares] = useState<Shares>(initialShares);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -123,8 +200,8 @@ function Fields({
   const input = METHODS.find((m) => m.value === method)?.input ?? null;
   const name = (id: string) => everyone.find((p) => p.user_id === id)?.display_name ?? "Former participant";
   // People on the expense who are no longer in the group can't stay on it.
-  const gone = expense
-    ? [...expense.payers.map((p) => p.user_id), ...expense.splits.map((s) => s.user_id)].filter(
+  const gone = initial
+    ? [...initial.payers.map((p) => p.user_id), ...initial.splits.map((s) => s.user_id)].filter(
         (id, index, all) => all.indexOf(id) === index && !people.some((p) => p.user_id === id),
       )
     : [];
@@ -173,24 +250,55 @@ function Fields({
     setBusy(true);
     setError(null);
     try {
-      const saved = expense
-        ? await api<Expense>(`/workspaces/${workspace.id}/expenses/${expense.id}`, {
+      if (expense) {
+        onSaved(
+          await api<Expense>(`/workspaces/${workspace.id}/expenses/${expense.id}`, {
             method: "PUT",
             body,
             ifMatch: `"${baseRevision}"`,
-          })
-        : await api<Expense>(`/workspaces/${workspace.id}/groups/${group.id}/expenses`, { method: "POST", body });
-      if (!expense) {
+          }),
+        );
+        return;
+      }
+      let saved: Expense | null = null;
+      if (repeat === "") {
+        saved = await api<Expense>(`/workspaces/${workspace.id}/groups/${group.id}/expenses`, { method: "POST", body });
+      } else {
+        // The template is the expense without its date, which is when the schedule starts.
+        const { expense_date, ...template } = body;
+        const schedule = {
+          template,
+          rule: repeat,
+          interval: repeating ? Number(text("interval")) : 1,
+          start_date: expense_date,
+          end_date: repeating ? text("end_date") || null : null,
+        };
+        if (recurring) {
+          await api(`/workspaces/${workspace.id}/recurring-expenses/${recurring.id}`, {
+            method: "PATCH",
+            body: schedule,
+            ifMatch: `"${baseVersion}"`,
+          });
+        } else {
+          await api(`/workspaces/${workspace.id}/groups/${group.id}/recurring-expenses`, {
+            method: "POST",
+            body: schedule,
+          });
+        }
+      }
+      if (!recurring) {
         // Routes stay mounted in hidden Activity boundaries (cacheComponents), so this form
         // keeps its state after we navigate away. Empty it, so the next visit to "Add an
         // expense" starts fresh instead of showing (and resubmitting) this expense.
         element.reset();
+        setRepeat("");
         setAmount("");
         setPayers([{ user_id: firstPayer, amount: "" }]);
         setMethod("equal");
         setShares(initialShares());
       }
-      onSaved(saved);
+      if (saved) onSaved(saved);
+      else onScheduled();
     } catch (caught) {
       setError(caught);
     } finally {
@@ -199,10 +307,15 @@ function Fields({
   }
 
   return (
-    <form onSubmit={submit} className="stack card" aria-label={expense ? "Edit expense" : "Add expense"}>
+    <form
+      onSubmit={submit}
+      className="stack card"
+      aria-label={recurring ? "Edit recurring expense" : expense ? "Edit expense" : "Add expense"}
+    >
+      {recurring && <p className="muted">Only future expenses change. Ones already added stay as they are.</p>}
       <label>
         Title
-        <input name="title" required maxLength={120} defaultValue={expense?.title ?? ""} />
+        <input name="title" required maxLength={120} defaultValue={initial?.title ?? ""} />
       </label>
       <label>
         Amount ({currency})
@@ -215,20 +328,53 @@ function Fields({
           onChange={(e) => setAmount(e.target.value)}
         />
       </label>
+      {!expense && (
+        <label>
+          Repeat
+          <select name="repeat" value={repeat} onChange={(e) => setRepeat(e.target.value as RecurringRule | "")}>
+            {!recurring && <option value="">Doesn&apos;t repeat</option>}
+            {Object.entries(RECURRING_RULE_LABEL).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <label>
-        Date
-        <input name="expense_date" type="date" required defaultValue={expense?.expense_date ?? today()} />
+        {repeat === "" ? "Date" : repeat === "once" ? "Date to add it" : "First date"}
+        <input name="expense_date" type="date" required defaultValue={initial?.date ?? today()} />
       </label>
+      {repeating && (
+        <>
+          <label>
+            Every
+            <input
+              name="interval"
+              type="number"
+              required
+              min={1}
+              max={MAX_INTERVAL}
+              step={1}
+              defaultValue={recurring?.interval ?? 1}
+            />
+          </label>
+          <label>
+            Ends on (optional)
+            <input name="end_date" type="date" defaultValue={recurring?.end_date ?? ""} />
+          </label>
+        </>
+      )}
       <label>
         Category
-        <select name="category_id" required defaultValue={expense?.category.id ?? ""}>
+        <select name="category_id" required defaultValue={initial?.category.id ?? ""}>
           <option value="" disabled>
             Choose a category
           </option>
           {/* Keep an edited expense's category even when it isn't in the list any more,
               rather than silently switching it to another one. */}
-          {expense && !categories.some((c) => c.id === expense.category.id) && (
-            <option value={expense.category.id}>{expense.category.name ?? "Removed category"}</option>
+          {initial && !categories.some((c) => c.id === initial.category.id) && (
+            <option value={initial.category.id}>{initial.category.name ?? "Removed category"}</option>
           )}
           {categories.map((c) => (
             <option key={c.id} value={c.id}>
@@ -239,7 +385,7 @@ function Fields({
       </label>
       <label>
         Notes
-        <textarea name="description" maxLength={1000} rows={2} defaultValue={expense?.description ?? ""} />
+        <textarea name="description" maxLength={1000} rows={2} defaultValue={initial?.description ?? ""} />
       </label>
 
       <fieldset className="stack">
@@ -355,7 +501,7 @@ function Fields({
       {error !== null && <ErrorText error={error} />}
       <div className="row">
         <button type="submit" disabled={busy}>
-          {expense ? "Save changes" : "Add expense"}
+          {initial ? "Save changes" : "Add expense"}
         </button>
       </div>
     </form>

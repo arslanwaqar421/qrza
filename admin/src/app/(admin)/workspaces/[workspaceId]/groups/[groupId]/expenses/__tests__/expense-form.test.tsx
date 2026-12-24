@@ -276,4 +276,62 @@ describe("expense form", () => {
     expect(named.value).toBe("c-trip");
     expect(optionLabels(named)).toEqual(["Choose a category", "Travel", "Food"]);
   });
+
+  it("schedules a one-off expense on the chosen date", async () => {
+    const calls = routes({ [`POST ${API}/groups/${GROUP_ID}/recurring-expenses`]: () => Response.json({ id: "r1" }) });
+    render(wrap(<ExpenseForm userId="me" />));
+    const user = userEvent.setup();
+    await fillBasics(user);
+    await user.selectOptions(screen.getByLabelText("Repeat"), "once");
+    expect(screen.queryByLabelText("Every")).toBeNull();
+    expect(screen.queryByLabelText("Ends on (optional)")).toBeNull();
+    expect(screen.getByLabelText("Date to add it")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Add expense" }));
+    await waitFor(() =>
+      expect(push).toHaveBeenCalledWith(`/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/recurring`),
+    );
+    expect(calls.find((c) => c.key.startsWith("POST"))?.body).toEqual({
+      template: {
+        title: "Dinner",
+        description: null,
+        category_id: "c1",
+        amount: { amount: "3000", currency: "PKR" },
+        payers: [{ user_id: "me", amount: "3000" }],
+        split: { method: "equal", participants: [{ user_id: "me" }, { user_id: "u2" }] },
+      },
+      rule: "once",
+      interval: 1,
+      start_date: today(),
+      end_date: null,
+    });
+  });
+
+  it("adds a repeating expense and then starts fresh", async () => {
+    const calls = routes({ [`POST ${API}/groups/${GROUP_ID}/recurring-expenses`]: () => Response.json({ id: "r1" }) });
+    render(wrap(<ExpenseForm userId="me" />));
+    const user = userEvent.setup();
+    await fillBasics(user);
+    await user.selectOptions(screen.getByLabelText("Repeat"), "weekly");
+    await user.clear(screen.getByLabelText("Every"));
+    await user.type(screen.getByLabelText("Every"), "2");
+    await user.type(screen.getByLabelText("Ends on (optional)"), "2027-06-01");
+    await user.click(screen.getByRole("button", { name: "Add expense" }));
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    expect(calls.find((c) => c.key.startsWith("POST"))?.body).toMatchObject({
+      rule: "weekly",
+      interval: 2,
+      start_date: today(),
+      end_date: "2027-06-01",
+    });
+    expect((screen.getByLabelText("Repeat") as HTMLSelectElement).value).toBe("");
+    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("");
+    expect(screen.queryByLabelText("Every")).toBeNull();
+  });
+
+  it("shows no Repeat field when editing an expense", async () => {
+    routes();
+    render(wrap(<ExpenseForm userId="me" expense={edited()} />));
+    await screen.findByLabelText("Title");
+    expect(screen.queryByLabelText("Repeat")).toBeNull();
+  });
 });

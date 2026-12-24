@@ -162,6 +162,10 @@ const MESSAGES = new Map<string, string>(
     // Not an API code: the add-expense screen's name for a schedule whose reply was lost.
     recurring_maybe_saved:
       "Can't reach QRZA, but it may have been saved. Check the group's recurring expenses before trying again.",
+    comment_not_found:
+      "We couldn't find that comment. It may have been removed, or you no longer have access.",
+    comment_deleted: "This comment was already deleted.",
+    invalid_parent: "You can only reply to a comment that is still there, not to another reply.",
     // Reports and the audit log both use this code; reports also cap the period at 366 days.
     invalid_period:
       "Those dates don't work. The To date must be on or after the From date, and a report covers at most 366 days.",

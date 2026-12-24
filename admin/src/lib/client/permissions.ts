@@ -1,4 +1,4 @@
-import type { Debt, DebtSettlement, Expense, Workspace, WorkspaceRole } from "./types";
+import type { Debt, DebtSettlement, Expense, RecurringExpense, Workspace, WorkspaceRole } from "./types";
 
 /**
  * What the UI offers to whom (API Specification, section 3.2). These only hide
@@ -238,4 +238,30 @@ export function canInviteToGroup(workspace: Workspace, managesGroup: boolean): b
  */
 export function seesGroupInvitations(workspace: Workspace): boolean {
   return workspace.type === "organization" && workspace.role !== "viewer";
+}
+
+/**
+ * Change a recurring expense's details or schedule: only its creator, because
+ * the expenses are added in their name, until it has ended (backend recurring
+ * service).
+ */
+export function canEditRecurring(
+  workspace: Workspace,
+  item: Pick<RecurringExpense, "status" | "created_by">,
+  userId: string,
+): boolean {
+  return canRecordExpense(workspace) && item.status !== "ended" && item.created_by === userId;
+}
+
+/** Pause, resume, skip or delete one: its creator, or an Owner or Admin, until it has ended. */
+export function canControlRecurring(
+  workspace: Workspace,
+  item: Pick<RecurringExpense, "status" | "created_by">,
+  userId: string,
+): boolean {
+  return (
+    canRecordExpense(workspace) &&
+    item.status !== "ended" &&
+    (item.created_by === userId || ADMINS.includes(workspace.role))
+  );
 }

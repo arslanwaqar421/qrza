@@ -13,6 +13,18 @@ export function formatDay(day: string): string {
   return `${Number(match[3])} ${month} ${match[1]}`;
 }
 
+/** How long ago a moment was: "just now", "5 min ago", "3 h ago", "2 d ago", then the date. */
+export function formatAgo(iso: string, now: number = Date.now()): string {
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return iso;
+  const minutes = Math.floor((now - then) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} h ago`;
+  if (minutes < 1440 * 7) return `${Math.floor(minutes / 1440)} d ago`;
+  return formatMoment(iso);
+}
+
 /** A moment from the API (ISO 8601) as "18 Dec 2026, 14:05" in the device's time zone. */
 export function formatMoment(iso: string): string {
   const when = new Date(iso);
