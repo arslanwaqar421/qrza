@@ -373,3 +373,20 @@ export interface RevealedAccount {
   account_number: string;
   iban: string | null;
 }
+
+/** A comment on an expense; a deleted one has no author or body. */
+export interface Comment {
+  id: string;
+  expense_id: string;
+  parent_id: string | null;
+  author: CommentAuthor | null;
+  body: string | null;
+  deleted: boolean;
+  created_at: string;
+  edited_at: string | null;
+}
+
+export interface CommentAuthor {
+  id: string;
+  display_name: string | null;
+}

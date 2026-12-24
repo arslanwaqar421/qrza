@@ -16,6 +16,7 @@ import type { Expense, ExpenseRevision, ExpenseSplit, SplitMethod } from "@/lib/
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
+import { Comments } from "./comments";
 import { RecordPayment } from "./record-payment";
 
 const METHOD_LABEL: Record<SplitMethod, string> = {
@@ -68,6 +69,8 @@ export function ExpenseView() {
         path={path}
         onReversed={reload}
       />
+      {/* Keyed so half-typed text never moves to another expense. */}
+      <Comments key={load.data.id} expense={load.data} />
     </section>
   );
 }

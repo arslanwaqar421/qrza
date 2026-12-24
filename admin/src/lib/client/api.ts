@@ -208,6 +208,8 @@ export function describeError(error: unknown): string {
     settlements_exist: "Money has already been settled against this expense, so it can't be changed.",
     group_archived: "The group is archived, so nothing in it can be changed.",
     expense_reversed: "This expense has already been reversed.",
+    comment_deleted: "That comment has been deleted.",
+    invalid_parent: "That comment can't be replied to.",
     settlement_exceeds_outstanding: "That's more than is still owed, counting payments waiting for confirmation.",
     settlement_not_pending: "This payment has already been answered or cancelled.",
     debt_not_open: "This debt is already settled, written off or replaced.",
