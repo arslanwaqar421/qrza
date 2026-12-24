@@ -137,6 +137,9 @@ const MESSAGES = new Map<string, string>(
     payment_account_not_found:
       "We couldn't find that payment account. It may have been removed.",
     payment_account_unavailable: "This payment account can't be shown right now. Try again later.",
+    invalid_period:
+      "Those dates don't work for a report. Use at most 366 days, ending on or after the start.",
+    report_timeout: "The report took too long. Try a shorter period.",
     file_too_large: "That image is over 10 MB. Choose a smaller one.",
     file_type_not_allowed: "Only JPEG, PNG or WEBP images can be added.",
     storage_quota_exceeded:
