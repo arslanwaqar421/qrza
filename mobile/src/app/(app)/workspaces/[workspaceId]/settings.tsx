@@ -7,9 +7,12 @@ import {
   archiveWorkspace,
   canArchiveWorkspace,
   canEditWorkspace,
+  canRestoreWorkspace,
   CURRENCIES,
   getWorkspace,
+  restoreWorkspace,
   type SettlementPolicy,
+  type Workspace,
   updateSettings,
   updateWorkspace,
   WORKSPACE_DESCRIPTION_MAX,
@@ -37,7 +40,9 @@ export default function WorkspaceSettings() {
   const { workspaceId = "" } = useLocalSearchParams<{ workspaceId: string }>();
   const load = useCallback((signal: AbortSignal) => getWorkspace(workspaceId, signal), [workspaceId]);
   const query = useQuery(load);
-  const workspace = query.data;
+  // The workspace as the restore call returned it, until the screen loads again.
+  const [restored, setRestored] = useState<Workspace | null>(null);
+  const workspace = restored?.id === workspaceId ? restored : query.data;
 
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -45,7 +50,7 @@ export default function WorkspaceSettings() {
   const [policy, setPolicy] = useState<SettlementPolicy>("automatic");
   const [errors, setErrors] = useState<{ name?: string; description?: string }>({});
   const [notice, setNotice] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"save" | "archive" | null>(null);
+  const [busy, setBusy] = useState<"save" | "archive" | "restore" | null>(null);
   const inFlight = useRef(false);
   const filledFor = useRef<string | null>(null);
 
@@ -128,6 +133,30 @@ export default function WorkspaceSettings() {
     );
   }
 
+  function confirmRestore() {
+    if (!workspace) return;
+    Alert.alert(`Restore ${workspace.name}?`, "Members can make changes again.", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Restore",
+        onPress: async () => {
+          if (inFlight.current) return;
+          inFlight.current = true;
+          setBusy("restore");
+          setNotice(null);
+          try {
+            setRestored(await restoreWorkspace(workspace.id));
+          } catch (error) {
+            fail(error);
+          } finally {
+            inFlight.current = false;
+            setBusy(null);
+          }
+        },
+      },
+    ]);
+  }
+
   return (
     <Screen>
       <Stack.Screen options={{ title: "Workspace settings" }} />
@@ -143,6 +172,17 @@ export default function WorkspaceSettings() {
               ? "This workspace is archived, so it can't be changed."
               : "Only the workspace Owner and Admins can change it."}
           </Text>
+        ) : null}
+        {workspace && canRestoreWorkspace(workspace) ? (
+          <>
+            <Notice message={notice} />
+            <Button
+              title="Restore workspace"
+              onPress={confirmRestore}
+              busy={busy === "restore"}
+              disabled={busy !== null}
+            />
+          </>
         ) : null}
         {workspace && canEditWorkspace(workspace) ? (
           <>
