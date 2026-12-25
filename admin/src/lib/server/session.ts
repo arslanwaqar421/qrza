@@ -1,8 +1,8 @@
 import type { NextRequest, NextResponse } from "next/server";
 
 import { callBackend, type BackendCall } from "./backend";
-import { parseTokenPair, readTokens, setTokens, type TokenPair } from "./cookies";
-import { problem } from "./problem";
+import { clearTokens, parseTokenPair, readTokens, setTokens, type TokenPair } from "./cookies";
+import { problem, relay } from "./problem";
 import { refreshOnce, RefreshUnavailableError, type RefreshResult } from "./refresh";
 
 /**
@@ -132,4 +132,34 @@ export function callFailed(error: unknown): NextResponse {
     );
   }
   return problem(502, "api_unreachable");
+}
+
+/**
+ * Make one API call as the signed-in user and answer the browser with the
+ * result: the API's JSON or empty body, new cookies after a refresh, and
+ * cleared cookies when the session is gone.
+ */
+export async function relayAsUser(
+  request: NextRequest,
+  call: Omit<BackendCall, "accessToken" | "from">,
+): Promise<NextResponse> {
+  let result;
+  try {
+    result = await callAsUser(request, call);
+  } catch (error) {
+    return callFailed(error);
+  }
+  if (result.signedOut || !result.response) {
+    const response = problem(401, "unauthenticated");
+    clearTokens(response);
+    return response;
+  }
+  let response: NextResponse;
+  try {
+    response = await relay(result.response, ["content-type", "retry-after"]);
+  } catch {
+    response = problem(502, "api_unreachable");
+  }
+  if (result.refreshed) setTokens(response, result.refreshed);
+  return response;
 }

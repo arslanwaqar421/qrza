@@ -228,5 +228,20 @@ class AccountResponse(BaseModel):
     last_active_workspace_id: uuid.UUID | None
 
 
+class SessionResponse(BaseModel):
+    id: uuid.UUID
+    device_name: str | None
+    platform: str | None
+    user_agent: str | None
+    ip_address: str | None
+    created_at: datetime
+    last_used_at: datetime
+    current: bool
+
+
+class SessionListResponse(BaseModel):
+    items: list[SessionResponse]
+
+
 class SignInResponse(TokenResponse):
     user: AccountResponse

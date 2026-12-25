@@ -36,6 +36,17 @@ class RefreshLookup:
     is_current: bool
 
 
+@dataclass(frozen=True, slots=True)
+class LiveSession:
+    id: uuid.UUID
+    device_name: str | None
+    platform: str | None
+    user_agent: str | None
+    ip_address: str | None
+    created_at: datetime
+    last_used_at: datetime
+
+
 async def create_session(
     session: AsyncSession,
     session_id: uuid.UUID,
@@ -215,6 +226,33 @@ async def is_live(session: AsyncSession, session_id: uuid.UUID) -> bool:
         )
     ).one_or_none()
     return row is not None
+
+
+async def list_live(session: AsyncSession) -> list[LiveSession]:
+    """The context user's live sessions, the most recently used first."""
+    rows = (
+        await session.execute(
+            text(
+                "SELECT id, device_name, platform, user_agent, host(ip_address) AS ip,"
+                " created_at, last_used_at FROM auth_sessions"
+                " WHERE user_id = app.current_user_id()"
+                " AND revoked_at IS NULL AND expires_at > now()"
+                " ORDER BY last_used_at DESC, id DESC"
+            )
+        )
+    ).all()
+    return [
+        LiveSession(
+            id=row.id,
+            device_name=row.device_name,
+            platform=row.platform,
+            user_agent=row.user_agent,
+            ip_address=row.ip,
+            created_at=row.created_at,
+            last_used_at=row.last_used_at,
+        )
+        for row in rows
+    ]
 
 
 async def signed_in_since(session: AsyncSession, session_id: uuid.UUID, seconds: int) -> bool:
