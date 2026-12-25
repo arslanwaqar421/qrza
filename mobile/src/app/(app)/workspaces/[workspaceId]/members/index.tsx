@@ -16,6 +16,7 @@ import { useQuery } from "../../../../../data/useQuery";
 import { Button } from "../../../../../ui/Button";
 import { Loadable } from "../../../../../ui/Loadable";
 import { Notice } from "../../../../../ui/Notice";
+import { Picture } from "../../../../../ui/Picture";
 import { Row } from "../../../../../ui/Row";
 import { Screen } from "../../../../../ui/Screen";
 import { colors, space } from "../../../../../ui/theme";
@@ -94,6 +95,9 @@ export default function Members() {
                 return (
                   <Row
                     key={member.id}
+                    leading={
+                      <Picture name={member.display_name} id={member.avatar_id} kind="person" />
+                    }
                     title={isMe ? `${member.display_name} (you)` : member.display_name}
                     detail={ROLE_LABELS[member.role]}
                     onPress={

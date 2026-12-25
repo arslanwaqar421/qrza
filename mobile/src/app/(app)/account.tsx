@@ -8,6 +8,7 @@ import { session } from "../../auth/session";
 import { useSession } from "../../auth/useSession";
 import { Button } from "../../ui/Button";
 import { Notice } from "../../ui/Notice";
+import { Picture } from "../../ui/Picture";
 import { Screen } from "../../ui/Screen";
 import { colors, space } from "../../ui/theme";
 
@@ -84,8 +85,11 @@ export default function Account() {
     <Screen>
       <Stack.Screen options={{ title: "Account" }} />
       <View style={styles.card}>
-        <Text style={styles.name}>{user.display_name}</Text>
-        {user.email ? <Text style={styles.muted}>{user.email}</Text> : null}
+        <Picture name={user.display_name} id={user.avatar_id} kind="person" size={56} />
+        <View style={styles.who}>
+          <Text style={styles.name}>{user.display_name}</Text>
+          {user.email ? <Text style={styles.muted}>{user.email}</Text> : null}
+        </View>
       </View>
       <Notice message={notice} />
       <Button
@@ -160,11 +164,14 @@ export default function Account() {
 
 const styles = StyleSheet.create({
   card: {
-    gap: space.xs,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.md,
     padding: space.md,
     borderRadius: 8,
     backgroundColor: colors.surface,
   },
+  who: { flex: 1, gap: space.xs },
   name: { fontSize: 18, fontWeight: "600", color: colors.text },
   muted: { fontSize: 14, color: colors.muted },
 });

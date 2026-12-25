@@ -5,6 +5,7 @@ import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
 import { failedFields, messageFor, SignedOutError } from "../../api/errors";
 import { getProfile, LOCALE_OPTIONS, type ProfileChanges, updateProfile } from "../../api/profile";
 import type { Locale, Profile } from "../../api/types";
+import { session } from "../../auth/session";
 import { DISPLAY_NAME_MAX, displayNameError } from "../../auth/validation";
 import { phoneError, toE164 } from "../../data/phone";
 import { useQuery } from "../../data/useQuery";
@@ -12,6 +13,7 @@ import { Button } from "../../ui/Button";
 import { Choice } from "../../ui/Choice";
 import { Loadable } from "../../ui/Loadable";
 import { Notice } from "../../ui/Notice";
+import { PictureEditor } from "../../ui/PictureEditor";
 import { Screen } from "../../ui/Screen";
 import { TextField } from "../../ui/TextField";
 import { colors, space } from "../../ui/theme";
@@ -95,6 +97,18 @@ function ProfileForm({ profile: loaded }: { profile: Profile }) {
 
   return (
     <>
+      <PictureEditor
+        target={{ kind: "avatar" }}
+        name={profile.display_name}
+        id={profile.avatar_id}
+        noun="photo"
+        hint="People you share a workspace or group with see it beside your name."
+        onChanged={(id) => {
+          const updated = { ...profile, avatar_id: id };
+          setProfile(updated);
+          session.acceptProfile(updated);
+        }}
+      />
       <View style={styles.card}>
         <Text style={styles.label}>Email</Text>
         <Text style={styles.value}>

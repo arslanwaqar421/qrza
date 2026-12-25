@@ -17,6 +17,7 @@ import { Button } from "../../../ui/Button";
 import { Choice } from "../../../ui/Choice";
 import { Loadable } from "../../../ui/Loadable";
 import { Notice } from "../../../ui/Notice";
+import { ProviderLogo } from "../../../ui/ProviderLogo";
 import { Screen } from "../../../ui/Screen";
 import { TextField } from "../../../ui/TextField";
 import { space } from "../../../ui/theme";
@@ -90,7 +91,11 @@ export default function AddPaymentAccount() {
         <View style={styles.form}>
           <Choice
             label="Bank or wallet"
-            options={(providers ?? []).map((p) => ({ value: p.id, label: p.name }))}
+            options={(providers ?? []).map((p) => ({
+              value: p.id,
+              label: p.name,
+              leading: <ProviderLogo provider={p} />,
+            }))}
             value={providerId}
             onChange={setProviderId}
             disabled={saving}

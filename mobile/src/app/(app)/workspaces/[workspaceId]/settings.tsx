@@ -29,6 +29,7 @@ import { Button } from "../../../../ui/Button";
 import { Choice } from "../../../../ui/Choice";
 import { Loadable } from "../../../../ui/Loadable";
 import { Notice } from "../../../../ui/Notice";
+import { PictureEditor } from "../../../../ui/PictureEditor";
 import { Screen } from "../../../../ui/Screen";
 import { TextField } from "../../../../ui/TextField";
 import { colors, space } from "../../../../ui/theme";
@@ -187,6 +188,14 @@ export default function WorkspaceSettings() {
         {workspace && canEditWorkspace(workspace) ? (
           <>
             <Notice message={notice} />
+            <PictureEditor
+              target={{ kind: "logo", workspaceId: workspace.id }}
+              name={workspace.name}
+              id={workspace.logo_id}
+              noun="logo"
+              hint="Everyone in the workspace sees it. A square image works best; a wide one is shown whole."
+              onChanged={query.reload}
+            />
             <TextField
               label="Name"
               value={name}

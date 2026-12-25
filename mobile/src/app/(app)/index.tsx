@@ -14,6 +14,7 @@ import { useScreenFocus } from "../../data/useScreenFocus";
 import { Button } from "../../ui/Button";
 import { Loadable } from "../../ui/Loadable";
 import { Notice } from "../../ui/Notice";
+import { Picture } from "../../ui/Picture";
 import { Row } from "../../ui/Row";
 import { Screen } from "../../ui/Screen";
 import { colors, space } from "../../ui/theme";
@@ -80,6 +81,7 @@ export default function Home() {
             items.map((workspace) => (
               <Row
                 key={workspace.id}
+                leading={<Picture name={workspace.name} id={workspace.logo_id} kind="workspace" />}
                 title={workspace.name}
                 subtitle={workspaceSubtitle(workspace)}
                 detail={ROLE_LABELS[workspace.role]}

@@ -1,9 +1,12 @@
+import type { ReactNode } from "react";
 import { type AccessibilityState, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { colors, space } from "./theme";
 
 type Props = {
   title: string;
+  /** Shown before the title, such as a picture. */
+  leading?: ReactNode;
   subtitle?: string;
   detail?: string;
   onPress?: () => void;
@@ -18,6 +21,7 @@ type Props = {
 /** One line in a list; pressable when it leads somewhere. */
 export function Row({
   title,
+  leading,
   subtitle,
   detail,
   onPress,
@@ -27,8 +31,9 @@ export function Row({
 }: Props) {
   const body = (
     <>
+      {leading}
       <View style={styles.text}>
-        <Text style={styles.title} numberOfLines={1}>
+        <Text style={styles.title} numberOfLines={2}>
           {title}
         </Text>
         {subtitle ? (

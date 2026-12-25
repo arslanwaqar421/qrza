@@ -19,6 +19,7 @@ import { Button } from "../../../ui/Button";
 import { Loadable } from "../../../ui/Loadable";
 import { Notice } from "../../../ui/Notice";
 import { RevealNumber } from "../../../ui/RevealNumber";
+import { ProviderLogo } from "../../../ui/ProviderLogo";
 import { Screen } from "../../../ui/Screen";
 import { TextField } from "../../../ui/TextField";
 import { colors, space } from "../../../ui/theme";
@@ -103,11 +104,16 @@ function AccountCard({ account, onChanged }: { account: PaymentAccount; onChange
   const parts = [name, account.nickname, account.is_default && active ? "Default" : null];
   return (
     <View style={styles.card}>
-      <Text style={styles.title}>{account.account_title}</Text>
-      <Text style={styles.muted}>
-        {parts.filter(Boolean).join(" · ")}
-        {active ? "" : " (deactivated)"}
-      </Text>
+      <View style={styles.account}>
+        <ProviderLogo provider={account.provider} />
+        <View style={styles.names}>
+          <Text style={styles.title}>{account.account_title}</Text>
+          <Text style={styles.muted}>
+            {parts.filter(Boolean).join(" · ")}
+            {active ? "" : " (deactivated)"}
+          </Text>
+        </View>
+      </View>
       <RevealNumber reveal={reveal} label={name} ownAccount />
       <Notice message={notice} />
       {editing ? (
@@ -230,6 +236,8 @@ function EditAccount({
 
 const styles = StyleSheet.create({
   card: { gap: space.xs, padding: space.md, borderRadius: 8, backgroundColor: colors.surface },
+  account: { flexDirection: "row", alignItems: "center", gap: 12 },
+  names: { flex: 1 },
   title: { fontSize: 17, fontWeight: "600", color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
   actions: { gap: space.xs },

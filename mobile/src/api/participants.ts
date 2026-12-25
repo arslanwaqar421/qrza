@@ -9,6 +9,8 @@ export type GroupRole = "manager" | "member" | "viewer" | "external";
 export type Participant = {
   user_id: string;
   display_name: string;
+  /** Their profile picture, null for none. */
+  avatar_id?: string | null;
   role: GroupRole;
   status: "active" | "left" | "removed";
   joined_at: string;

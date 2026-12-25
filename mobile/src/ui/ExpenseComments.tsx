@@ -21,6 +21,7 @@ import { cleanMultiline, reasonError } from "../data/textRules";
 import { Button } from "./Button";
 import { Notice } from "./Notice";
 import { TextField } from "./TextField";
+import { Picture } from "./Picture";
 import { colors, space } from "./theme";
 
 type Props = {
@@ -196,10 +197,18 @@ export function ExpenseComments({
         style={[styles.comment, reply ? styles.reply : null]}
         accessibilityLabel={reply ? "Reply comment" : undefined}
       >
-        <Text style={styles.meta}>
-          {`${authorName(comment)} · ${formatAgo(comment.created_at)}`}
-          {comment.edited_at ? " (edited)" : ""}
-        </Text>
+        <View style={styles.who}>
+          <Picture
+            name={authorName(comment)}
+            id={comment.author?.avatar_id}
+            kind="person"
+            size={28}
+          />
+          <Text style={styles.meta}>
+            {`${authorName(comment)} · ${formatAgo(comment.created_at)}`}
+            {comment.edited_at ? " (edited)" : ""}
+          </Text>
+        </View>
         {isEditing ? (
           <>
             <TextField
@@ -344,7 +353,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
   },
   reply: { marginLeft: space.lg },
-  meta: { fontSize: 14, color: colors.muted },
+  who: { flexDirection: "row", alignItems: "center", gap: 8 },
+  meta: { flex: 1, fontSize: 14, color: colors.muted },
   body: { fontSize: 15, color: colors.text },
   actions: { gap: space.xs },
   composer: { gap: space.xs, marginTop: space.xs },

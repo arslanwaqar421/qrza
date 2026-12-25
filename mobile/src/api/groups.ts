@@ -9,6 +9,8 @@ export type Group = {
   id: string;
   name: string;
   description: string | null;
+  /** The group's picture, null for none. */
+  image_id?: string | null;
   status: "active" | "archived";
   created_by: string;
   archived_at: string | null;

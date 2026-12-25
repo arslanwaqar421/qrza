@@ -41,6 +41,7 @@ import { useScreenFocus } from "../../../../../../data/useScreenFocus";
 import { Button } from "../../../../../../ui/Button";
 import { Loadable } from "../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../ui/Notice";
+import { Picture } from "../../../../../../ui/Picture";
 import { Row } from "../../../../../../ui/Row";
 import { Screen } from "../../../../../../ui/Screen";
 import { colors, space } from "../../../../../../ui/theme";
@@ -182,7 +183,10 @@ export default function GroupHome() {
         {workspace && group ? (
           <>
             <View style={styles.header}>
-              <Text style={styles.title}>{group.name}</Text>
+              <View style={styles.name}>
+                <Picture name={group.name} id={group.image_id} kind="group" size={48} />
+                <Text style={styles.title}>{group.name}</Text>
+              </View>
               {group.description ? <Text style={styles.muted}>{group.description}</Text> : null}
               {group.status === "archived" ? (
                 <Text style={styles.archived}>Archived: read only</Text>
@@ -296,6 +300,13 @@ export default function GroupHome() {
                       return (
                         <Row
                           key={participant.user_id}
+                          leading={
+                            <Picture
+                              name={participant.display_name}
+                              id={participant.avatar_id}
+                              kind="person"
+                            />
+                          }
                           title={
                             isMe ? `${participant.display_name} (you)` : participant.display_name
                           }
@@ -577,7 +588,8 @@ function GroupPayments({
 
 const styles = StyleSheet.create({
   header: { gap: space.xs },
-  title: { fontSize: 24, fontWeight: "700", color: colors.text },
+  name: { flexDirection: "row", alignItems: "center", gap: 12 },
+  title: { flex: 1, fontSize: 24, fontWeight: "700", color: colors.text },
   heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
   muted: { fontSize: 15, color: colors.muted },
   archived: { fontSize: 14, color: colors.danger },

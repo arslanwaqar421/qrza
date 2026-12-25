@@ -13,7 +13,11 @@ export const COMMENT_BODY_MAX = 2000;
 /** One page of a thread; "Show more" asks for the next. */
 export const COMMENT_PAGE_LIMIT = 50;
 
-export type CommentAuthor = { id: string; display_name: string | null };
+export type CommentAuthor = {
+  id: string;
+  display_name: string | null;
+  avatar_id?: string | null;
+};
 
 /** A deleted comment keeps its place with `author` and `body` null. */
 export type Comment = {

@@ -18,6 +18,7 @@ import { useScreenFocus } from "../../../../data/useScreenFocus";
 import { Button } from "../../../../ui/Button";
 import { Loadable } from "../../../../ui/Loadable";
 import { OwnershipOfferCard } from "../../../../ui/OwnershipOfferCard";
+import { Picture } from "../../../../ui/Picture";
 import { Row } from "../../../../ui/Row";
 import { Screen } from "../../../../ui/Screen";
 import { colors, space } from "../../../../ui/theme";
@@ -69,7 +70,10 @@ export default function WorkspaceHome() {
         {workspace ? (
           <>
             <View style={styles.header}>
-              <Text style={styles.title}>{workspace.name}</Text>
+              <View style={styles.name}>
+                <Picture name={workspace.name} id={workspace.logo_id} kind="workspace" size={48} />
+                <Text style={styles.title}>{workspace.name}</Text>
+              </View>
               {workspace.description ? (
                 <Text style={styles.muted}>{workspace.description}</Text>
               ) : null}
@@ -136,6 +140,7 @@ export default function WorkspaceHome() {
                   {groups.map((group) => (
                     <Row
                       key={group.id}
+                      leading={<Picture name={group.name} id={group.image_id} kind="group" />}
                       title={group.name}
                       subtitle={group.description ?? undefined}
                       detail={group.status === "archived" ? "Archived" : undefined}
@@ -267,7 +272,8 @@ function Totals({ dashboard }: { dashboard: Dashboard }) {
 
 const styles = StyleSheet.create({
   header: { gap: space.xs },
-  title: { fontSize: 24, fontWeight: "700", color: colors.text },
+  name: { flexDirection: "row", alignItems: "center", gap: 12 },
+  title: { flex: 1, fontSize: 24, fontWeight: "700", color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
   heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
   archived: { fontSize: 14, color: colors.danger },

@@ -30,6 +30,7 @@ import { useQuery } from "../../../../../data/useQuery";
 import { Button } from "../../../../../ui/Button";
 import { Loadable } from "../../../../../ui/Loadable";
 import { Notice } from "../../../../../ui/Notice";
+import { Picture } from "../../../../../ui/Picture";
 import { Row } from "../../../../../ui/Row";
 import { Screen } from "../../../../../ui/Screen";
 import { TextField } from "../../../../../ui/TextField";
@@ -450,6 +451,13 @@ export default function SettleUp() {
                     {people.map((item) => (
                       <Row
                         key={item.person.id}
+                        leading={
+                          <Picture
+                            name={item.person.display_name}
+                            id={item.person.avatar_id}
+                            kind="person"
+                          />
+                        }
                         title={nameOf(item.person)}
                         detail={netWithText(item.net, currency)}
                         onPress={() =>

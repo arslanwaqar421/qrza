@@ -12,6 +12,8 @@ export type Workspace = {
   type: "personal" | "organization";
   name: string;
   description: string | null;
+  /** The logo, null for none. */
+  logo_id?: string | null;
   base_currency: string;
   settlement_policy: SettlementPolicy;
   status: "active" | "archived";

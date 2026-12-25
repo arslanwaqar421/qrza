@@ -10,7 +10,12 @@ import type { Role, Workspace } from "./workspaces";
 
 /** Decimal text and its currency, e.g. { amount: "6000.00", currency: "PKR" }. */
 export type Money = { amount: string; currency: string };
-export type PersonRef = { id: string; display_name: string | null };
+export type PersonRef = {
+  id: string;
+  display_name: string | null;
+  /** Only where the API sends it: debts and balances. */
+  avatar_id?: string | null;
+};
 export type SplitMethod = "equal" | "exact" | "percentage" | "shares";
 
 export type ExpenseSummary = {

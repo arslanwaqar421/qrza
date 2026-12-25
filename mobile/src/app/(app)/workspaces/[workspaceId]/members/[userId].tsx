@@ -18,6 +18,7 @@ import { Button } from "../../../../../ui/Button";
 import { Choice } from "../../../../../ui/Choice";
 import { Loadable } from "../../../../../ui/Loadable";
 import { Notice } from "../../../../../ui/Notice";
+import { Picture } from "../../../../../ui/Picture";
 import { Screen } from "../../../../../ui/Screen";
 import { colors, space } from "../../../../../ui/theme";
 
@@ -126,6 +127,7 @@ export default function MemberScreen() {
         ) : null}
         {member && manageable ? (
           <>
+            <Picture name={member.display_name} id={member.avatar_id} kind="person" size={72} />
             <Text style={styles.title}>{member.display_name}</Text>
             <Notice message={notice} />
             <Choice

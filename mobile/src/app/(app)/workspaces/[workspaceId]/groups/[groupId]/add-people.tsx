@@ -10,6 +10,7 @@ import { ROLE_LABELS, type Workspace } from "../../../../../../api/workspaces";
 import { useQuery } from "../../../../../../data/useQuery";
 import { Loadable } from "../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../ui/Notice";
+import { Picture } from "../../../../../../ui/Picture";
 import { Row } from "../../../../../../ui/Row";
 import { Screen } from "../../../../../../ui/Screen";
 import { TextField } from "../../../../../../ui/TextField";
@@ -113,6 +114,9 @@ export default function AddPeople() {
                   return (
                     <Row
                       key={member.id}
+                      leading={
+                        <Picture name={member.display_name} id={member.avatar_id} kind="person" />
+                      }
                       title={member.display_name}
                       subtitle={ROLE_LABELS[member.role]}
                       detail={done ? "Added" : adding === member.id ? "Adding…" : "Add"}
