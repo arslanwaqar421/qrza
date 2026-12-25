@@ -5,6 +5,7 @@ import {
   GoogleSignInError,
   googleClientId,
   googleRedirectUri,
+  requestGoogleCredential,
   signInWithGoogle,
 } from "../src/auth/google";
 import { session } from "../src/auth/session";
@@ -122,5 +123,27 @@ describe("Google sign-in", () => {
     mockExtra = {};
     await expect(signInWithGoogle()).rejects.toBeInstanceOf(GoogleSignInError);
     expect(mockSession.oauthNonce).not.toHaveBeenCalled();
+  });
+
+  describe("requestGoogleCredential", () => {
+    it("returns the ID token and nonce and sends nothing to the API", async () => {
+      mockPrompt.mockResolvedValue({ type: "success", params: { code: "c" } });
+      exchange.mockResolvedValue({ idToken: "id.token.jwt" });
+      await expect(requestGoogleCredential()).resolves.toEqual({
+        idToken: "id.token.jwt",
+        nonce: NONCE,
+      });
+      expect(mockSession.signInWithGoogle).not.toHaveBeenCalled();
+    });
+
+    it("resolves cancelled when Google's page is closed", async () => {
+      mockPrompt.mockResolvedValue({ type: "dismiss" });
+      await expect(requestGoogleCredential()).resolves.toBe("cancelled");
+    });
+
+    it("fails without a client id", async () => {
+      mockExtra = {};
+      await expect(requestGoogleCredential()).rejects.toBeInstanceOf(GoogleSignInError);
+    });
   });
 });

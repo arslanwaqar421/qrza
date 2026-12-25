@@ -53,12 +53,16 @@ export function googleRedirectUri(clientId: string): string {
   return `com.googleusercontent.apps.${prefix}:/oauthredirect`;
 }
 
+/** What Google's page gave: an ID token that carries `nonce`. Kept in memory only. */
+export type GoogleCredential = { idToken: string; nonce: string };
+
 /**
- * Sign in with Google. Resolves "cancelled" when the person closed Google's
- * page; throws ApiError for the API's refusals and GoogleSignInError when
- * Google's answer could not be used.
+ * Get the API's nonce, open Google and exchange the code for an ID token.
+ * Resolves "cancelled" when the person closed Google's page; throws ApiError
+ * (the nonce request) and GoogleSignInError when Google's answer could not be
+ * used. Sign-in and linking both start here.
  */
-export async function signInWithGoogle(): Promise<"signedIn" | "cancelled"> {
+export async function requestGoogleCredential(): Promise<GoogleCredential | "cancelled"> {
   const clientId = googleClientId();
   if (!clientId) throw new GoogleSignInError();
   const redirectUri = googleRedirectUri(clientId);
@@ -91,6 +95,17 @@ export async function signInWithGoogle(): Promise<"signedIn" | "cancelled"> {
     throw new GoogleSignInError();
   }
   if (!idToken) throw new GoogleSignInError();
-  await session.signInWithGoogle(idToken, nonce);
+  return { idToken, nonce };
+}
+
+/**
+ * Sign in with Google. Resolves "cancelled" when the person closed Google's
+ * page; throws ApiError for the API's refusals and GoogleSignInError when
+ * Google's answer could not be used.
+ */
+export async function signInWithGoogle(): Promise<"signedIn" | "cancelled"> {
+  const credential = await requestGoogleCredential();
+  if (credential === "cancelled") return "cancelled";
+  await session.signInWithGoogle(credential.idToken, credential.nonce);
   return "signedIn";
 }
