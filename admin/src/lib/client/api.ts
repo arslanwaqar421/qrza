@@ -19,6 +19,30 @@ export class ApiError extends Error {
   }
 }
 
+/** Accounts that can be brought back at sign-in. */
+export type Restorable = "deactivated" | "deletion_requested";
+
+/** What the sign-in page offers someone who left QRZA. */
+export interface RestoreOffer {
+  kind: Restorable;
+  /** Null after a Google sign-in: the admin server keeps it in a cookie. */
+  ticket: string | null;
+  /** When a requested deletion takes effect. */
+  deletionAt: string | null;
+}
+
+/** The right password for an account that is deactivated or waiting to be deleted. */
+export class AccountClosedError extends ApiError {
+  constructor(
+    status: number,
+    code: string,
+    readonly offer: RestoreOffer,
+  ) {
+    super(status, code);
+    this.name = "AccountClosedError";
+  }
+}
+
 export const CSRF_HEADERS = { "X-QRZA-CSRF": "1" };
 
 /** Called when the session is gone; the app shell sends the user to sign in. */
@@ -34,7 +58,7 @@ export function notifySignedOut(): void {
 }
 
 export async function toError(response: Response): Promise<ApiError> {
-  let body: { code?: unknown; detail?: unknown; errors?: unknown } = {};
+  let body: Record<string, unknown> = {};
   try {
     body = await response.json();
   } catch {
@@ -48,6 +72,15 @@ export async function toError(response: Response): Promise<ApiError> {
           typeof e?.pointer === "string" && typeof e?.message === "string",
       )
     : [];
+  const deletionAt = typeof body.deletion_at === "string" ? body.deletion_at : null;
+  if (code === "account_deactivated" && typeof body.reactivation_ticket === "string") {
+    const offer = { kind: "deactivated", ticket: body.reactivation_ticket, deletionAt: null } as const;
+    return new AccountClosedError(response.status, code, offer);
+  }
+  if (code === "account_deletion_requested" && typeof body.cancellation_ticket === "string") {
+    const offer = { kind: "deletion_requested", ticket: body.cancellation_ticket, deletionAt } as const;
+    return new AccountClosedError(response.status, code, offer);
+  }
   return new ApiError(response.status, code, detail, fieldErrors);
 }
 
@@ -88,8 +121,9 @@ export async function api<T>(
     throw await toError(response);
   }
   if (!response.ok) throw await toError(response);
-  if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
+  // A 204 never has a body, and a 202 may not.
+  const text = await response.text();
+  return (text === "" ? undefined : JSON.parse(text)) as T;
 }
 
 export interface Account {
@@ -126,6 +160,26 @@ export async function signIn(email: string, password: string): Promise<Account> 
   const response = await send("/api/session/login", "POST", { body: { email, password } });
   if (!response.ok) throw await toError(response);
   return ((await response.json()) as { user: Account }).user;
+}
+
+/** What a Google sign-in left to bring back, or null. */
+export async function pendingRestore(): Promise<RestoreOffer | null> {
+  const response = await send("/api/session/restore", "GET");
+  if (response.status === 404) return null;
+  if (!response.ok) throw await toError(response);
+  const { kind, deletion_at } = (await response.json()) as { kind: Restorable; deletion_at: string | null };
+  return { kind, ticket: null, deletionAt: deletion_at };
+}
+
+/** Bring the account back and sign in. Throws ApiError (token_invalid once the offer has expired). */
+export async function restoreAccount({ kind, ticket }: RestoreOffer): Promise<void> {
+  const response = await send("/api/session/restore", "POST", ticket === null ? {} : { body: { kind, ticket } });
+  if (!response.ok) throw await toError(response);
+}
+
+/** Forget an offer the user turned down. */
+export async function declineRestore({ ticket }: RestoreOffer): Promise<void> {
+  if (ticket === null) await send("/api/session/restore", "DELETE");
 }
 
 /** A sign-in method of the signed-in user (GET /api/session/identities). */
@@ -295,6 +349,8 @@ export function describeError(error: unknown): string {
     already_workspace_member: "You're already a member of this workspace, so you can be added to the group directly.",
     email_unavailable: "This email cannot be used to create an account.",
     invalid_current_password: "The current password is incorrect.",
+    account_deactivated: "This account is deactivated. Sign in on the sign-in page to reactivate it.",
+    account_deletion_requested: "This account is going to be deleted. Sign in on the sign-in page to cancel that.",
     oversight_disabled:
       "Oversight is off for this workspace, so you can only open groups you take part in. The workspace Owner can turn it on in Settings.",
     invalid_period:

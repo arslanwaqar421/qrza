@@ -13,6 +13,7 @@ import {
   setLinkCode,
   setPendingTokens,
 } from "@/lib/server/google";
+import { restoreFrom, setRestore } from "@/lib/server/restore";
 import { readSignIn } from "@/lib/server/start-session";
 
 const CODE_MAX = 2048;
@@ -63,6 +64,12 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   }
   if (!upstream.ok) {
     const body: unknown = await upstream.json().catch(() => null);
+    const restore = restoreFrom(body);
+    if (restore) {
+      const response = finish("account_closed");
+      setRestore(response, restore);
+      return response;
+    }
     const refused = (body as { code?: unknown } | null)?.code;
     return finish(typeof refused === "string" && EXPLAINED.has(refused) ? refused : "oauth_failed");
   }

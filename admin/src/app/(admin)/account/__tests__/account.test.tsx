@@ -10,6 +10,7 @@ import AccountPage from "../page";
 
 const setAccount = vi.fn();
 vi.mock("@/lib/client/session", () => ({ useSetAccount: () => setAccount }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }) }));
 
 afterEach(() => {
   cleanup();
