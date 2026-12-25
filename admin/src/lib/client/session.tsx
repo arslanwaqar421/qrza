@@ -1,9 +1,9 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { currentUser, safeNextPath, setSignedOutHandler, type Account } from "./api";
+import { leaveTo } from "./leave";
 
 interface SessionState {
   account: Account;
@@ -34,7 +34,6 @@ type State = { kind: "loading" } | { kind: "ready"; account: Account } | { kind:
  * This is for the UI only: the API checks every call itself.
  */
 export function SessionGate({ children }: { children: ReactNode }) {
-  const router = useRouter();
   const [state, setState] = useState<State>({ kind: "loading" });
   const setAccount = useCallback((account: Account) => setState({ kind: "ready", account }), []);
   const value = useMemo(
@@ -47,7 +46,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     const toSignIn = () => {
       const here = safeNextPath(window.location.pathname + window.location.search);
-      router.replace(`/sign-in?next=${encodeURIComponent(here)}`);
+      leaveTo(`/sign-in?next=${encodeURIComponent(here)}`);
     };
     setSignedOutHandler(toSignIn);
     let cancelled = false;
@@ -63,7 +62,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [router]);
+  }, []);
 
   if (state.kind === "loading") return <p className="muted">Loading…</p>;
   if (state.kind === "failed") {

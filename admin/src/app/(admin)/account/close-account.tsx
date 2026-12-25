@@ -1,11 +1,11 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useRef, useState, type ReactNode } from "react";
 
 import { ConfirmPassword } from "@/components/confirm-password";
 import { ErrorText } from "@/components/error-text";
 import { api, ApiError, setSignedOutHandler, signOut } from "@/lib/client/api";
+import { leaveTo } from "@/lib/client/leave";
 
 const UNSETTLED =
   "You still owe someone, are owed money, or have a payment waiting for an answer. Settle everything in all your workspaces first, then come back.";
@@ -44,7 +44,6 @@ export function CloseAccount({
   /** What the sign-in page is told. */
   closed: "deactivated" | "deletion";
 }) {
-  const router = useRouter();
   const [step, setStep] = useState<"idle" | "confirm" | "password">("idle");
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -81,7 +80,7 @@ export function CloseAccount({
     } catch {
       // Every session is already over at the API, so the cookies left here open nothing.
     }
-    router.replace(`/sign-in?closed=${closed}`);
+    leaveTo(`/sign-in?closed=${closed}`);
   }
 
   return (

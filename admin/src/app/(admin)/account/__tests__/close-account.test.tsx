@@ -8,8 +8,8 @@ import { stubFetch } from "@/lib/client/__tests__/fixtures";
 import { DeactivateAccount } from "../deactivate-account";
 import { DeleteAccount } from "../delete-account";
 
-const replace = vi.fn();
-vi.mock("next/navigation", () => ({ useRouter: () => ({ replace }) }));
+const leaveTo = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/client/leave", () => ({ leaveTo }));
 vi.mock("@/lib/client/session", () => ({ useAccount: () => ({ id: "me", email: "ayesha@example.pk" }) }));
 
 const LOGIN = "POST /api/session/login";
@@ -19,7 +19,7 @@ const refuse = (status: number, code: string) => () => Response.json({ code }, {
 
 afterEach(() => {
   cleanup();
-  replace.mockReset();
+  leaveTo.mockReset();
 });
 
 const WAYS = [
@@ -63,7 +63,7 @@ describe.each(WAYS)("$name the account", ({ Section, call, open, confirm, landin
     render(<Section />);
     await press(open);
     await userEvent.setup().dblClick(screen.getByRole("button", { name: confirm }));
-    await waitFor(() => expect(replace).toHaveBeenCalledWith(landing));
+    await waitFor(() => expect(leaveTo).toHaveBeenCalledWith(landing));
     expect(calls.map((c) => c.key)).toEqual([call, LOGOUT]);
   });
 
@@ -72,7 +72,7 @@ describe.each(WAYS)("$name the account", ({ Section, call, open, confirm, landin
     render(<Section />);
     await press(open);
     await press(confirm);
-    await waitFor(() => expect(replace).toHaveBeenCalledWith(landing));
+    await waitFor(() => expect(leaveTo).toHaveBeenCalledWith(landing));
   });
 
   it.each([
@@ -86,7 +86,7 @@ describe.each(WAYS)("$name the account", ({ Section, call, open, confirm, landin
     await press(confirm);
     expect((await screen.findByRole("alert")).textContent).toMatch(words);
     expect(calls.map((c) => c.key)).toEqual([call]);
-    expect(replace).not.toHaveBeenCalled();
+    expect(leaveTo).not.toHaveBeenCalled();
   });
 
   it("asks for the password when the sign-in is old, then goes on", async () => {
@@ -105,7 +105,7 @@ describe.each(WAYS)("$name the account", ({ Section, call, open, confirm, landin
     await userEvent.setup().type(await screen.findByLabelText("Password"), "correct horse");
     expect(screen.getByText(/sign in with Google/)).toBeTruthy();
     await press("Confirm");
-    await waitFor(() => expect(replace).toHaveBeenCalledWith(landing));
+    await waitFor(() => expect(leaveTo).toHaveBeenCalledWith(landing));
     expect(calls.map((c) => c.key)).toEqual([call, LOGIN, call, LOGOUT]);
   });
 });

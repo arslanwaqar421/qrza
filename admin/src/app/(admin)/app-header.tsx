@@ -1,16 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { describeError, signOut } from "@/lib/client/api";
+import { leaveTo } from "@/lib/client/leave";
 import { unreadText, useUnread } from "@/lib/client/notifications";
 import { useAccount } from "@/lib/client/session";
 
 export function AppHeader() {
   const account = useAccount();
-  const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -24,7 +23,7 @@ export function AppHeader() {
       setBusy(false);
       return;
     }
-    router.replace("/sign-in");
+    leaveTo("/sign-in");
   }
 
   return (
