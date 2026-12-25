@@ -78,7 +78,7 @@ from qrza.core.reconciliation import (
     report,
 )
 from qrza.core.storage import S3ObjectStorage, StorageError
-from qrza.core.telemetry import configure_errors
+from qrza.core.telemetry import alert, configure_errors
 from qrza.modules.attachments.public import (
     CHECK_QUEUE,
     CHECK_TASK,
@@ -92,6 +92,14 @@ from qrza.modules.notifications.public import (
     CeleryDeliveryQueue,
     DeliveryHook,
     deliver,
+)
+from qrza.modules.payment_accounts.public import (
+    REENCRYPT_QUEUE,
+    REENCRYPT_TASK,
+    PaymentCipher,
+    Reencrypted,
+    reencrypt_accounts,
+    report_reencryption,
 )
 from qrza.modules.recurring.public import (
     OCCURRENCE_TASK,
@@ -144,6 +152,7 @@ celery_app.conf.update(
         ANONYMIZE_TASK: {"queue": ANONYMIZE_QUEUE},
         RECONCILE_TASK: {"queue": RECONCILE_QUEUE},
         IP_CITIES_TASK: {"queue": IP_CITIES_QUEUE},
+        REENCRYPT_TASK: {"queue": REENCRYPT_QUEUE},
     },
     beat_schedule={
         "outbox-relay": {
@@ -803,6 +812,48 @@ def update_ip_city_database() -> None:
             log.info("ip_city_db_updated")
     except IpCityUpdateError as error:
         log.warning("ip_city_db_update_failed", error=str(error))
+
+
+# Retries of a re-encryption run after a database or connection error (same backoff
+# as mail); each one takes up where the last stopped.
+REENCRYPT_MAX_RETRIES = 5
+
+
+async def _reencrypt() -> Reencrypted:
+    engine = create_engine(settings)
+    try:
+        cipher = PaymentCipher(
+            settings.payment_account_key_ring,
+            settings.payment_account_current_key_id,
+            settings.payment_account_index_key_bytes,
+        )
+        return await reencrypt_accounts(create_session_factory(engine), cipher)
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(
+    name=REENCRYPT_TASK, bind=True, max_retries=REENCRYPT_MAX_RETRIES, ignore_result=True
+)
+def reencrypt_payment_accounts(self: Task[..., None]) -> None:
+    """Move every payment account to the current key after a rotation (queued by hand
+    with ``qrza.cli reencrypt-payment-accounts``, never by Beat)."""
+    retries: int = self.request.retries
+    try:
+        done = asyncio.run(_reencrypt())
+    except Exception as error:
+        if not transient(error):
+            raise
+        reason = type(error).__name__
+        if retries >= REENCRYPT_MAX_RETRIES:
+            log.error("payment_accounts_reencryption_gave_up", error=reason, attempts=retries + 1)
+            alert("payment account re-encryption gave up: run it again")
+            return
+        log.warning("payment_accounts_reencryption_retrying", error=reason, attempt=retries + 1)
+        raise self.retry(
+            exc=error, countdown=mail_retry_countdown(retries), max_retries=REENCRYPT_MAX_RETRIES
+        ) from None
+    report_reencryption(done)
 
 
 # Celery's CLI looks for ``app`` or ``celery`` on the module given with -A.

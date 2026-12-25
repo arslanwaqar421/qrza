@@ -65,7 +65,9 @@ defaults to `local`. Staging and production also need, among others:
   the id of the key new numbers are sealed with (optional while the ring holds
   one key). To rotate, add a key under a new id and point the id at it. Each
   row remembers its key, so keep every old key in the ring (and backed up)
-  while rows sealed with it exist; re-encrypting old rows is not built yet.
+  while rows sealed with it exist. `python -m qrza.cli reencrypt-payment-accounts`
+  moves them to the current key and `payment-keys` shows when an old one can go
+  (`docs/runbooks/key-rotation.md`).
 - `QRZA_PAYMENT_ACCOUNT_INDEX_KEY`: 32 random bytes, base64, different from the
   keys above, which keys the duplicate-account check. It does not rotate:
   never change it once accounts exist.
@@ -201,7 +203,7 @@ QRZA_ENVIRONMENT=test QRZA_RUN_INTEGRATION=1 uv run pytest   # also integration 
 | `qrza_migrator` | Alembic | Logs in, then `SET ROLE qrza_owner` |
 | `qrza_app` | API and workers, through PgBouncer | `NOBYPASSRLS`; the API refuses to start as anything stronger |
 | `qrza_policy` | Owns the RLS helper functions (no login) | `BYPASSRLS`, read-only |
-| `qrza_janitor` | Owns the clean-up and account-erasing functions (no login) | `BYPASSRLS`; `DELETE` on ten tables, column-level `UPDATE` on people and invitations; never the ledger |
+| `qrza_janitor` | Owns the clean-up, account-erasing and re-encryption functions (no login) | `BYPASSRLS`; `DELETE` on ten tables, column-level `UPDATE` on people, invitations and payment account ciphertext; never the ledger |
 | `qrza_readonly` | Reports and ledger checks | `NOBYPASSRLS` |
 
 `python -m qrza.cli bootstrap-db` creates them with a superuser URL
