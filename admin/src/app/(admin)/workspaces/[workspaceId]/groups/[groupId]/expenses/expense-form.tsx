@@ -325,7 +325,8 @@ function Fields({
     event.preventDefault();
     event.currentTarget.open = true;
     const { form } = event.target as Element as HTMLInputElement;
-    requestAnimationFrame(() => form?.reportValidity());
+    // The fold's content only counts as shown once its opening animation is under way.
+    requestAnimationFrame(() => requestAnimationFrame(() => form?.reportValidity()));
   }
 
   return (
