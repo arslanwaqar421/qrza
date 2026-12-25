@@ -14,6 +14,9 @@ else gets the same 404 as for a workspace that does not exist):
   settles specific debts.
 - ``POST /debts/{id}/write-off`` closes a debt for its whole outstanding amount.
   Owner only, never through oversight, and not while a payment is pending.
+
+External participants (guests of one group, no members of the workspace) reach the
+reads: the database shows them only the debts of groups they take part in.
 """
 
 import uuid
@@ -40,7 +43,7 @@ from qrza.modules.debts.api.schemas import (
 from qrza.modules.debts.domain.errors import DebtError
 from qrza.modules.debts.domain.views import DebtDetail, DebtFilter, DebtView, Person
 from qrza.modules.debts.service import debts
-from qrza.modules.groups.public import GroupsError
+from qrza.modules.groups.public import GroupsError, ParticipantSession
 from qrza.modules.tenancy.public import WorkspaceSession
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["debts"])
@@ -120,7 +123,7 @@ def _detail(detail: DebtDetail) -> DebtDetailResponse:
 
 @router.get("/debts", response_model=DebtListResponse)
 async def list_debts(
-    scope: WorkspaceSession,
+    scope: ParticipantSession,
     response: Response,
     *,
     limit: PageLimit = CURSOR_PAGE_DEFAULT,
@@ -145,7 +148,10 @@ async def list_debts(
 
 @router.get("/debts/{debt_id}", response_model=DebtDetailResponse)
 async def get_debt(
-    debt_id: uuid.UUID, scope: WorkspaceSession, response: Response, oversight: Oversight = False
+    debt_id: uuid.UUID,
+    scope: ParticipantSession,
+    response: Response,
+    oversight: Oversight = False,
 ) -> DebtDetailResponse:
     try:
         found = await debts.get_debt(scope, debt_id, oversight=oversight)
@@ -156,7 +162,7 @@ async def get_debt(
 
 
 @router.get("/balances/me", response_model=MyBalancesResponse)
-async def my_balances(scope: WorkspaceSession, response: Response) -> MyBalancesResponse:
+async def my_balances(scope: ParticipantSession, response: Response) -> MyBalancesResponse:
     found = await debts.my_balances(scope)
     response.headers["Cache-Control"] = _NO_STORE
     net = found.owed_to_me.minor_units - found.i_owe.minor_units

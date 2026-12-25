@@ -78,8 +78,13 @@ DEFINER_EXECUTE = {
     "app.group_profiles": "Co-participants' id and display_name, for groups the caller can see.",
     "app.workspace_file_bytes": (
         "Upload quota: one total of the current workspace's live file sizes, for its"
-        " Owners, Admins and Members only; no row or uploader."
+        " Owners, Admins and Members, and guests of its groups; no row or uploader."
     ),
+    "app.workspace_currency": "One currency code, for the workspace's members and its guests.",
+    "app.my_shared_groups": (
+        "Only the caller's own groups as a guest: names, terms and their own net in each."
+    ),
+    "app.guest_since": "Policies: since when the caller takes part in a group here.",
     "app.current_user_profile": "The caller's own profile, which column privileges hide.",
     "app.workspace_invitation_preview": (
         "Before signing in: the workspace and inviter names, role, kind and expiry of a"
@@ -249,6 +254,9 @@ DEFINER_EXECUTE = {
 NOT_FOR_REPORTS = {
     "app.is_active_member",
     "app.workspace_file_bytes",
+    "app.workspace_currency",
+    "app.my_shared_groups",
+    "app.guest_since",
     "app.group_lacks_manager",
     "app.is_handover_target",
     "app.groups_to_check_for_handover",

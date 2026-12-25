@@ -79,6 +79,12 @@ async def member_role(session: AsyncSession, workspace_id: uuid.UUID) -> str | N
     return str(role) if role is not None else None
 
 
+async def currency(session: AsyncSession) -> str | None:
+    """The base currency of the workspace in context, for its members and guests."""
+    found = (await session.execute(text("SELECT app.workspace_currency()"))).scalar_one()
+    return str(found) if found is not None else None
+
+
 _SORT = ("(w.type = 'personal')", "w.created_at", "w.id")
 #: The cursor key of ``list_mine``, in ``_SORT`` order.
 LIST_KEY: KeyShape = (bool, datetime, uuid.UUID)

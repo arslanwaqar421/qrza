@@ -2,10 +2,10 @@
 
 1. ``request_upload`` records a pending file and returns a presigned POST for
    exactly its server-made key, its declared type and at most its declared
-   size, valid for 5 minutes. Owners, Admins and Members may upload (a Viewer
-   only reads), with at most ``MAX_PENDING_UPLOADS`` waiting at once, while the
-   workspace is not archived and its files stay within
-   ``WORKSPACE_STORAGE_BYTES``.
+   size, valid for 5 minutes. Owners, Admins, Members and guests of a group
+   may upload (a Viewer only reads), with at most ``MAX_PENDING_UPLOADS``
+   waiting at once, while the workspace is not archived and its files stay
+   within ``WORKSPACE_STORAGE_BYTES``.
 2. ``complete`` marks the caller's own pending upload uploaded; the route then
    queues the check (``qrza.check_upload``) once that has committed.
 3. ``check_upload`` (the worker) runs as the uploader in the file's workspace,
@@ -75,7 +75,8 @@ CHECK_TASK = "qrza.check_upload"
 CHECK_QUEUE = "files"
 # Uploads one person may have waiting for their bytes in a workspace.
 MAX_PENDING_UPLOADS = 20
-_UPLOADERS = ("owner", "admin", "member")
+# Everyone but a Viewer: a guest uploads for the group they take part in.
+_UPLOADERS = ("owner", "admin", "member", "external")
 
 Sessions = async_sessionmaker[AsyncSession]
 
@@ -250,7 +251,7 @@ async def check_upload(
         row = await repo.get(session, request.file_id)
         if row is None or row.status != "uploaded":
             return None
-        allowed = await repo.caller_role(session) in _UPLOADERS
+        allowed = await repo.can_contribute(session)
         facts, sha256 = await _inspect(storage, attempts, scanner, row, allowed=allowed)
         if sha256 is not None and not await _within_quota(session, row, facts.size):
             log.warning("file_over_quota", file_id=str(row.id))

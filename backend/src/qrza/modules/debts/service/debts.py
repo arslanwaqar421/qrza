@@ -44,7 +44,7 @@ from qrza.modules.debts.domain.views import (
 )
 from qrza.modules.debts.repo import debts as repo
 from qrza.modules.groups.public import oversight_reading
-from qrza.modules.tenancy.public import WorkspaceScope, get_workspace
+from qrza.modules.tenancy.public import WorkspaceScope, workspace_currency
 
 
 def _units(value: Decimal, currency: str) -> int:
@@ -125,8 +125,7 @@ async def my_balances(scope: WorkspaceScope) -> MyBalances:
     """What others owe the caller and what the caller owes, in the workspace
     currency, with the caller's net with each person across groups. The per-person
     net is for display; paying still settles specific debts."""
-    workspace = await get_workspace(scope)
-    currency = workspace.base_currency
+    currency = await workspace_currency(scope)
     rows = await repo.my_totals(scope.session)
     if any(r.currency != currency for r in rows):
         # Every debt is in the workspace currency (it is locked once money moves);
