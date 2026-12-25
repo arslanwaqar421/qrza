@@ -42,6 +42,7 @@ from qrza.modules.expenses.domain.errors import (
     InvalidExpenseError,
     RevisionConflictError,
     SettlementsExistError,
+    UserDeactivatedError,
 )
 from qrza.modules.expenses.domain.splits import SplitError, calculate_shares
 from qrza.modules.expenses.repo import ledger as repo
@@ -283,6 +284,8 @@ _CHECK_PREFIXES: tuple[tuple[str, Callable[[], ExpenseError]], ...] = (
         "split inputs do not match the ",
         lambda: InvalidExpenseError("the split inputs do not match the split method"),
     ),
+    # Migration 0055: a debt with someone whose account is being deleted.
+    ("user_deactivated: ", UserDeactivatedError),
 )
 # unique_violation: only a concurrent revision taking the same number
 _REVISION_NUMBER_CONSTRAINT = "uq_expense_revisions_number"

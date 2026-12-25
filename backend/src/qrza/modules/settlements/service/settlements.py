@@ -35,6 +35,7 @@ from qrza.modules.settlements.domain.errors import (
     SettlementError,
     SettlementForbiddenError,
     SettlementNotFoundError,
+    UserDeactivatedError,
 )
 from qrza.modules.settlements.domain.model import (
     Person,
@@ -106,7 +107,10 @@ def _translate(error: DBAPIError, *, moving: bool) -> SettlementError | None:
     SQLSTATE, constraint name and our own exact trigger wording are read."""
     state = sqlstate(error)
     if state == "23514":
-        build = _CHECK_MESSAGES.get(db_message(error) or "")
+        message = db_message(error) or ""
+        if message.startswith("user_deactivated: "):
+            return UserDeactivatedError()
+        build = _CHECK_MESSAGES.get(message)
         return build(moving) if build is not None else None
     if state == "P0002":
         return SettlementNotFoundError() if moving else DebtNotFoundError()
