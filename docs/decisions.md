@@ -264,3 +264,17 @@ member of its workspace.
   with who shared each, its currency and settlement policy, and the caller's own net.
   Both apps show it on their home screen as "Shared with you", and only when there are
   any.
+
+## 2026-12-25: The mobile app's new look, and one home across workspaces
+
+Recky approved the design (Home, Group and Add expense, light and dark).
+
+- `GET /me/home` answers the home screen in one call: what the caller owes and is
+  owed, the payments waiting for them to confirm, and every group they are in, as a
+  member or a guest, with their own net. `GET /me/activity` pages what happened in
+  those groups. Each workspace is read in its own transaction as the caller, so
+  row-level security decides what counts, and oversight is never on.
+- Totals are per currency and never added together. As in `/balances/me`, they are
+  netted per person inside a workspace, never between workspaces.
+- The app follows the phone's light or dark setting. Colours live in
+  `mobile/src/ui/theme.ts`; the main buttons take theirs from one value there.

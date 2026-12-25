@@ -62,8 +62,16 @@ async def test_a_guest_reads_the_groups_balances_and_their_own_debts(
 
     # Their own debts only, with both people named, for them and for the member.
     [mine] = (await api.ok("GET", f"{team.path}/debts", guest))["data"]
-    assert mine["debtor"] == {"id": str(guest.id), "display_name": "Outsider"}
-    assert mine["creditor"] == {"id": str(team.member.id), "display_name": "Member"}
+    assert mine["debtor"] == {
+        "id": str(guest.id),
+        "display_name": "Outsider",
+        "avatar_id": None,
+    }
+    assert mine["creditor"] == {
+        "id": str(team.member.id),
+        "display_name": "Member",
+        "avatar_id": None,
+    }
     detail = await api.ok("GET", f"{team.path}/debts/{mine['id']}", guest)
     assert detail["outstanding"] == {"amount": "100.00", "currency": "PKR"}
     owed = (await api.ok("GET", f"{team.path}/debts", team.member, role="creditor"))["data"]
@@ -76,9 +84,8 @@ async def test_a_guest_reads_the_groups_balances_and_their_own_debts(
         "0.00",
         "-100.00",
     )
-    assert me["people"] == [
-        {"person": {"id": str(team.member.id), "display_name": "Member"}, "net": "-100.00"}
-    ]
+    member = {"id": str(team.member.id), "display_name": "Member", "avatar_id": None}
+    assert me["people"] == [{"person": member, "net": "-100.00"}]
     theirs = await api.ok("GET", f"{team.path}/balances/me", team.member)
     assert {p["person"]["display_name"] for p in theirs["people"]} == {"Other", "Outsider"}
 

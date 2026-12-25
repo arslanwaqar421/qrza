@@ -8,7 +8,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.db import TenantContext, tenant_session
-from qrza.core.paging import cursor_page, read_cursor
+from qrza.core.paging import CURSOR_PAGE_MAX, cursor_page, read_cursor
 from qrza.modules.groups.domain.model import Page, SharedGroup
 from qrza.modules.groups.repo import shared as repo
 
@@ -39,3 +39,14 @@ async def list_shared_groups(
         )
         for row in found
     ], following
+
+
+async def shared_groups_of(
+    sessions: async_sessionmaker[AsyncSession], user_id: uuid.UUID
+) -> list[SharedGroup]:
+    """Every group the caller is a guest of, last joined first."""
+    found, cursor = await list_shared_groups(sessions, user_id, Page(CURSOR_PAGE_MAX))
+    while cursor is not None:
+        more, cursor = await list_shared_groups(sessions, user_id, Page(CURSOR_PAGE_MAX, cursor))
+        found += more
+    return found

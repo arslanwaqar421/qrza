@@ -19,6 +19,9 @@ For modules that act inside a group:
 - ``active_participant_ids`` gives the ids of a visible group's active
   participants, as the ledger counts them.
 - ``deactivated_among`` picks out the ids whose accounts are deactivated.
+- ``open_participant_scope`` opens a scope in one workspace outside a route, for a
+  member or a guest, and ``shared_groups_of`` lists every group someone is a guest
+  of.
 - ``oversight_reading`` runs a block of reads with oversight on, for Owners
   and Admins who ask for it; anyone else gets a 403 ``GroupsError``.
 """
@@ -37,6 +40,8 @@ from qrza.modules.groups.service.access import reading as oversight_reading
 from qrza.modules.groups.service.access import visible as visible_group
 from qrza.modules.groups.service.access import writable as _writable
 from qrza.modules.groups.service.participants import active_participant_ids, deactivated_among
+from qrza.modules.groups.service.scopes import open_participant_scope
+from qrza.modules.groups.service.shared import shared_groups_of
 from qrza.modules.tenancy.public import WorkspaceScope
 
 router = APIRouter()
@@ -58,8 +63,10 @@ __all__ = [
     "ParticipantSession",
     "active_participant_ids",
     "deactivated_among",
+    "open_participant_scope",
     "oversight_reading",
     "router",
+    "shared_groups_of",
     "visible_group",
     "writable_group",
 ]

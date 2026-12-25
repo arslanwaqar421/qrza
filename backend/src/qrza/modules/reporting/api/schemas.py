@@ -146,3 +146,66 @@ class DashboardResponse(BaseModel):
     pending_to_confirm: int = Field(description="Payments to you waiting for your confirmation")
     pending_awaiting: int = Field(description="Your payments waiting for the recipient")
     recent_activity: list[ActivityResponse] = Field(description="Newest first, your groups")
+
+
+class TotalResponse(OutstandingResponse):
+    """Open now in one currency; ``net`` is signed."""
+
+    currency: str
+
+
+class MoneyResponse(BaseModel):
+    amount: str
+    currency: str
+
+
+class PayerResponse(BaseModel):
+    id: uuid.UUID
+    display_name: str | None
+    avatar_id: uuid.UUID | None
+
+
+class WaitingPaymentResponse(BaseModel):
+    """A payment to the caller that waits for them to confirm it."""
+
+    settlement_id: uuid.UUID
+    workspace_id: uuid.UUID
+    group_id: uuid.UUID
+    group_name: str
+    payer: PayerResponse
+    amount: MoneyResponse
+    created_at: datetime
+
+
+class HomeGroupResponse(BaseModel):
+    workspace_id: uuid.UUID
+    workspace_name: str
+    workspace_status: str
+    role: str = Field(description="In the workspace; external for a guest")
+    shared_by: str | None = Field(description="Who invited a guest; null for a member")
+    group_id: uuid.UUID
+    group_name: str
+    group_status: str
+    image_id: uuid.UUID | None
+    currency: str
+    net: str = Field(description="The caller's own, signed: positive when they are owed")
+    last_activity_at: datetime
+
+
+class HomeResponse(BaseModel):
+    """GET /me/home: the caller's money and groups across workspaces."""
+
+    totals: list[TotalResponse] = Field(description="One per currency, the main one first")
+    waiting: list[WaitingPaymentResponse] = Field(description="Newest first, at most 20")
+    groups: list[HomeGroupResponse] = Field(description="Every group, the last used first")
+
+
+class HomeActivityResponse(ActivityResponse):
+    workspace_id: uuid.UUID
+    group_id: uuid.UUID | None
+    group_name: str
+
+
+class HomeActivityListResponse(BaseModel):
+    data: list[HomeActivityResponse]
+    next_cursor: str | None
