@@ -235,3 +235,12 @@ def test_beat_runs_the_clean_up_hourly_on_the_scheduled_queue() -> None:
     assert entry["options"] == {"queue": "scheduled", "expires": 3600}
     assert celery_app.conf.task_routes["qrza.clean_up"] == {"queue": "scheduled"}
     assert "qrza.clean_up" in celery_app.tasks
+
+
+def test_beat_runs_the_anonymising_job_hourly_on_the_scheduled_queue() -> None:
+    entry = celery_app.conf.beat_schedule["anonymize-accounts"]
+    assert entry["task"] == "qrza.anonymize_accounts"
+    assert entry["schedule"] == 3600
+    assert entry["options"] == {"queue": "scheduled", "expires": 3600}
+    assert celery_app.conf.task_routes["qrza.anonymize_accounts"] == {"queue": "scheduled"}
+    assert "qrza.anonymize_accounts" in celery_app.tasks

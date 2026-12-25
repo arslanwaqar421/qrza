@@ -176,3 +176,37 @@ SAD's retry rule, and why:
   up at finish.
 - `GET /auth/identities` lists the caller's linked providers and `has_password`,
   so a client can tell that unlinking would be refused.
+
+## 2026-12-25: Deleting an account
+
+Arslan's answer on #155 (option 1): settle first, then cancel-only access.
+
+- `POST /me/deletion-request` answers 202 `{deletion_at}`, 30 days later. It needs
+  a sign-in in the last five minutes, no open balance or pending settlement (409
+  `member_has_open_balances`) and no active organization workspace owned (409
+  `last_owner`), and ends every session.
+- `DELETE /me/deletion-request` is not built: nobody has a bearer token after the
+  request. Signing in during the 30 days answers 409 `account_deletion_requested`
+  with a 10 minute single-use `cancellation_ticket`, which
+  `POST /auth/cancel-deletion {ticket}` redeems for a new session, as reactivation
+  does. Afterwards signing in is the generic 401.
+- Others see such a person as deactivated (same flag, same `user_deactivated`), and
+  cannot tell the two apart. The database also refuses any new debt or settlement
+  with them, so nobody is left owing a "Deleted user".
+- After the 30 days an hourly job anonymises the account: the name becomes "Deleted
+  user"; email, phone, password, linked sign-ins, sessions, devices, payment
+  accounts, notifications and preferences are erased, and their address on
+  invitations is replaced. An account with an open balance is held back and tried
+  again on every pass; nothing is written off automatically.
+- Kept: everything in the ledger, memberships, comments and attachments. Audit
+  events are not rewritten, so their summaries keep the name as it was at the time,
+  as do other people's notifications until they are purged. Backups keep the data
+  until they expire. These belong in the legal review item 9 of 2026-12-21 asks for.
+- `qrza_janitor` now also deletes from the personal tables above and updates `users`
+  and the two invitation tables, through `app.anonymize_account` only.
+
+## 2026-12-25: Notice when a refresh token is reused
+
+- Reuse still ends the whole session family. The person now also gets a mandatory
+  `security` notification saying a device was signed out and what to do; it names
+  no device or address.

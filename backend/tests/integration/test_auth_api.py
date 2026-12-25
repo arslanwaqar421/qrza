@@ -261,17 +261,24 @@ async def test_inactive_users_cannot_log_in_or_use_tokens(
 ) -> None:
     email = new_email()
     registered = await api.register(email)
-    await execute(
-        seed,
-        "UPDATE qrza.users SET status = :s WHERE id = :id",
-        s=status,
-        id=registered["user"]["id"],
-    )
+    async with seed.begin() as conn:
+        if status == "anonymized":  # only the erasing job makes one (0056)
+            await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        await conn.execute(
+            text("UPDATE qrza.users SET status = :s WHERE id = :id"),
+            {"s": status, "id": registered["user"]["id"]},
+        )
     refused = await api.login(email)
-    if status == "deactivated":
-        # The right password of a deactivated account starts reactivation instead.
+    if status != "anonymized":
+        # The right password starts reactivation, or cancelling the deletion, instead.
         assert refused.status_code == 409
-        assert refused.json()["code"] == "account_deactivated"
+        assert (
+            refused.json()["code"]
+            == {
+                "deactivated": "account_deactivated",
+                "deletion_requested": "account_deletion_requested",
+            }[status]
+        )
         wrong = await api.login(email, "not the password")
         assert comparable(wrong) == comparable(await api.login(new_email()))
     else:
@@ -401,6 +408,14 @@ async def test_reusing_a_rotated_token_revokes_the_family(api: Api, seed: AsyncE
         u=registered["user"]["id"],
     )
     assert reason == "reuse_detected"
+    # They are told why they were signed out, once.
+    await api.refresh(registered["refresh_token"])
+    notices = await scalar(
+        seed,
+        "SELECT array_agg(category || ': ' || title) FROM qrza.notifications WHERE user_id = :u",
+        u=registered["user"]["id"],
+    )
+    assert notices == ["security: We signed out one of your devices"]
 
 
 async def test_concurrent_refreshes_with_one_token_get_the_same_successor(

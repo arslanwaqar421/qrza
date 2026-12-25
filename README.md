@@ -161,6 +161,10 @@ Code lives in `backend/src/qrza`:
   30 days old, uploads still pending after their window, ready exports past
   their expiry (with their objects), and outbox events published over 3 days
   ago. It also marks pending invitations past their expiry `expired`.
+  The hourly `qrza.anonymize_accounts` task (`core/anonymize.py`, `scheduled`
+  queue) erases the personal data of accounts whose deletion was requested 30
+  days ago and that owe or are owed nothing. **It cannot be undone.** Watch for
+  `anonymize_held_back` and `anonymize_failed` in the worker's log.
 - `cli.py`: operational commands, for example `python -m qrza.cli bootstrap-storage`.
 
 Errors follow RFC 9457 Problem Details (`application/problem+json`) with a stable
@@ -185,7 +189,7 @@ QRZA_ENVIRONMENT=test QRZA_RUN_INTEGRATION=1 uv run pytest   # also integration 
 | `qrza_migrator` | Alembic | Logs in, then `SET ROLE qrza_owner` |
 | `qrza_app` | API and workers, through PgBouncer | `NOBYPASSRLS`; the API refuses to start as anything stronger |
 | `qrza_policy` | Owns the RLS helper functions (no login) | `BYPASSRLS`, read-only |
-| `qrza_janitor` | Owns the clean-up functions (no login) | `BYPASSRLS`; `DELETE` on four tables, nothing else |
+| `qrza_janitor` | Owns the clean-up and account-erasing functions (no login) | `BYPASSRLS`; `DELETE` on ten tables, column-level `UPDATE` on people and invitations; never the ledger |
 | `qrza_readonly` | Reports and ledger checks | `NOBYPASSRLS` |
 
 `python -m qrza.cli bootstrap-db` creates them with a superuser URL
