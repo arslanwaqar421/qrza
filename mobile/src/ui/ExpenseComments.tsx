@@ -20,9 +20,10 @@ import { formatAgo } from "../data/dates";
 import { cleanMultiline, reasonError } from "../data/textRules";
 import { Button } from "./Button";
 import { Notice } from "./Notice";
+import { TextButton } from "./TextButton";
 import { TextField } from "./TextField";
 import { Picture } from "./Picture";
-import { makeStyles, radius, space } from "./theme";
+import { makeStyles, space } from "./theme";
 
 type Props = {
   workspaceId: string;
@@ -220,7 +221,7 @@ export function ExpenseComments({
               maxLength={COMMENT_BODY_MAX * 2}
               editable={!busy}
             />
-            <View style={styles.actions}>
+            <View style={styles.buttons}>
               <Button title="Save" onPress={save} busy={busy} disabled={!!editProblem} />
               <Button
                 title="Cancel"
@@ -235,25 +236,23 @@ export function ExpenseComments({
             <Text style={styles.body}>{comment.body}</Text>
             <View style={styles.actions}>
               {!reply && !cannot ? (
-                <Button
+                <TextButton
                   title="Reply"
-                  variant="secondary"
                   onPress={() => setReplyTo(comment)}
                   disabled={busy}
                 />
               ) : null}
               {may.edit ? (
-                <Button
+                <TextButton
                   title="Edit"
-                  variant="secondary"
                   onPress={() => setEditing({ id: comment.id, text: comment.body ?? "" })}
                   disabled={busy}
                 />
               ) : null}
               {may.delete ? (
-                <Button
+                <TextButton
                   title="Delete"
-                  variant="danger"
+                  danger
                   onPress={() => confirmDelete(comment)}
                   disabled={busy}
                 />
@@ -310,9 +309,8 @@ export function ExpenseComments({
           {replyTo ? (
             <View style={styles.actions}>
               <Text style={styles.muted}>{`Replying to ${authorName(replyTo)}`}</Text>
-              <Button
+              <TextButton
                 title="Cancel reply"
-                variant="secondary"
                 onPress={() => setReplyTo(null)}
                 disabled={busy}
               />
@@ -342,21 +340,21 @@ export function ExpenseComments({
 
 const useStyles = makeStyles((colors) => ({
   section: { gap: space.xs },
-  heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
+  heading: { fontSize: 20, fontWeight: "700", color: colors.text, marginTop: space.md },
   muted: { fontSize: 15, color: colors.muted },
   over: { fontSize: 14, color: colors.danger },
   thread: { gap: space.xs },
   comment: {
     gap: space.xs,
     paddingVertical: 12,
-    paddingHorizontal: space.md,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
   },
   reply: { marginLeft: space.lg },
   who: { flexDirection: "row", alignItems: "center", gap: 8 },
   meta: { flex: 1, fontSize: 14, color: colors.muted },
   body: { fontSize: 15, color: colors.text },
-  actions: { gap: space.xs },
-  composer: { gap: space.xs, marginTop: space.xs },
+  actions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space.lg },
+  buttons: { gap: space.sm },
+  composer: { gap: space.sm, marginTop: space.sm },
 }));

@@ -108,6 +108,9 @@ export const palettes = {
 /** Behind a bank's or wallet's logo, in both settings: logos are drawn for white paper. */
 export const LOGO_PAPER = { background: "#FFFFFF", text: "#1C1A17" };
 
+/** The knob of a switch, in both settings. */
+export const KNOB = "#FFFFFF";
+
 /** Over the screen behind a sheet, in both settings. */
 export const SCRIM = "rgba(0, 0, 0, 0.45)";
 

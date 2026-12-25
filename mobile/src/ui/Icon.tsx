@@ -15,6 +15,8 @@ const SHAPES = {
   minus: ["M5 12h14"],
   back: ["M15 5l-7 7 7 7"],
   forward: ["M9 5l7 7-7 7"],
+  up: ["M5 15l7-7 7 7"],
+  down: ["M5 9l7 7 7-7"],
   close: ["M6 6l12 12M18 6L6 18"],
   more: [
     [5, 12, 1.2],
@@ -39,6 +41,18 @@ const SHAPES = {
   book: ["M12 6c-2-1.5-5-2-8-1.5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5v-13c-3-.5-6 0-8 1.5zM12 6v13"],
   key: [[8, 15, 4], "M11 12l8-8M16 7l3 3"],
   plane: ["M21 4L3 11l6 3 3 6z M9 14l12-10"],
+  wallet: ["M4 7h15a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a2 2 0 0 1 2-2h11v3", [16, 13.5, 1]],
+  lock: ["M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3"],
+  link: ["M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7L12 7M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7L12 17"],
+  phone: ["M7 3h10v18H7zM11 18h2"],
+  leave: ["M10 4H5v16h5M15 8l4 4-4 4M19 12H9"],
+  pause: ["M9 6v12M15 6v12"],
+  trash: ["M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"],
+  chart: ["M5 20V11M12 20V4M19 20v-6"],
+  settings: ["M4 8h9M19 8h1M4 16h1M11 16h9", [16, 8, 2.6], [8, 16, 2.6]],
+  history: ["M4 12a8 8 0 1 0 2.6-5.9L4 8.5M4 4v4.5h4.5M12 8v4.5l3 2"],
+  mail: ["M4 6h16v12H4zM4 7l8 6 8-6"],
+  swap: ["M4 9h15M15 5l4 4-4 4M20 15H5M9 11l-4 4 4 4"],
   receipt: ["M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"],
 } as const satisfies Record<string, readonly (string | readonly [number, number, number])[]>;
 

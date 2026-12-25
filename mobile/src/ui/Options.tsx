@@ -1,9 +1,10 @@
+import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import { Icon, type IconName } from "./Icon";
 import { makeStyles, useColors } from "./theme";
 
-type Option<T extends string> = { value: T; label: string; icon?: IconName };
+type Option<T extends string> = { value: T; label: string; icon?: IconName; leading?: ReactNode };
 
 /** Pick one of a list, a line each, with a tick on the one chosen. */
 export function Options<T extends string>({
@@ -35,6 +36,7 @@ export function Options<T extends string>({
             onPress={() => onChange(option.value)}
             style={({ pressed }) => [styles.line, pressed ? styles.pressed : null]}
           >
+            {option.leading}
             {option.icon ? <Icon name={option.icon} color={colors.primary} size={22} /> : null}
             <Text style={styles.label}>{option.label}</Text>
             {chosen ? <Icon name="check" color={colors.primary} size={22} weight={2.4} /> : null}
