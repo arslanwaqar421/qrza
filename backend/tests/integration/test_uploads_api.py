@@ -293,7 +293,7 @@ async def test_an_upload_is_requested_completed_checked_and_downloaded(
         (ask("text/html"), (415, "file_type_not_allowed")),
         (ask("IMAGE/PNG"), (415, "file_type_not_allowed")),
         (ask("image/png", 10 * 1024 * 1024 + 1), (413, "file_too_large")),
-        (ask(purpose="avatar"), (422, "validation_failed")),
+        (ask(purpose="passport"), (422, "validation_failed")),
         (ask(size=0), (422, "validation_failed")),
         (ask(size=-5), (422, "validation_failed")),
         (ask(size="100"), (422, "validation_failed")),

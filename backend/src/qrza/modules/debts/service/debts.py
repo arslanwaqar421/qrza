@@ -64,8 +64,8 @@ def _view(r: repo.DebtRow) -> DebtView:
         group_id=r.group_id,
         expense_id=r.expense_id,
         expense_title=r.expense_title,
-        debtor=Person(r.debtor_user_id, r.debtor_name),
-        creditor=Person(r.creditor_user_id, r.creditor_name),
+        debtor=Person(r.debtor_user_id, r.debtor_name, r.debtor_avatar_id),
+        creditor=Person(r.creditor_user_id, r.creditor_name, r.creditor_avatar_id),
         original=_money(r.original_amount, r.currency),
         current=_money(r.current_amount, r.currency),
         outstanding=_money(r.outstanding_amount, r.currency),
@@ -132,7 +132,10 @@ async def my_balances(scope: WorkspaceScope) -> MyBalances:
         # Every debt is in the workspace currency (it is locked once money moves);
         # a stray one would be dropped from the totals, so refuse instead.
         raise CurrencyMismatchError("a debt is not in the workspace currency")
-    people = [PersonNet(Person(r.user_id, r.display_name), _units(r.net, currency)) for r in rows]
+    people = [
+        PersonNet(Person(r.user_id, r.display_name, r.avatar_id), _units(r.net, currency))
+        for r in rows
+    ]
     owed = sum(p.net for p in people if p.net > 0)
     owing = -sum(p.net for p in people if p.net < 0)
     return MyBalances(

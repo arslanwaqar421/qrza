@@ -149,6 +149,7 @@ def _member(member: Member) -> MemberResponse:
         status=member.status,
         joined_at=member.joined_at,
         deactivated=member.deactivated,
+        avatar_id=member.avatar_id,
     )
 
 
@@ -207,7 +208,9 @@ async def directory(
     )
     return DirectoryResponse(
         data=[
-            DirectoryEntryResponse(id=m.user_id, display_name=m.display_name, role=m.role)
+            DirectoryEntryResponse(
+                id=m.user_id, display_name=m.display_name, role=m.role, avatar_id=m.avatar_id
+            )
             for m in found
         ],
         next_cursor=following,

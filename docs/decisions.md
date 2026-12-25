@@ -213,3 +213,31 @@ Arslan's answer on #155 (option 1): settle first, then cancel-only access.
 - Reuse still ends the whole session family. The person now also gets a mandatory
   `security` notification saying a device was signed out and what to do; it names
   no device or address.
+
+## 2026-12-25: Profile pictures, workspace logos and group images
+
+The specs could not be opened while this was built, so these follow the existing
+upload conventions. They are open to change.
+
+- They use the receipts' upload flow with three more purposes: `avatar`,
+  `workspace_logo` and `group_image`. A profile picture is uploaded in the person's
+  personal workspace, because it belongs to no organization.
+- `PUT` and `DELETE` on `/me/avatar`, `{ws}/logo` and `{ws}/groups/{id}/image` set and
+  remove one. The person, an Owner or Admin, and a group manager may do so.
+- Only one small WEBP (at most 384 pixels) is kept, never the original. Profile and
+  group pictures are cut to the centre square; logos stay whole.
+- `GET /pictures/{id}` sends the bytes and may be cached, as an id never changes its
+  picture. A profile picture is visible to people sharing a workspace or group with its
+  owner, a logo to members, a group image to participants (and through oversight).
+  Anyone else gets the same 404 as for an id that does not exist.
+- A picture nothing uses any more is deleted by the hourly clean-up, at the earliest a
+  day after it was uploaded. Deleting an account removes its picture.
+- Changing a logo or group image is audited; changing a profile picture is not, as it
+  concerns no workspace.
+
+## 2026-12-25: Bank and wallet logos
+
+- The apps carry the logo files themselves, by provider `code`. `logo_key` stays unused.
+- Only logos Wikimedia Commons lists as public domain are included (15 of 21, sources in
+  `admin/public/providers/SOURCES.md`). The other six show their short name until their
+  owners' artwork is cleared.

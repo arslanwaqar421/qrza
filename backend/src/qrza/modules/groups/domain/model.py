@@ -30,6 +30,7 @@ class Group:
     created_at: datetime
     updated_at: datetime
     is_manager: bool
+    image_id: uuid.UUID | None
 
     @property
     def archived(self) -> bool:
@@ -71,6 +72,7 @@ class Participant:
     status: str
     joined_at: datetime
     deactivated: bool = False
+    avatar_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)

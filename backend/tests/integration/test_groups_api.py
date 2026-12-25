@@ -420,6 +420,7 @@ async def test_participants_show_names_and_roles_but_no_emails(api: Api, team: T
         (str(team.viewer.id), "Viewer", "viewer"),
     }
     assert set(items[0]) == {
+        "avatar_id",
         "user_id",
         "display_name",
         "role",

@@ -14,7 +14,8 @@
    copies exactly that version of it to the file's own key (which only the
    server writes) and reads that copy's size, type and first bytes; if it is
    what was declared it marks the file ready, otherwise it deletes both
-   objects and marks the file quarantined.
+   objects and marks the file quarantined. A picture (``PICTURES``) is instead kept
+   only as one small WEBP at its ``picture_key``.
 4. ``download_url`` gives a 5-minute presigned GET for a ready file the caller
    can see; Owners and Admins may ask to look with oversight.
 
@@ -26,6 +27,7 @@ Pending rows whose upload window passed are deleted, with their objects under
 anything left under ``uploads/`` as well.
 """
 
+import hashlib
 import uuid
 from collections.abc import Callable
 from contextlib import suppress
@@ -57,19 +59,27 @@ from qrza.modules.attachments.domain.files import (
     CONTENT_TYPES,
     DOWNLOAD_URL_SECONDS,
     MAX_FILE_BYTES,
+    PICTURE_TYPE,
+    PICTURES,
     SIGNATURE_BYTES,
     UPLOAD_WINDOW_SECONDS,
     WORKSPACE_STORAGE_BYTES,
     StoredFacts,
     download_name,
     fits,
+    picture_key,
     upload_key,
     verdict,
 )
-from qrza.modules.attachments.domain.images import CleanImage, clean_image, thumbnail_key
+from qrza.modules.attachments.domain.images import (
+    CleanImage,
+    clean_image,
+    clean_picture,
+    thumbnail_key,
+)
 from qrza.modules.attachments.repo import files as repo
 from qrza.modules.groups.public import oversight_reading
-from qrza.modules.tenancy.public import WorkspaceScope
+from qrza.modules.tenancy.public import WorkspaceScope, get_workspace
 
 CHECK_TASK = "qrza.check_upload"
 CHECK_QUEUE = "files"
@@ -156,6 +166,10 @@ async def request_upload(
 ) -> Upload:
     if scope.role not in _UPLOADERS:
         raise UploadForbiddenError()
+    if purpose == "workspace_logo" and not scope.is_manager:
+        raise UploadForbiddenError()
+    if purpose == "avatar" and (await get_workspace(scope)).type != "personal":
+        raise UploadForbiddenError("upload a profile picture to your personal workspace")
     if content_type not in CONTENT_TYPES:
         raise FileTypeNotAllowedError()
     if size_bytes > MAX_FILE_BYTES:
@@ -209,7 +223,7 @@ async def download_url(
         group_id = await repo.group_of(scope.session, file_id) if row is not None else None
         if group_id is not None:
             read.about(group_id, "file", file_id)
-    if row is None:
+    if row is None or row.purpose in PICTURES:  # pictures are served by GET /pictures/{id}
         raise NoSuchFileError()
     if row.status != "ready":
         raise FileNotReadyError()
@@ -367,10 +381,15 @@ async def _inspect(
             # Re-encoding can grow a file; the clean copy is held to the file
             # limit here and to the workspace quota once its size is known.
             if not await _infected(scanner, row, data):
-                clean = await _decode_once(attempts, row, data, MAX_FILE_BYTES)
+                clean = await _decode_once(attempts, row, data)
         if clean is None:
             await _refuse(storage, source, target)
             return facts, None
+        if row.purpose in PICTURES:
+            shown_at = picture_key(row.id)
+            await _off_loop(lambda: storage.put(shown_at, clean.data, PICTURE_TYPE))
+            await _off_loop(lambda: storage.delete(target))
+            return replace(facts, size=len(clean.data)), clean.sha256
         content_type = row.content_type
         await _off_loop(lambda: storage.put(target, clean.data, content_type))
         await _off_loop(lambda: storage.put(thumbnail_key(target), clean.thumbnail, content_type))
@@ -396,18 +415,27 @@ async def _infected(scanner: Scanner | None, row: repo.FileRow, data: bytes) -> 
 
 
 async def _decode_once(
-    attempts: DecodeAttempts, row: repo.FileRow, data: bytes, limit: int
+    attempts: DecodeAttempts, row: repo.FileRow, data: bytes
 ) -> CleanImage | None:
-    """``clean_image``, unless an earlier check died decoding this file: then
+    """The clean copy, unless an earlier check died decoding this file: then
     None (quarantine), without decoding it again. The mark is cleared only once
     the decode returned, so a check stopped midway (time limit, lost worker)
     leaves it set."""
     if not await _off_loop(lambda: attempts.begin(row.id)):
         log.error("upload_check_died_decoding", file_id=str(row.id))
         return None
-    clean = await _off_loop(lambda: clean_image(data, row.content_type, limit))
+    clean = await _off_loop(lambda: _cleaned(row, data))
     await _off_loop(lambda: attempts.end(row.id))
     return clean
+
+
+def _cleaned(row: repo.FileRow, data: bytes) -> CleanImage | None:
+    if row.purpose not in PICTURES:
+        return clean_image(data, row.content_type, MAX_FILE_BYTES)
+    picture = clean_picture(data, row.content_type, crop=row.purpose != "workspace_logo")
+    if picture is None:
+        return None
+    return CleanImage(picture, thumbnail=b"", sha256=hashlib.sha256(picture).digest())
 
 
 async def _refuse(storage: ObjectStorage, source: str, target: str) -> None:

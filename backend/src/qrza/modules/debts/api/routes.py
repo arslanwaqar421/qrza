@@ -68,7 +68,9 @@ def _money(money: Money) -> MoneyResponse:
 
 
 def _person(person: Person) -> PersonResponse:
-    return PersonResponse(id=person.id, display_name=person.display_name)
+    return PersonResponse(
+        id=person.id, display_name=person.display_name, avatar_id=person.avatar_id
+    )
 
 
 def _fields(d: DebtView) -> dict[str, object]:

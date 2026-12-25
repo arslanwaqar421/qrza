@@ -65,6 +65,18 @@ PUBLIC_USER_COLUMNS = {"id", "display_name"}
 # RLS bypassed, so each answers only about the caller's own identity inside the
 # current workspace, unless the reason says otherwise.
 DEFINER_EXECUTE = {
+    "app.user_avatar": (
+        "The picture id beside a name: the caller's own, or that of someone who is or was in"
+        " the current workspace, which the caller must be in too; no other column."
+    ),
+    "app.can_see_picture": (
+        "GET /pictures/{id}, which names no workspace: whether the caller shares a workspace or"
+        " group with the person, workspace or group showing this picture; true or false."
+    ),
+    "app.purge_unused_pictures": (
+        "Clean-up: deletes only pictures of the current workspace that nothing has shown for a"
+        " day, and returns their ids."
+    ),
     "app.member_role": "Policies: the caller's own role in a workspace.",
     "app.workspace_is_unclaimed": "Policies: a workspace the caller made that nobody joined yet.",
     "app.shares_current_workspace": "users_select: both are members of the current workspace.",
@@ -247,6 +259,9 @@ DEFINER_EXECUTE = {
 }
 # Reports have no user and never sign anyone in.
 NOT_FOR_REPORTS = {
+    "app.user_avatar",
+    "app.can_see_picture",
+    "app.purge_unused_pictures",
     "app.is_active_member",
     "app.workspace_file_bytes",
     "app.group_lacks_manager",
@@ -490,6 +505,7 @@ async def test_app_roles_cannot_bypass_rls(seed: AsyncEngine, role: str) -> None
 # The clean-up functions (migration 0046) belong to qrza_janitor, the one role that
 # deletes; every other SECURITY DEFINER function to qrza_policy, which only reads.
 JANITOR_FUNCTIONS = {
+    "app.purge_unused_pictures(integer)",
     "app.purge_read_notifications(integer)",
     "app.purge_abandoned_uploads(integer)",
     "app.purge_expired_exports(integer)",

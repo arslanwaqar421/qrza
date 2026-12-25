@@ -30,8 +30,10 @@ class DebtRow:
     expense_title: str | None
     debtor_user_id: uuid.UUID
     debtor_name: str | None
+    debtor_avatar_id: uuid.UUID | None
     creditor_user_id: uuid.UUID
     creditor_name: str | None
+    creditor_avatar_id: uuid.UUID | None
     currency: str
     original_amount: Decimal
     current_amount: Decimal
@@ -65,6 +67,7 @@ class SettlementRow:
 class PersonNetRow:
     user_id: uuid.UUID
     display_name: str | None
+    avatar_id: uuid.UUID | None
     currency: str
     net: Decimal
 
@@ -72,7 +75,9 @@ class PersonNetRow:
 _SELECT = (
     "SELECT d.id, d.group_id, d.expense_id, e.title AS expense_title,"
     " d.debtor_user_id, ud.display_name AS debtor_name,"
-    " d.creditor_user_id, uc.display_name AS creditor_name, d.currency,"
+    " app.user_avatar(d.debtor_user_id) AS debtor_avatar_id,"
+    " d.creditor_user_id, uc.display_name AS creditor_name,"
+    " app.user_avatar(d.creditor_user_id) AS creditor_avatar_id, d.currency,"
     " d.original_amount, d.current_amount, d.outstanding_amount, d.status,"
     " d.created_at, d.settled_at"
     " FROM debts d"
@@ -107,8 +112,10 @@ def _row(r: Any) -> DebtRow:
         expense_title=r.expense_title,
         debtor_user_id=r.debtor_user_id,
         debtor_name=r.debtor_name,
+        debtor_avatar_id=r.debtor_avatar_id,
         creditor_user_id=r.creditor_user_id,
         creditor_name=r.creditor_name,
+        creditor_avatar_id=r.creditor_avatar_id,
         currency=str(r.currency),
         original_amount=r.original_amount,
         current_amount=r.current_amount,
@@ -203,7 +210,8 @@ async def my_totals(session: AsyncSession) -> list[PersonNetRow]:
     positive when that person owes the caller."""
     rows = await session.execute(
         text(
-            "SELECT x.user_id, u.display_name, x.currency, sum(x.delta) AS net FROM ("
+            "SELECT x.user_id, u.display_name, app.user_avatar(x.user_id) AS avatar_id,"
+            " x.currency, sum(x.delta) AS net FROM ("
             "  SELECT d.debtor_user_id AS user_id, d.currency, d.outstanding_amount AS delta"
             "    FROM debts d WHERE d.workspace_id = app.current_workspace()"
             "    AND d.creditor_user_id = app.current_user_id()"
@@ -218,7 +226,9 @@ async def my_totals(session: AsyncSession) -> list[PersonNetRow]:
             " ORDER BY x.user_id"
         )
     )
-    return [PersonNetRow(r.user_id, r.display_name, str(r.currency), r.net) for r in rows]
+    return [
+        PersonNetRow(r.user_id, r.display_name, r.avatar_id, str(r.currency), r.net) for r in rows
+    ]
 
 
 async def write_off(session: AsyncSession, debt_id: uuid.UUID, outstanding: Decimal) -> None:

@@ -85,6 +85,7 @@ class GroupResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     is_manager: bool
+    image_id: uuid.UUID | None  # GET /pictures/{image_id}
 
 
 class GroupListResponse(BaseModel):
@@ -106,6 +107,7 @@ class ParticipantResponse(BaseModel):
     status: Literal["active", "left", "removed"]
     joined_at: datetime
     deactivated: bool
+    avatar_id: uuid.UUID | None  # GET /pictures/{avatar_id}
 
 
 class ParticipantListResponse(BaseModel):
