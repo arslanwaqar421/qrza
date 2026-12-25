@@ -11,6 +11,7 @@ import {
   type Expense,
   getExpense,
   getExpenseHistory,
+  GUESTS_CANT_CHANGE,
   isOpenDebt,
   REASON_MAX,
   REVISION_KIND_LABELS,
@@ -21,6 +22,7 @@ import {
 } from "../../../../../../../../api/expenses";
 import { loadGroupWithWorkspace } from "../../../../../../../../api/groups";
 import { listParticipants } from "../../../../../../../../api/participants";
+import { isGuest } from "../../../../../../../../api/sharedGroups";
 import { useSession } from "../../../../../../../../auth/useSession";
 import { formatDay, formatMoment } from "../../../../../../../../data/dates";
 import { myNetText } from "../../../../../../../../data/expenseText";
@@ -108,6 +110,15 @@ export default function ExpenseScreen() {
       data.workspace.status === "active",
       data.group.status === "active",
     );
+
+  // A guest who added the expense is told why there is no Edit here.
+  const guestsOwn =
+    !!data &&
+    isGuest(data.workspace) &&
+    data.workspace.status === "active" &&
+    data.group.status === "active" &&
+    expense?.status === "active" &&
+    expense.created_by.id === myId;
 
   // Either person on a debt may record a payment against it, but not a Viewer,
   // and not once the workspace or group is archived. The server still decides.
@@ -363,7 +374,8 @@ export default function ExpenseScreen() {
                 />
               </View>
             ) : null}
-            {!reversible && expense.status === "active" && expense.has_completed_settlements ? (
+            {guestsOwn ? <Text style={styles.muted}>{GUESTS_CANT_CHANGE}</Text> : null}
+            {!guestsOwn && !reversible && expense.status === "active" && expense.has_completed_settlements ? (
               <Text style={styles.muted}>
                 {"Money has already been settled against this expense, so it can't be edited or reversed."}
               </Text>

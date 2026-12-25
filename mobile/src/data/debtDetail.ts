@@ -7,7 +7,7 @@
 import type { DebtDetail, DebtStatus, LedgerEntry } from "../api/debts";
 import type { PersonRef } from "../api/expenses";
 import type { SettlementChange, SettlementStatus } from "../api/settlements";
-import type { Role } from "../api/workspaces";
+import type { GroupWorkspace } from "../api/workspaces";
 import { minorUnits } from "./settleUp";
 
 const ZERO = BigInt(0);
@@ -86,7 +86,7 @@ export type WriteOff =
  * for an answer. A group that couldn't be read is left to the server.
  */
 export function writeOffState(
-  workspace: { status: string; role: Role },
+  workspace: { status: string; role: GroupWorkspace["role"] },
   debt: Pick<DebtDetail, "debtor" | "status" | "outstanding" | "settlements">,
   me: string | null,
   group: { status: string } | null = null,

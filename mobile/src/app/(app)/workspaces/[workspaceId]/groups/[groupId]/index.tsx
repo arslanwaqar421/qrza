@@ -32,6 +32,7 @@ import {
   METHOD_LABELS,
   STATUS_LABELS,
 } from "../../../../../../api/settlements";
+import { isGuest } from "../../../../../../api/sharedGroups";
 import { useSession } from "../../../../../../auth/useSession";
 import { formatDay, formatMoment } from "../../../../../../data/dates";
 import { myNetText } from "../../../../../../data/expenseText";
@@ -82,10 +83,13 @@ export default function GroupHome() {
   );
   const people = useQuery(loadPeople);
 
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: string; message: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const inFlight = useRef(false);
 
+  // A guest has only the group: no reports, no recurring expenses and no
+  // workspace to go back to.
+  const guest = !!workspace && isGuest(workspace);
   const manageable = !!workspace && !!group && canManageGroup(workspace, group);
   const restorable = !!workspace && !!group && canRestoreGroup(workspace, group);
   const writable = workspace?.status === "active" && group?.status === "active";
@@ -113,7 +117,7 @@ export default function GroupHome() {
       after();
     } catch (error) {
       const message = messageFor(error);
-      setNotice(message);
+      setNotice({ kind, message });
       AccessibilityInfo.announceForAccessibility(message);
     } finally {
       inFlight.current = false;
@@ -156,7 +160,9 @@ export default function GroupHome() {
               "leave",
               () => leaveGroup(workspaceId, groupId),
               () =>
-                router.dismissTo({ pathname: "/workspaces/[workspaceId]", params: { workspaceId } }),
+                guest
+                  ? router.dismissTo("/")
+                  : router.dismissTo({ pathname: "/workspaces/[workspaceId]", params: { workspaceId } }),
             ),
         },
       ],
@@ -188,7 +194,7 @@ export default function GroupHome() {
                 <Text style={styles.archived}>Archived: read only</Text>
               ) : null}
             </View>
-            <Notice message={notice} />
+            <Notice message={notice && notice.kind !== "leave" ? notice.message : null} />
             {restorable ? (
               <Button
                 title="Restore group"
@@ -219,26 +225,30 @@ export default function GroupHome() {
                 })
               }
             />
-            <Button
-              title="Report"
-              variant="secondary"
-              onPress={() =>
-                router.push({
-                  pathname: "/workspaces/[workspaceId]/groups/[groupId]/report",
-                  params: { workspaceId: workspace.id, groupId: group.id },
-                })
-              }
-            />
-            <Button
-              title="Recurring"
-              variant="secondary"
-              onPress={() =>
-                router.push({
-                  pathname: "/workspaces/[workspaceId]/groups/[groupId]/recurring",
-                  params: { workspaceId: workspace.id, groupId: group.id },
-                })
-              }
-            />
+            {guest ? null : (
+              <>
+                <Button
+                  title="Report"
+                  variant="secondary"
+                  onPress={() =>
+                    router.push({
+                      pathname: "/workspaces/[workspaceId]/groups/[groupId]/report",
+                      params: { workspaceId: workspace.id, groupId: group.id },
+                    })
+                  }
+                />
+                <Button
+                  title="Recurring"
+                  variant="secondary"
+                  onPress={() =>
+                    router.push({
+                      pathname: "/workspaces/[workspaceId]/groups/[groupId]/recurring",
+                      params: { workspaceId: workspace.id, groupId: group.id },
+                    })
+                  }
+                />
+              </>
+            )}
             <GroupExpenses
               workspaceId={workspaceId}
               groupId={groupId}
@@ -342,6 +352,8 @@ export default function GroupHome() {
             ) : null}
             {writable ? (
               <View style={styles.danger}>
+                {/* Leaving is at the end of a long screen: say why it failed here. */}
+                <Notice message={notice?.kind === "leave" ? notice.message : null} />
                 <Button
                   title="Leave group"
                   variant="danger"

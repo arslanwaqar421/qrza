@@ -80,6 +80,7 @@ function serve(workspaces: Workspace[], extra?: Handler) {
         next_cursor: null,
       };
     }
+    if (path === "/me/shared-groups") return { data: [], next_cursor: null };
     if (path === "/me/active-workspace" && options.method === "PUT") return null;
     const match = /^\/workspaces\/([^/]+)$/.exec(path);
     if (match && !options.method) {

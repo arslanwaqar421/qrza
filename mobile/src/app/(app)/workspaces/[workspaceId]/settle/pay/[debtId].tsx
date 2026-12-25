@@ -15,7 +15,7 @@ import {
   type Settlement,
   type SettlementMethod,
 } from "../../../../../../api/settlements";
-import { getWorkspace } from "../../../../../../api/workspaces";
+import { getGroupWorkspace } from "../../../../../../api/sharedGroups";
 import { useSession } from "../../../../../../auth/useSession";
 import { formatMinor } from "../../../../../../data/expenseForm";
 import { newIdempotencyKey } from "../../../../../../data/idempotency";
@@ -88,7 +88,7 @@ export default function RecordPayment() {
   const load = useCallback(
     async (signal: AbortSignal) => {
       const [workspace, debt] = await Promise.all([
-        getWorkspace(workspaceId, signal),
+        getGroupWorkspace(workspaceId, signal),
         getDebt(workspaceId, debtId, signal),
       ]);
       // The group says whether it's archived. A group that can't be read is

@@ -5,11 +5,13 @@ import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
 import { messageFor, SignedOutError } from "../../api/errors";
 import { unreadCount } from "../../api/notifications";
 import { finishOnboarding, listMyWorkspaces, type MyWorkspace, workspaceUnread } from "../../api/profile";
+import { listSharedGroups, type SharedGroup } from "../../api/sharedGroups";
 import { ROLE_LABELS } from "../../api/workspaces";
 import { unreadText } from "../../notifications/targets";
 import { session } from "../../auth/session";
 import { useSession } from "../../auth/useSession";
-import { useQuery } from "../../data/useQuery";
+import { myStandingText } from "../../data/settleUp";
+import { type Query, useQuery } from "../../data/useQuery";
 import { useScreenFocus } from "../../data/useScreenFocus";
 import { Button } from "../../ui/Button";
 import { Loadable } from "../../ui/Loadable";
@@ -31,6 +33,7 @@ export default function Home() {
   const firstRun = !!user && user.onboarding_completed_at === null;
   const workspaces = useQuery(listMyWorkspaces);
   const items = workspaces.data ?? [];
+  const shared = useQuery(listSharedGroups);
   const unread = useQuery(unreadCount);
   const badge = unreadText(unread.data);
 
@@ -71,7 +74,10 @@ export default function Home() {
         loading={workspaces.loading}
         error={workspaces.error}
         hasData={workspaces.data !== undefined}
-        onRetry={workspaces.reload}
+        onRetry={() => {
+          workspaces.reload();
+          shared.reload();
+        }}
       >
         <View style={styles.list}>
           {items.length === 0 ? (
@@ -95,6 +101,8 @@ export default function Home() {
           )}
         </View>
       </Loadable>
+      {/* When both failed, one message and one way to try again are enough. */}
+      {workspaces.error && shared.error ? null : <SharedWithYou query={shared} />}
       <Button title="New workspace" onPress={() => router.push("/workspaces/new")} />
       <Button title="Join with a code" variant="secondary" onPress={() => router.push("/join")} />
     </Screen>
@@ -111,6 +119,50 @@ function workspaceSubtitle(workspace: MyWorkspace): string {
 
 function workspaceLabel(workspace: MyWorkspace): string {
   return `${workspace.name}, ${ROLE_LABELS[workspace.role]}, ${workspaceSubtitle(workspace)}`;
+}
+
+/**
+ * Groups the person was invited to on their own, without joining the workspace.
+ * Most people have none, so nothing shows until there is one, or until reading
+ * them failed, since these groups have no other way in.
+ */
+function SharedWithYou({ query }: { query: Query<SharedGroup[]> }) {
+  const router = useRouter();
+  if (!query.error && !query.data?.length) return null;
+  return (
+    <>
+      <Text style={styles.heading}>Shared with you</Text>
+      <Loadable
+        loading={query.loading}
+        error={query.error}
+        hasData={query.data !== undefined}
+        onRetry={query.reload}
+      >
+        <View style={styles.list}>
+          {(query.data ?? []).map((group) => {
+            const archived = group.group_status === "archived" || group.workspace_status === "archived";
+            const subtitle = `Shared by ${group.shared_by}${archived ? " · Archived" : ""}`;
+            const standing = myStandingText(group.net, group.currency);
+            return (
+              <Row
+                key={group.group_id}
+                title={group.group_name}
+                subtitle={subtitle}
+                detail={standing}
+                accessibilityLabel={`${group.group_name}, ${subtitle}, ${standing}`}
+                onPress={() =>
+                  router.push({
+                    pathname: "/workspaces/[workspaceId]/groups/[groupId]",
+                    params: { workspaceId: group.workspace_id, groupId: group.group_id },
+                  })
+                }
+              />
+            );
+          })}
+        </View>
+      </Loadable>
+    </>
+  );
 }
 
 /** The first-run welcome, until the person says they've seen it. */

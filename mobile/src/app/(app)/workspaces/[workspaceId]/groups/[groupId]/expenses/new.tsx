@@ -12,7 +12,8 @@ import {
 import { loadGroupWithWorkspace } from "../../../../../../../api/groups";
 import { listParticipants } from "../../../../../../../api/participants";
 import { createRecurring, type RecurringInput } from "../../../../../../../api/recurring";
-import { useSession }from "../../../../../../../auth/useSession";
+import { isGuest } from "../../../../../../../api/sharedGroups";
+import { useSession } from "../../../../../../../auth/useSession";
 import {
   type ExpenseForm,
   type FormContext,
@@ -147,7 +148,8 @@ export default function NewExpense() {
             notice={notice}
             setNotice={setNotice}
             onSave={save}
-            onSchedule={schedule}
+            // A guest can't reach recurring expenses, so none is offered.
+            onSchedule={isGuest(data.workspace) ? undefined : schedule}
           />
         ) : null}
       </Loadable>

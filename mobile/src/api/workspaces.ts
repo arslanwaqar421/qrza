@@ -24,6 +24,15 @@ export type Workspace = {
   currency_locked: boolean;
 };
 
+/**
+ * What a group's screens use of its workspace. "external" is a guest: someone in
+ * the group who isn't a member of the workspace (see sharedGroups.ts), and isn't told
+ * its type.
+ */
+export type GroupWorkspace = Pick<
+  Workspace,
+  "id" | "name" | "base_currency" | "settlement_policy" | "status"
+> & { type?: Workspace["type"]; role: Role | "external" };
 
 /** The API's supported currencies, Pakistani rupee first. */
 export const CURRENCIES = [

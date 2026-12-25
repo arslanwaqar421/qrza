@@ -8,6 +8,7 @@ import {
   acceptGroupInvitation,
   type GroupInvitationPreview,
   isPreview,
+  type JoinedGroup,
   previewGroupInvitation,
   rejectGroupInvitation,
 } from "../api/groupInvitations";
@@ -29,7 +30,10 @@ type Preview =
   | { status: "invalid" }
   | { status: "failed"; error: unknown };
 
-type Outcome = { kind: "joined"; groupName: string } | { kind: "declined" } | null;
+type Outcome =
+  | { kind: "joined"; groupName: string; group: JoinedGroup }
+ | { kind: "declined" }
+  | null;
 
 /** The account answering isn't the one the invitation was sent to. */
 const WRONG_ACCOUNT = "invitation_email_mismatch";
@@ -94,8 +98,8 @@ export default function GroupInvite() {
     setNeedsVerifying(false);
     try {
       if (kind === "accept") {
-        await acceptGroupInvitation(token);
-        setOutcome({ kind: "joined", groupName: preview.data.group_name });
+        const group = await acceptGroupInvitation(token);
+        setOutcome({ kind: "joined", groupName: preview.data.group_name, group });
         announce(`You joined ${preview.data.group_name}`);
       } else {
         await rejectGroupInvitation(token);
@@ -196,6 +200,15 @@ export default function GroupInvite() {
 
   const title = <Stack.Screen options={{ title: "Group invitation" }} />;
 
+  /** Home first, so going back from the group lands there. */
+  function openGroup(group: JoinedGroup) {
+    router.replace("/");
+    router.push({
+      pathname: "/workspaces/[workspaceId]/groups/[groupId]",
+      params: { workspaceId: group.workspace_id, groupId: group.group_id },
+    });
+  }
+
   if (outcome) {
     return (
       <Screen>
@@ -205,10 +218,14 @@ export default function GroupInvite() {
         </Text>
         {outcome.kind === "joined" ? (
           <Text style={styles.body}>
-            {"You're in the group now. Its members can add you to expenses."}
+            {"See what you owe, add expenses and settle up. You'll find the group on your home screen."}
           </Text>
         ) : null}
-        <Button title="Go to QRZA" onPress={() => router.replace("/")} />
+        {outcome.kind === "joined" ? (
+          <Button title="Open group" onPress={() => openGroup(outcome.group)} />
+        ) : (
+          <Button title="Go to QRZA" onPress={() => router.replace("/")} />
+        )}
       </Screen>
     );
   }

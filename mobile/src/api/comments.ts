@@ -6,7 +6,7 @@ import type { Group } from "./groups";
 import { segment } from "./http";
 import type { CursorPage } from "./paging";
 import type { Participant } from "./participants";
-import type { Workspace } from "./workspaces";
+import type { GroupWorkspace } from "./workspaces";
 
 /** The API's limit on a comment's body, in characters. */
 export const COMMENT_BODY_MAX = 2000;
@@ -81,7 +81,7 @@ export function deleteComment(workspaceId: string, commentId: string): Promise<v
 export function whyCantComment(
   expense: Pick<Expense, "status" | "created_by" | "payers" | "splits">,
   me: string | null,
-  workspace: Pick<Workspace, "status" | "role">,
+  workspace: Pick<GroupWorkspace, "status" | "role">,
   group: Pick<Group, "status">,
   participants: Pick<Participant, "user_id" | "role" | "status">[],
 ): string | null {
@@ -112,7 +112,7 @@ export function canChangeComment(
   comment: Pick<Comment, "author" | "deleted">,
   me: string | null,
   expense: Pick<Expense, "status">,
-  workspace: Pick<Workspace, "status">,
+  workspace: Pick<GroupWorkspace, "status">,
   group: Pick<Group, "status">,
 ): { edit: boolean; delete: boolean } {
   const none = { edit: false, delete: false };

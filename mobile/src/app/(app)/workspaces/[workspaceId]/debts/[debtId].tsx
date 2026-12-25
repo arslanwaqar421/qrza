@@ -6,7 +6,7 @@ import { type DebtDetail, getDebt, writeOffDebt } from "../../../../../api/debts
 import { AbortedError, ApiError, messageFor, SignedOutError } from "../../../../../api/errors";
 import { getGroup } from "../../../../../api/groups";
 import { METHOD_LABELS, STATUS_LABELS } from "../../../../../api/settlements";
-import { getWorkspace } from "../../../../../api/workspaces";
+import { getGroupWorkspace } from "../../../../../api/sharedGroups";
 import { useSession } from "../../../../../auth/useSession";
 import { formatMoment } from "../../../../../data/dates";
 import {
@@ -74,7 +74,7 @@ export default function DebtScreen() {
   const load = useCallback(
     async (signal: AbortSignal) => {
       const [workspace, debt] = await Promise.all([
-        getWorkspace(workspaceId, signal),
+        getGroupWorkspace(workspaceId, signal),
         getDebt(workspaceId, debtId, signal),
       ]);
       // The group gives its name and whether it's archived. One that can't be

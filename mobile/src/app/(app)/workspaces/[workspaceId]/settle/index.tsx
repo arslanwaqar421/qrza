@@ -5,7 +5,7 @@ import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
 import { type DebtView, isPayable, listMyOpenDebts, myBalances } from "../../../../../api/debts";
 import { ApiError, messageFor } from "../../../../../api/errors";
 import type { PersonRef } from "../../../../../api/expenses";
-import { listGroups } from "../../../../../api/groups";
+import { listGroupNames } from "../../../../../api/groups";
 import {
   cancelSettlement,
   confirmSettlement,
@@ -15,7 +15,7 @@ import {
   rejectSettlement,
   type Settlement,
 } from "../../../../../api/settlements";
-import { getWorkspace } from "../../../../../api/workspaces";
+import { getGroupWorkspace } from "../../../../../api/sharedGroups";
 import { useSession } from "../../../../../auth/useSession";
 import { formatMoment } from "../../../../../data/dates";
 import { direction, formatAmount } from "../../../../../data/money";
@@ -71,7 +71,7 @@ export default function SettleUp() {
   const groupId = params.groupId || undefined;
 
   const loadWorkspace = useCallback(
-    (signal: AbortSignal) => getWorkspace(workspaceId, signal),
+    (signal: AbortSignal) => getGroupWorkspace(workspaceId, signal),
     [workspaceId],
   );
   const query = useQuery(loadWorkspace);
@@ -89,7 +89,7 @@ export default function SettleUp() {
     async (signal: AbortSignal) => {
       const [debts, groups] = await Promise.all([
         listMyOpenDebts(workspaceId, signal, groupId ? { group_id: groupId } : {}),
-        listGroups(workspaceId, signal),
+        listGroupNames(workspaceId, signal),
       ]);
       return {
         debts: debts.filter((debt) => stillOwed(debt) && (!groupId || debt.group_id === groupId)),
