@@ -26,18 +26,18 @@ type Picked = {
 
 const LIGHT: Picked = {
   background: "#FFFFFF",
-  text: "#10182B",
-  button: "#2450E0",
-  owed: "#2450E0",
-  owe: "#B84A00",
+  text: "#1C1A17",
+  button: "#C2410C",
+  owed: "#1D6A96",
+  owe: "#8C2F6B",
 };
 
 const DARK: Picked = {
-  background: "#0D1220",
-  text: "#EEF2FB",
-  button: "#7FA2FF",
-  owed: "#7FA2FF",
-  owe: "#FFAB73",
+  background: "#14110F",
+  text: "#F7F2ED",
+  button: "#FF9A5C",
+  owed: "#7CC0EA",
+  owe: "#F19BC8",
 };
 
 const READABLE = 4.5;
@@ -106,7 +106,7 @@ export const palettes = {
 };
 
 /** Behind a bank's or wallet's logo, in both settings: logos are drawn for white paper. */
-export const LOGO_PAPER = { background: "#FFFFFF", text: "#10182B" };
+export const LOGO_PAPER = { background: "#FFFFFF", text: "#1C1A17" };
 
 /** Over the screen behind a sheet, in both settings. */
 export const SCRIM = "rgba(0, 0, 0, 0.45)";
