@@ -1,6 +1,7 @@
 import { Pressable, ScrollView, Text, View } from "react-native";
 
 import { formatShort } from "../data/money";
+import { shortNames } from "../data/names";
 import { minorUnits } from "../data/settleUp";
 import { initials, Picture } from "./Picture";
 import { makeStyles, useColors } from "./theme";
@@ -37,10 +38,12 @@ export function SplitPeople({ people, tones, currency, disabled, onToggle }: Pro
   const known = sharing.every((person) => person.share !== undefined);
   const part = (person: SplitPerson) =>
     known ? Number(minorUnits(person.share ?? "", currency) ?? 1) : 1;
+  const short = shortNames(people.map((person) => person.name));
   const faces = people.map((person) => (
     <Face
       key={person.id}
       person={person}
+      short={short(person.name)}
       tone={tones.get(person.id) ?? 1}
       currency={currency}
       disabled={disabled}
@@ -83,6 +86,7 @@ export function SplitPeople({ people, tones, currency, disabled, onToggle }: Pro
 
 function Face({
   person,
+  short,
   tone,
   currency,
   disabled,
@@ -90,6 +94,7 @@ function Face({
   onPress,
 }: {
   person: SplitPerson;
+  short: string;
   tone: number;
   currency: string;
   disabled: boolean;
@@ -126,7 +131,7 @@ function Face({
         </View>
       )}
       <Text style={styles.name} numberOfLines={1}>
-        {name === "You" ? name : name.split(" ")[0]}
+        {short}
       </Text>
       <Text
         style={problem ? styles.problem : styles.share}

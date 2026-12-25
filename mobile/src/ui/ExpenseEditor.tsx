@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Keyboard, Pressable, Text, TextInput, View } from "react-native";
+import {
+  AccessibilityInfo,
+  Keyboard,
+  Pressable,
+  type ScrollViewInstance,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 
 import type { Category } from "../api/categories";
 import { AbortedError, messageFor } from "../api/errors";
@@ -32,6 +40,7 @@ import {
   recurringInputOf,
 } from "../data/expenseForm";
 import { pressKey } from "../data/keypad";
+import { shortNames } from "../data/names";
 import { pickImage, type PickSource } from "../data/pickImage";
 import { useSplitPreview } from "../data/useSplitPreview";
 import { AmountField } from "./AmountField";
@@ -58,7 +67,7 @@ const SPLIT_METHODS = [
 
 const SPLIT_CHIPS: Record<SplitMethod, string> = {
   equal: "Split equally",
-  exact: "Exact amounts",
+  exact: "By amount",
   percentage: "By percent",
   shares: "By shares",
 };
@@ -146,6 +155,8 @@ export function ExpenseEditor(props: Props) {
   const [saving, setSaving] = useState(false);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [titleFocused, setTitleFocused] = useState(false);
+  const scroller = useRef<ScrollViewInstance>(null);
+  const chipsTop = useRef(0);
   const inFlight = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -154,6 +165,14 @@ export function ExpenseEditor(props: Props) {
       mounted.current = false;
     };
   }, []);
+
+  // What a chip opens is brought up under the chips; closing it goes back to the amount.
+  useEffect(() => {
+    const y = panel ? chipsTop.current - space.sm : 0;
+    // Once what it opened has its size.
+    const timer = setTimeout(() => scroller.current?.scrollTo({ y, animated: true }), 50);
+    return () => clearTimeout(timer);
+  }, [panel, form.payerMode, form.splitMethod, form.dateChoice, form.repeat]);
 
   const { currency, me, active, people, today } = context;
   const checked = checkExpenseForm(form, context, { withReason: editing, keepOrder: editing });
@@ -232,7 +251,7 @@ export function ExpenseEditor(props: Props) {
   }
 
   const chips: { id: Panel; name: string; text: string; wrong: boolean }[] = [
-    { id: "paid", name: "Paid by", text: paidText(form, nameOf), wrong: hasPayerError(errors) },
+    { id: "paid", name: "Paid by", text: paidText(form, nameOf, shortNames(people.map(nameOf))), wrong: hasPayerError(errors) },
     {
       id: "split",
       name: "Split",
@@ -258,6 +277,7 @@ export function ExpenseEditor(props: Props) {
 
   return (
     <Screen
+      scroller={scroller}
       top={<EditorHeader title={props.title} place={props.place} />}
       bottom={
         <View style={styles.bottom}>
@@ -330,7 +350,12 @@ export function ExpenseEditor(props: Props) {
         <FieldError key={id} message={`${nameOf(id)}: ${splitErrors?.splitPeople[id] ?? ""}`} />
       ))}
       {method === "equal" ? <FieldError message={errors?.split} /> : null}
-      <View style={styles.chips}>
+      <View
+        style={styles.chips}
+        onLayout={(event) => {
+          chipsTop.current = event.nativeEvent.layout.y;
+        }}
+      >
         {chips.map(({ id, name, text, wrong }) => {
           const on = panel === id || (id === "more" && !!panel && UNDER_MORE.includes(panel));
           return (
@@ -383,10 +408,14 @@ function panelWith(errors: FormErrors, form: ExpenseForm): Panel | null {
   return errors.reason ? "reason" : null;
 }
 
-function paidText(form: ExpenseForm, nameOf: (userId: string) => string): string {
+function paidText(
+  form: ExpenseForm,
+  nameOf: (userId: string) => string,
+  short: (name: string) => string,
+): string {
   if (form.payerMode === "me") return "You paid";
   if (form.payerMode === "several") return "Several paid";
-  return form.otherPayer ? `${nameOf(form.otherPayer).split(" ")[0]} paid` : "Who paid?";
+  return form.otherPayer ? `${short(nameOf(form.otherPayer))} paid` : "Who paid?";
 }
 
 function dateText(form: ExpenseForm, today: string): string {
@@ -868,13 +897,13 @@ const useStyles = makeStyles((colors) => ({
     color: colors.text,
   },
   wrong: { borderColor: colors.danger },
-  chips: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
+  chips: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   chip: {
     flexGrow: 1,
     minHeight: 44,
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: 15,

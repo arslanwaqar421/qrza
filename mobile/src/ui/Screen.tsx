@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { KeyboardAvoidingView, Platform, RefreshControl, ScrollView } from "react-native";
+import type { ReactNode, Ref } from "react";
+import { KeyboardAvoidingView, Platform, RefreshControl, ScrollView, type ScrollViewInstance } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { makeStyles, space } from "./theme";
@@ -12,6 +12,7 @@ export function Screen({
   tab = false,
   top,
   bottom,
+  scroller,
 }: {
   children: ReactNode;
   /** Adds pull-to-refresh. */
@@ -22,6 +23,8 @@ export function Screen({
   /** Kept above and below what scrolls. */
   top?: ReactNode;
   bottom?: ReactNode;
+  /** To move what scrolls. */
+  scroller?: Ref<ScrollViewInstance>;
 }) {
   const styles = useStyles();
   return (
@@ -35,6 +38,7 @@ export function Screen({
       >
         {top}
         <ScrollView
+          ref={scroller}
           style={styles.flex}
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"

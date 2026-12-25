@@ -8,6 +8,7 @@ import { unreadCount } from "../../../api/notifications";
 import { finishOnboarding } from "../../../api/profile";
 import { session } from "../../../auth/session";
 import { useSession } from "../../../auth/useSession";
+import { firstName } from "../../../data/names";
 import { useQuery } from "../../../data/useQuery";
 import { useScreenFocus } from "../../../data/useScreenFocus";
 import { unreadText } from "../../../notifications/targets";
@@ -121,7 +122,7 @@ function Greeting({
   return (
     <View style={styles.greeting}>
       <Picture name={name} id={avatarId} kind="person" size={40} tone={colors.people[0]} />
-      <Text style={styles.salaam} numberOfLines={1}>{`Salaam, ${name}`}</Text>
+      <Text style={styles.salaam} numberOfLines={1}>{`Salaam, ${firstName(name)}`}</Text>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={unread ? `Notifications, ${unread} unread` : "Notifications"}

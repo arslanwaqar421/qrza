@@ -61,7 +61,7 @@ export function MoneyRow({
         <Text style={styles.title} numberOfLines={2}>
           {title}
         </Text>
-        <Text style={styles.subtitle} numberOfLines={1}>
+        <Text style={styles.subtitle} numberOfLines={2}>
           {subtitle}
         </Text>
       </View>

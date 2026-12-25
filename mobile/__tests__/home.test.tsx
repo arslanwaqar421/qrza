@@ -125,7 +125,7 @@ describe("home", () => {
     expect(screen.getByLabelText("Owed to you PKR 18,300")).toBeOnTheScreen();
     expect(screen.getByLabelText("You owe PKR 6,750")).toBeOnTheScreen();
     expect(screen.getByText("You owe USD 20.50")).toBeOnTheScreen();
-    expect(screen.getByText("Salaam, Bilal Ahmed")).toBeOnTheScreen();
+    expect(screen.getByText("Salaam, Bilal")).toBeOnTheScreen();
     expect(await screen.findByLabelText("Notifications, 3 unread")).toBeOnTheScreen();
   });
 

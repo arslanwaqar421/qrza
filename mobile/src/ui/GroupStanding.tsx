@@ -2,6 +2,7 @@ import { Pressable, Text, View } from "react-native";
 
 import type { PersonNet } from "../api/debts";
 import { direction, formatShort, magnitude } from "../data/money";
+import { shortNames } from "../data/names";
 import { minorUnits } from "../data/settleUp";
 import { BigAmount } from "./BigAmount";
 import { Button } from "./Button";
@@ -52,6 +53,7 @@ export function GroupStanding(props: Props) {
   const net = picked?.net ?? props.net;
   const shown = people.slice(0, SHOWN);
   const more = people.length - shown.length;
+  const short = shortNames(shown.map(nameOf));
   return (
     <View style={styles.box}>
       <View accessibilityLiveRegion="polite">
@@ -67,6 +69,7 @@ export function GroupStanding(props: Props) {
               <Part
                 key={item.person.id}
                 item={item}
+                short={short(nameOf(item))}
                 currency={currency}
                 tone={tones.get(item.person.id) ?? 1}
                 first={index === 0}
@@ -102,6 +105,7 @@ function actionFor(picked: PersonNet | null): string {
 
 function Part({
   item,
+  short,
   currency,
   tone,
   first,
@@ -110,6 +114,8 @@ function Part({
   onPress,
 }: {
   item: PersonNet;
+  /** Their name where there is room for one word. */
+  short: string;
   currency: string;
   tone: number;
   first: boolean;
@@ -141,7 +147,7 @@ function Part({
         ]}
       >
         <Text style={[styles.name, { color: ink }]} numberOfLines={1}>
-          {name.split(" ")[0]}
+          {short}
         </Text>
       </View>
       <Text style={styles.word}>{owed ? "owes you" : "you owe"}</Text>
