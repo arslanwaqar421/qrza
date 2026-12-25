@@ -268,6 +268,8 @@ def _summary_fields(e: ExpenseSummary) -> dict[str, object]:
         "revision_no": e.revision_no,
         "version": e.version,
         "created_by": _person(e.created_by),
+        "paid_by": _person(e.paid_by) if e.paid_by is not None else None,
+        "payer_count": e.payer_count,
         "my_share": _text(e.my_share),
         "my_net": _signed(e.my_net, e.amount.currency),
         "created_at": e.created_at,

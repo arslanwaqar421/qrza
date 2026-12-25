@@ -96,6 +96,8 @@ def _summary(row: reads.SummaryRow) -> ExpenseSummary:
         revision_no=row.revision_no,
         version=row.version,
         created_by=Person(row.created_by, row.created_by_name),
+        paid_by=Person(row.payer_id, row.payer_name) if row.payer_id is not None else None,
+        payer_count=row.payer_count,
         my_share=share,
         my_net=paid.minor_units - share.minor_units,
         created_at=row.created_at,
