@@ -6,6 +6,7 @@ import { ErrorText } from "@/components/error-text";
 import { PictureEditor } from "@/components/picture";
 import { api } from "@/lib/client/api";
 import { CURRENCIES } from "@/lib/client/currencies";
+import { dialogs } from "@/lib/client/dialogs";
 import { logoPath, setLogo } from "@/lib/client/files";
 import {
   canArchiveWorkspace,
@@ -30,7 +31,8 @@ export default function WorkspaceSettingsPage() {
   const { workspace, reload } = useWorkspace();
   const editable = canEditWorkspace(workspace);
   return (
-    <section className="stack">
+    <section className="stack wide form">
+      <h1>Settings</h1>
       {editable ? (
         <>
           <PictureEditor
@@ -214,9 +216,14 @@ function OversightSwitch({ workspace, onChanged }: { workspace: Workspace; onCha
   const on = workspace.oversight_enabled;
 
   async function toggle() {
-    if (!on && !window.confirm("Turn oversight on? Owners and Admins will be able to read every group in this workspace.")) {
-      return;
-    }
+    const sure =
+      on ||
+      (await dialogs.confirm({
+        title: "Turn oversight on?",
+        text: "Owners and Admins will be able to read every group in this workspace.",
+        action: "Turn on",
+      }));
+    if (!sure) return;
     setBusy(true);
     setError(null);
     try {
@@ -234,7 +241,7 @@ function OversightSwitch({ workspace, onChanged }: { workspace: Workspace; onCha
 
   return (
     <section className="stack card" aria-label="Oversight">
-      <h3>Oversight is {on ? "on" : "off"}</h3>
+      <h2>Oversight is {on ? "on" : "off"}</h2>
       <p>
         Oversight lets you and the workspace&apos;s Admins open every group here, including groups you don&apos;t
         take part in, to read its expenses, balances, debts and payments. Nothing can be changed through oversight.
@@ -271,7 +278,7 @@ function RestoreWorkspace({ workspace, onRestored }: { workspace: Workspace; onR
 
   return (
     <div className="stack card">
-      <h3>Restore this workspace</h3>
+      <h2>Restore this workspace</h2>
       <p className="muted">Members can make changes again once it is restored.</p>
       {error !== null && <ErrorText error={error} />}
       {confirming ? (
@@ -310,8 +317,8 @@ function ArchiveWorkspace({ workspace, onArchived }: { workspace: Workspace; onA
   }
 
   return (
-    <div className="stack card danger-zone">
-      <h3>Archive this workspace</h3>
+    <div className="stack card">
+      <h2>Archive this workspace</h2>
       <p className="muted">An archived workspace becomes read-only for everyone.</p>
       {error !== null && <ErrorText error={error} />}
       {confirming ? (

@@ -39,3 +39,33 @@ export function monthLabel(month: string): string {
   const name = match && MONTHS[Number(match[2]) - 1];
   return match && name ? `${name} ${match[1]}` : month;
 }
+
+export interface MonthAmount {
+  /** "2026-12" */
+  month: string;
+  amount: string;
+}
+
+/** The first month a chart of ``count`` months up to ``last`` ("2026-12") shows. */
+export function monthsBefore(last: string, count: number): string {
+  const [year, month] = last.split("-").map(Number);
+  const index = year * 12 + (month - 1) - (count - 1);
+  return `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, "0")}`;
+}
+
+/**
+ * A report's months for a chart: every month up to ``to``, with zero for those the
+ * report leaves out. It starts at the first month with anything in it, but shows at
+ * least ``atLeast`` months, as far back as ``from`` allows.
+ */
+export function chartMonths(rows: MonthAmount[], from: string, to: string, atLeast = 6): MonthAmount[] {
+  const amounts = new Map(rows.map((row) => [row.month, row.amount]));
+  const last = to.slice(0, 7);
+  const first = [monthsBefore(last, atLeast), ...amounts.keys()].sort()[0];
+  const start = first < from.slice(0, 7) ? from.slice(0, 7) : first;
+  const months: MonthAmount[] = [];
+  for (let month = last; month >= start; month = monthsBefore(month, 2)) {
+    months.unshift({ month, amount: amounts.get(month) ?? "0" });
+  }
+  return months;
+}

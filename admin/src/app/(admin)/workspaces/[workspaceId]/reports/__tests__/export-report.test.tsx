@@ -291,6 +291,7 @@ describe("on a report page", () => {
     await press("Export CSV");
     expect(calls.at(-1)?.body).toMatchObject({ filters: { from: "2025-12-25", to: "2026-12-24" } });
 
+    await press("Choose dates");
     fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-01-01" } });
     await press("Apply");
     await pass(10_000);

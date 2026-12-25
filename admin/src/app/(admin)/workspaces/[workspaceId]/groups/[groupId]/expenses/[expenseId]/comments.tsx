@@ -3,10 +3,12 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { Loading } from "@/components/loading";
 import { Picture } from "@/components/picture";
 import { ShowMore } from "@/components/show-more";
 import { api } from "@/lib/client/api";
 import { localDateTime } from "@/lib/client/dates";
+import { dialogs } from "@/lib/client/dialogs";
 import { useGroup } from "@/lib/client/group";
 import { canRecordExpense } from "@/lib/client/permissions";
 import { useAccount } from "@/lib/client/session";
@@ -73,8 +75,8 @@ export function Comments({ expense }: { expense: Expense }) {
 
   return (
     <section className="stack" aria-label="Comments">
-      <h4>Comments</h4>
-      {list.load.state === "loading" && <p className="muted">Loading…</p>}
+      <h2>Comments</h2>
+      {list.load.state === "loading" && <Loading />}
       {list.load.state === "failed" && <ErrorText error={list.load.error} />}
       {list.load.state === "ready" && items.length === 0 && <p className="muted">No comments yet.</p>}
       {items.length > 0 && (
@@ -143,7 +145,13 @@ function CommentItem({
   }
 
   async function remove() {
-    if (!window.confirm("Delete this comment? This can't be undone.")) return;
+    const sure = await dialogs.confirm({
+      title: "Delete this comment?",
+      text: "This can't be undone.",
+      action: "Delete",
+      stop: true,
+    });
+    if (!sure) return;
     setBusy(true);
     setError(null);
     try {
@@ -180,17 +188,17 @@ function CommentItem({
       {open === null && (canReply || canEdit || canDelete) && (
         <div className="row">
           {canReply && (
-            <button type="button" className="secondary" onClick={() => setOpen("reply")}>
+            <button type="button" className="link" onClick={() => setOpen("reply")}>
               Reply
             </button>
           )}
           {canEdit && (
-            <button type="button" className="secondary" onClick={() => setOpen("edit")}>
+            <button type="button" className="link" onClick={() => setOpen("edit")}>
               Edit
             </button>
           )}
           {canDelete && (
-            <button type="button" className="secondary" onClick={remove} disabled={busy}>
+            <button type="button" className="link" onClick={remove} disabled={busy}>
               Delete
             </button>
           )}

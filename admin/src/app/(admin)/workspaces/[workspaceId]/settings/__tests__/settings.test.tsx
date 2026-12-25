@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
+import { dialogs } from "@/lib/client/dialogs";
 import type { Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
 
@@ -22,7 +23,7 @@ function renderWith(ws: Workspace, reload = vi.fn()) {
 
 describe("oversight switch", () => {
   it("lets the Owner turn oversight on after confirming, and explains it", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const confirm = vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     const calls = stubFetch({
       [`PATCH /api/bff/workspaces/${WORKSPACE_ID}/settings`]: () => Response.json(workspace({ oversight_enabled: true })),
     });
@@ -36,7 +37,7 @@ describe("oversight switch", () => {
   });
 
   it("does nothing when the Owner cancels", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const confirm = vi.spyOn(dialogs, "confirm").mockResolvedValue(false);
     const calls = stubFetch({});
     renderWith(workspace({ role: "owner" }));
     await userEvent.setup().click(screen.getByRole("button", { name: "Turn oversight on" }));

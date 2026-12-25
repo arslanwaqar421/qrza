@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
 import { group, GROUP_ID } from "@/lib/client/__tests__/group-fixture";
+import { dialogs } from "@/lib/client/dialogs";
 import { GroupContext } from "@/lib/client/group";
 import type { Settlement, Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
@@ -61,7 +62,7 @@ const page =
 
 describe("group payments", () => {
   it("lists payments and lets the recipient confirm one", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     let confirmed = false;
     const calls = stubFetch({
       [LIST]: () => page([settlement({ status: confirmed ? "completed" : "pending" })])(),
@@ -72,7 +73,8 @@ describe("group payments", () => {
     });
     const onChanged = vi.fn();
     render(wrap(<Settlements onChanged={onChanged} />));
-    const row = (await screen.findByText(/Sana paid you by Easypaisa/)).closest("tr")!;
+    const row = (await screen.findByText("Sana paid you")).closest("li")!;
+    expect(row.textContent).toContain("Easypaisa for the expense, 2026-12-18");
     expect(within(row).getByText("PKR 500.00")).toBeTruthy();
     expect(within(row).getByRole("link", { name: "the expense" }).getAttribute("href")).toBe(
       `/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/expenses/e1`,
@@ -86,7 +88,7 @@ describe("group payments", () => {
   });
 
   it("rejects with an optional note, and does nothing when the prompt is dismissed", async () => {
-    const prompt = vi.spyOn(window, "prompt").mockReturnValueOnce(null).mockReturnValueOnce("  Not received ");
+    const prompt = vi.spyOn(dialogs, "prompt").mockResolvedValueOnce(null).mockResolvedValueOnce("Not received");
     const calls = stubFetch({
       [LIST]: page([settlement()]),
       [`POST ${API}/s1/reject`]: () => Response.json(settlement({ status: "rejected" })),
@@ -101,29 +103,8 @@ describe("group payments", () => {
     expect(calls.find((c) => c.key.startsWith("POST"))?.body).toEqual({ note: "Not received" });
   });
 
-  it("shortens a long reject note by characters, never inside an emoji, after saying so", async () => {
-    const long = `${"a".repeat(499)}😀tail`;
-    vi.spyOn(window, "prompt").mockReturnValue(long);
-    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
-    const calls = stubFetch({
-      [LIST]: page([settlement()]),
-      [`POST ${API}/s1/reject`]: () => Response.json(settlement({ status: "rejected" })),
-    });
-    render(wrap(<Settlements onChanged={vi.fn()} />));
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Reject" }));
-    expect(confirm).toHaveBeenCalledTimes(1);
-    expect(confirm.mock.calls[0][0]).toMatch(/only the first 500 will be sent/);
-    expect(calls.some((c) => c.key.startsWith("POST"))).toBe(false);
-    await user.click(screen.getByRole("button", { name: "Reject" }));
-    await waitFor(() => expect(calls.some((c) => c.key.startsWith("POST"))).toBe(true));
-    const note = (calls.find((c) => c.key.startsWith("POST"))?.body as { note: string }).note;
-    expect(note).toBe(`${"a".repeat(499)}😀`);
-    expect(Array.from(note)).toHaveLength(500);
-  });
-
   it("lets the person who recorded a pending payment cancel it, and shows an API refusal", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     stubFetch({
       [LIST]: page([settlement({ payer: { id: "me", display_name: "Arslan" }, recipient: { id: "u2", display_name: "Sana" }, recorded_by: "me" })]),
       [`POST ${API}/s1/cancel`]: () => Response.json({ code: "settlement_not_pending" }, { status: 409 }),
@@ -135,7 +116,7 @@ describe("group payments", () => {
   });
 
   it("reloads the list after a refused action, so stale buttons go away", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     let lists = 0;
     const onChanged = vi.fn();
     stubFetch({
@@ -171,7 +152,7 @@ describe("group payments", () => {
 
     stubFetch({ [LIST]: page([settlement({ status: "rejected", response_note: "Wrong amount" })]) });
     render(wrap(<Settlements onChanged={vi.fn()} />));
-    expect(await screen.findByText("(Wrong amount)")).toBeTruthy();
+    expect(await screen.findByText("Rejected (Wrong amount)")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^(Confirm|Reject|Cancel)$/ })).toBeNull();
   });
   it("shows older payments a page at a time", async () => {
@@ -182,8 +163,8 @@ describe("group payments", () => {
     render(wrap(<Settlements onChanged={vi.fn()} />));
     await screen.findByText(/Sana paid you/);
     await userEvent.setup().click(screen.getByRole("button", { name: "Show more" }));
-    expect(await screen.findByText("(Older one)")).toBeTruthy();
-    expect(screen.getAllByRole("row")).toHaveLength(3);
+    expect(await screen.findByText(/\(Older one\)/)).toBeTruthy();
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 });

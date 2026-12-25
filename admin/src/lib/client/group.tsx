@@ -4,7 +4,7 @@ import { createContext, useContext } from "react";
 
 import { useAllPages } from "./all-pages";
 import { canRecordExpense } from "./permissions";
-import type { Group, Participant } from "./types";
+import type { Group, Participant, Workspace } from "./types";
 import { useWorkspace } from "./workspace";
 
 export interface GroupState {
@@ -28,9 +28,7 @@ export function useGroup(): GroupState {
  * True when the current user may change the group (never through oversight). A
  * creator demoted to Viewer still shows as a manager, but the server refuses them.
  */
-export function useCanManageGroup(): boolean {
-  const { workspace } = useWorkspace();
-  const { group, oversight } = useGroup();
+export function canManageGroup(workspace: Workspace, group: Group, oversight: boolean): boolean {
   return (
     !oversight &&
     group.is_manager &&
@@ -38,6 +36,12 @@ export function useCanManageGroup(): boolean {
     workspace.status === "active" &&
     workspace.role !== "viewer"
   );
+}
+
+export function useCanManageGroup(): boolean {
+  const { workspace } = useWorkspace();
+  const { group, oversight } = useGroup();
+  return canManageGroup(workspace, group, oversight);
 }
 
 /** True when the current user may restore the archived group (never through oversight). */

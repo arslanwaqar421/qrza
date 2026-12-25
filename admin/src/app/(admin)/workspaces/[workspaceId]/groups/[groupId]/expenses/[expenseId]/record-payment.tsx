@@ -6,6 +6,7 @@ import { ErrorText } from "@/components/error-text";
 import { useAllPages } from "@/lib/client/all-pages";
 import { api, ApiError } from "@/lib/client/api";
 import { amountPattern, currencyExponent } from "@/lib/client/currencies";
+import { dialogs } from "@/lib/client/dialogs";
 import { useCanRecordExpense, useParticipantNames } from "@/lib/client/group";
 import { newIdempotencyKey } from "@/lib/client/ids";
 import { SETTLEMENT_METHOD_LABEL } from "@/lib/client/labels";
@@ -108,7 +109,12 @@ function PaymentForm({
   async function record(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = `${currency} ${formatAmount(value)?.text ?? value}`;
-    if (!window.confirm(`Record ${text} paid by ${name(debt.debtor_id)} to ${name(debt.creditor_id)}?`)) return;
+    const sure = await dialogs.confirm({
+      title: `Record ${text}?`,
+      text: `Paid by ${name(debt.debtor_id)} to ${name(debt.creditor_id)}.`,
+      action: "Record it",
+    });
+    if (!sure) return;
     setBusy(true);
     setError(null);
     onStart();
@@ -151,7 +157,7 @@ function PaymentForm({
 
   return (
     <form onSubmit={record} className="stack card" aria-label="Record a payment">
-      <h4>Record a payment</h4>
+      <h2>Record a payment</h2>
       {debts.length > 1 ? (
         <label>
           Debt

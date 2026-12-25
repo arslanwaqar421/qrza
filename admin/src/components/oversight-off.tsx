@@ -16,7 +16,7 @@ export function isOversightOff(error: unknown): boolean {
 export function OversightOff({ workspace }: { workspace: Workspace }) {
   return (
     <section role="alert" className="stack card" aria-label="Oversight is off">
-      <h3>Oversight is off</h3>
+      <h2>Oversight is off</h2>
       <p>
         The workspace Owner hasn&apos;t turned oversight on, so Owners and Admins can only open the groups they take
         part in.

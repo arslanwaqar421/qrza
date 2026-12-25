@@ -73,9 +73,9 @@ describe("groups page", () => {
   it("hides oversight and group creation from a viewer", async () => {
     stubFetch({ [LIST]: () => Response.json({ data: [], next_cursor: null }) });
     renderAs(workspace({ role: "viewer" }));
-    await screen.findByText("No groups yet.");
+    await screen.findByText(/No groups yet/);
     expect(screen.queryByLabelText(/Show every group/)).toBeNull();
-    expect(screen.queryByRole("form", { name: "Create group" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New group" })).toBeNull();
   });
 
   it("creates a group", async () => {
@@ -84,18 +84,23 @@ describe("groups page", () => {
       [`POST /api/bff/workspaces/${WORKSPACE_ID}/groups`]: () => Response.json(GROUP, { status: 201 }),
     });
     renderAs(workspace({ role: "member" }));
-    await screen.findByText("No groups yet.");
+    await screen.findByText(/No groups yet/);
     const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "New group" }));
     await user.type(screen.getByLabelText("Name"), "Hunza trip");
     await user.click(screen.getByRole("button", { name: "Create group" }));
     await waitFor(() => expect(calls.some((c) => c.key.startsWith("POST"))).toBe(true));
     expect(calls.find((c) => c.key.startsWith("POST"))?.body).toEqual({ name: "Hunza trip", description: null });
+    // The dialog closes and the list is read again.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls.filter((c) => c.key === LIST)).toHaveLength(2);
   });
 
   it("takes the description on one line, as the API refuses line breaks there", async () => {
     stubFetch({ [LIST]: () => Response.json({ data: [], next_cursor: null }) });
     renderAs(workspace({ role: "member" }));
-    await screen.findByText("No groups yet.");
-    expect(screen.getByLabelText("Description").tagName).toBe("INPUT");
+    await screen.findByText(/No groups yet/);
+    await userEvent.setup().click(screen.getByRole("button", { name: "New group" }));
+    expect(screen.getByLabelText("What it is for (optional)").tagName).toBe("INPUT");
   });
 });

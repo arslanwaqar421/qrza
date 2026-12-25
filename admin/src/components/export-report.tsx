@@ -154,7 +154,7 @@ export function ExportReport({
   const busy = phase.name === "requesting" || phase.name === "waiting" || phase.name === "stopped";
 
   return (
-    <section className="stack card" aria-label="Export">
+    <section className="stack" aria-label="Export">
       <div className="row">
         <button type="button" className="secondary" onClick={() => void request("csv")} disabled={busy || downloading}>
           Export CSV
@@ -163,7 +163,7 @@ export function ExportReport({
           Export PDF
         </button>
       </div>
-      <p className="muted">PDFs print Urdu and other non-Latin text as &quot;?&quot;. Use CSV for names in Urdu.</p>
+      <p className="sub">PDFs print Urdu and other non-Latin text as &quot;?&quot;. Use CSV for names in Urdu.</p>
       <p role="status">
         {phase.name === "waiting" && "Preparing your file…"}
         {phase.name === "stopped" && phase.error === null && "Your file isn't ready yet."}

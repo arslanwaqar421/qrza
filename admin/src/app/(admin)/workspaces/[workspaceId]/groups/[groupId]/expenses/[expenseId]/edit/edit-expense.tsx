@@ -3,6 +3,8 @@
 import { useParams } from "next/navigation";
 
 import { ErrorText } from "@/components/error-text";
+import { PageLoading } from "@/components/loading";
+import { BackLink } from "@/components/page-head";
 import { useCanRecordExpense, useGroup } from "@/lib/client/group";
 import { isUuid } from "@/lib/client/ids";
 import { canChangeExpense } from "@/lib/client/permissions";
@@ -26,7 +28,7 @@ export function EditExpense() {
 
   if (!valid) return <p className="fail">That expense doesn&apos;t exist.</p>;
   if (!canRecord) return <p className="muted">You can&apos;t change expenses in this group.</p>;
-  if (load.state === "loading") return <p className="muted">Loading…</p>;
+  if (load.state === "loading") return <PageLoading />;
   if (load.state === "failed") return <ErrorText error={load.error} />;
   const expense = load.data;
   if (expense.group_id !== group.id) return <p className="fail">That expense doesn&apos;t exist.</p>;
@@ -34,8 +36,11 @@ export function EditExpense() {
     return <p className="muted">You can&apos;t change this expense.</p>;
   }
   return (
-    <section className="stack">
-      <h3>Edit {expense.title}</h3>
+    <section className="stack form">
+      <BackLink href={`/workspaces/${workspace.id}/groups/${group.id}/expenses/${expense.id}`}>
+        Back to {expense.title}
+      </BackLink>
+      <h1>Edit {expense.title}</h1>
       {/* The page stays mounted between visits (cacheComponents keeps it in a hidden Activity
           boundary) and the expense is read again on each one: a newer revision remounts the
           form, so its values and the If-Match it sends both come from that revision. Each

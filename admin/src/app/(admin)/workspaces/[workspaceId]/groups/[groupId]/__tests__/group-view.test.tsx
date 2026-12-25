@@ -8,14 +8,15 @@ import { group, GROUP_ID } from "@/lib/client/__tests__/group-fixture";
 import type { Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
 
-import { GroupShell, GroupView } from "../group-view";
+import { GroupSettings, GroupShell, GroupView } from "../group-view";
 
 let search = "";
+let under = "";
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn() }),
   useParams: () => ({ groupId: GROUP_ID }),
   useSearchParams: () => new URLSearchParams(search),
-  usePathname: () => `/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}`,
+  usePathname: () => `/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}${under}`,
 }));
 
 vi.mock("@/lib/client/session", () => ({ useAccount: () => ({ id: "me", display_name: "Arslan" }) }));
@@ -23,6 +24,7 @@ vi.mock("@/lib/client/session", () => ({ useAccount: () => ({ id: "me", display_
 afterEach(() => {
   cleanup();
   search = "";
+  under = "";
 });
 
 const URL_BASE = `/api/bff/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}`;
@@ -32,6 +34,17 @@ function renderAs(ws: Workspace) {
     <WorkspaceContext.Provider value={{ workspace: ws, reload: vi.fn() }}>
       <GroupShell>
         <GroupView />
+      </GroupShell>
+    </WorkspaceContext.Provider>,
+  );
+}
+
+function renderSettings(ws: Workspace) {
+  under = "/settings";
+  render(
+    <WorkspaceContext.Provider value={{ workspace: ws, reload: vi.fn() }}>
+      <GroupShell>
+        <GroupSettings />
       </GroupShell>
     </WorkspaceContext.Provider>,
   );
@@ -61,13 +74,13 @@ describe("group view", () => {
     expect(link.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}/settings`);
   });
 
-  it("shows Overview, Activity and Report tabs that keep the oversight view", async () => {
+  it("shows Expenses, Activity and Report tabs that keep the oversight view", async () => {
     search = "view=oversight";
     stubFetch({ [`GET ${URL_BASE}?oversight=true`]: () => Response.json(group()) });
     renderAs(workspace({ role: "admin", oversight_enabled: true }));
     const activity = await screen.findByRole("link", { name: "Activity" });
     expect(activity.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/activity?view=oversight`);
-    expect(screen.getByRole("link", { name: "Overview" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("link", { name: "Expenses" }).getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("link", { name: "Report" }).getAttribute("href")).toBe(
       `/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/report?view=oversight`,
     );
@@ -95,7 +108,7 @@ describe("group view", () => {
       [`GET ${URL_BASE}`]: () => Response.json(group()),
       [`PATCH ${URL_BASE}`]: () => Response.json(group({ name: "Skardu trip" })),
     });
-    renderAs(workspace({ role: "member" }));
+    renderSettings(workspace({ role: "member" }));
     const name = await screen.findByLabelText("Name");
     const user = userEvent.setup();
     await user.clear(name);
@@ -116,10 +129,10 @@ describe("group view", () => {
     });
     renderAs(workspace({ role: "member" }));
     const restore = await screen.findByRole("button", { name: "Restore group" });
-    expect(screen.queryByRole("form", { name: "Group details" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
     await userEvent.setup().click(restore);
     await waitFor(() => expect(calls.some((c) => c.key === `POST ${URL_BASE}/restore`)).toBe(true));
-    expect(await screen.findByRole("form", { name: "Group details" })).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "Settings" })).toBeTruthy();
   });
 
   it("offers no restore to someone who does not manage the group", async () => {
@@ -131,10 +144,12 @@ describe("group view", () => {
 
   it("offers a Viewer who created the group neither editing nor restore", async () => {
     stubFetch({ [`GET ${URL_BASE}`]: () => Response.json(group()) });
-    renderAs(workspace({ role: "viewer" }));
-    await screen.findByRole("heading", { name: /Hunza trip/ });
+    renderSettings(workspace({ role: "viewer" }));
+    // Not even at the address of the settings page.
+    await waitFor(() => expect(screen.queryByRole("status", { name: "Loading" })).toBeNull());
     expect(screen.queryByRole("form", { name: "Group details" })).toBeNull();
     cleanup();
+    under = "";
     stubFetch({ [`GET ${URL_BASE}`]: () => Response.json(group({ status: "archived" })) });
     renderAs(workspace({ role: "viewer" }));
     await screen.findByRole("heading", { name: /Hunza trip/ });
@@ -150,7 +165,7 @@ describe("group view", () => {
 
   it("takes the description on one line, as the API refuses line breaks there", async () => {
     stubFetch({ [`GET ${URL_BASE}`]: () => Response.json(group()) });
-    renderAs(workspace({ role: "member" }));
+    renderSettings(workspace({ role: "member" }));
     await screen.findByLabelText("Name");
     expect(screen.getByLabelText("Description").tagName).toBe("INPUT");
   });
@@ -209,7 +224,7 @@ describe("group view", () => {
     const link = await screen.findByRole("link", { name: "Dinner <b>" });
     expect(link.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/expenses/e1`);
     expect(screen.getByText("PKR 12,000.00")).toBeTruthy();
-    expect(screen.getByText("(reversed)")).toBeTruthy();
+    expect(screen.getByText(/\(reversed\)/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Show more" }));
     expect(await screen.findByRole("link", { name: "Fuel" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Dinner <b>" })).toBeTruthy();
@@ -239,6 +254,6 @@ describe("group view", () => {
     renderAs(workspace({ role: "admin" }));
     const link = await screen.findByRole("link", { name: "Fuel" });
     expect(link.getAttribute("href")).toBe(`/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/expenses/e1?view=oversight`);
-    expect(screen.getByText("Former member")).toBeTruthy();
+    expect(screen.getByText(/^Added by a former member,/)).toBeTruthy();
   });
 });

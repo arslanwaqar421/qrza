@@ -51,6 +51,7 @@ function renderPage(page: ReactNode, ws: Workspace = workspace()) {
 }
 
 function setDates(from: string, to: string) {
+  if (!screen.queryByLabelText("From")) fireEvent.click(screen.getByRole("button", { name: "Choose dates" }));
   fireEvent.change(screen.getByLabelText("From"), { target: { value: from } });
   fireEvent.change(screen.getByLabelText("To"), { target: { value: to } });
 }
@@ -88,7 +89,7 @@ describe("personal report", () => {
     expect(screen.queryByRole("link", { name: "My report" })).toBeNull();
   });
 
-  it("sends dates only on Apply, checks them first, and Clear sends none", async () => {
+  it("sends dates only on Apply, checks them first, and 12 months sends none", async () => {
     const calls = stubFetch({
       [`${BASE}/personal`]: () => Response.json(personal()),
       [`${BASE}/personal?from=2026-01-01`]: () => Response.json(personal({ from: "2026-01-01" })),
@@ -109,9 +110,26 @@ describe("personal report", () => {
     await user.click(screen.getByRole("button", { name: "Apply" }));
     expect(await screen.findByText("Expenses dated 2026-01-01 to 2026-12-24.")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Clear" }));
+    await user.click(screen.getByRole("button", { name: "12 months" }));
     expect(await screen.findByText("Expenses dated 2025-12-25 to 2026-12-24.")).toBeTruthy();
     expect(calls.map((c) => c.key)).toEqual([`${BASE}/personal`, `${BASE}/personal?from=2026-01-01`, `${BASE}/personal`]);
+  });
+
+  it("reads from the first of the month for a usual period", async () => {
+    vi.useFakeTimers({ now: new Date(2027, 0, 15), toFake: ["Date"] });
+    const calls = stubFetch({
+      [`${BASE}/personal`]: () => Response.json(personal()),
+      [`${BASE}/personal?from=2026-11-01`]: () => Response.json(personal({ from: "2026-11-01" })),
+    });
+    renderPage(<PersonalReportPage />);
+    const user = userEvent.setup();
+    const chip = await screen.findByRole("button", { name: "3 months" });
+    expect(chip.getAttribute("aria-pressed")).toBe("false");
+    await user.click(chip);
+    expect(await screen.findByText("Expenses dated 2026-11-01 to 2026-12-24.")).toBeTruthy();
+    expect(chip.getAttribute("aria-pressed")).toBe("true");
+    expect(calls).toHaveLength(2);
+    vi.useRealTimers();
   });
 
   it("drops the earlier figures when the new period fails to load", async () => {
@@ -213,7 +231,9 @@ describe("workspace report", () => {
 describe("reports tab", () => {
   it("is there for every role, archived workspaces included", () => {
     for (const role of ["owner", "admin", "member", "viewer"] as const) {
-      expect(workspaceTabs(workspace({ role, status: "archived" }))).toContainEqual({ path: "/reports", label: "Reports" });
+      expect(workspaceTabs(workspace({ role, status: "archived" }))).toContainEqual(
+        expect.objectContaining({ path: "/reports", label: "Reports" }),
+      );
     }
   });
 });

@@ -3,7 +3,12 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { Loading } from "@/components/loading";
+import { Modal } from "@/components/modal";
+import { PageHead } from "@/components/page-head";
 import { api } from "@/lib/client/api";
+import { localDate } from "@/lib/client/dates";
+import { dialogs } from "@/lib/client/dialogs";
 import { ROLE_LABEL } from "@/lib/client/labels";
 import { canManageInvitations, canRevokeInvitation, invitableRoles } from "@/lib/client/permissions";
 import type { CreatedInvitation, GrantableRole, Invitation } from "@/lib/client/types";
@@ -25,6 +30,7 @@ export default function InvitationsPage() {
   const { load, reload } = useLoad<{ items: Invitation[] }>(
     allowed ? `/workspaces/${workspace.id}/invitations` : null,
   );
+  const [inviting, setInviting] = useState(false);
   const [created, setCreated] = useState<CreatedInvitation | null>(null);
   const [error, setError] = useState<unknown>(null);
 
@@ -39,8 +45,13 @@ export default function InvitationsPage() {
   }
 
   async function revoke(invitation: Invitation) {
-    const who = invitation.email ?? "this link";
-    if (!window.confirm(`Revoke the invitation for ${who}?`)) return;
+    const sure = await dialogs.confirm({
+      title: "Take back the invitation?",
+      text: invitation.email ? `The link sent to ${invitation.email} stops working.` : "The link stops working for everyone.",
+      action: "Revoke",
+      stop: true,
+    });
+    if (!sure) return;
     setError(null);
     try {
       await api(`/workspaces/${workspace.id}/invitations/${invitation.id}/revoke`, { method: "POST" });
@@ -52,58 +63,69 @@ export default function InvitationsPage() {
 
   return (
     <section className="stack">
-      {invitableRoles(workspace).length > 0 && (
-        <CreateInvitation
-          onCreated={(invitation) => {
-            setCreated(invitation);
-            reload();
-          }}
-        />
+      <PageHead title="Invitations">
+        {invitableRoles(workspace).length > 0 && (
+          <button type="button" onClick={() => setInviting(true)}>
+            Invite someone
+          </button>
+        )}
+      </PageHead>
+      {inviting && (
+        <Modal title="Invite someone" onClose={() => setInviting(false)}>
+          <CreateInvitation
+            onCreated={(invitation) => {
+              setInviting(false);
+              setCreated(invitation);
+              reload();
+            }}
+          />
+        </Modal>
       )}
       {created && <NewToken invitation={created} onDone={() => setCreated(null)} />}
       {error !== null && <ErrorText error={error} />}
-      <h2>Recent invitations</h2>
-      {load.state === "loading" && <p className="muted">Loading…</p>}
+      {load.state === "loading" && <Loading />}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" &&
         (load.data.items.length === 0 ? (
           <p className="muted">No invitations yet.</p>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>For</th>
-                <th>Role</th>
-                <th>Status</th>
-                <th>Uses</th>
-                <th>Expires</th>
-                <th>
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {load.data.items.map((invitation) => (
-                <tr key={invitation.id}>
-                  <td>{invitation.email ?? "Anyone with the link"}</td>
-                  <td>{ROLE_LABEL[invitation.role]}</td>
-                  <td>{STATUS_LABEL[invitation.status]}</td>
-                  <td>
-                    {invitation.use_count}
-                    {invitation.max_uses !== null && ` of ${invitation.max_uses}`}
-                  </td>
-                  <td>{new Date(invitation.expires_at).toLocaleDateString()}</td>
-                  <td>
-                    {canRevokeInvitation(workspace, invitation) && (
-                      <button type="button" className="secondary" onClick={() => revoke(invitation)}>
-                        Revoke
-                      </button>
-                    )}
-                  </td>
+          <div className="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>For</th>
+                  <th>Role</th>
+                  <th>Status</th>
+                  <th>Uses</th>
+                  <th>Expires</th>
+                  <th>
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {load.data.items.map((invitation) => (
+                  <tr key={invitation.id}>
+                    <td>{invitation.email ?? "Anyone with the link"}</td>
+                    <td>{ROLE_LABEL[invitation.role]}</td>
+                    <td>{STATUS_LABEL[invitation.status]}</td>
+                    <td>
+                      {invitation.use_count}
+                      {invitation.max_uses !== null && ` of ${invitation.max_uses}`}
+                    </td>
+                    <td>{localDate(invitation.expires_at)}</td>
+                    <td>
+                      {canRevokeInvitation(workspace, invitation) && (
+                        <button type="button" className="link" onClick={() => revoke(invitation)}>
+                          Revoke
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         ))}
     </section>
   );
@@ -151,8 +173,7 @@ function CreateInvitation({ onCreated }: { onCreated: (invitation: CreatedInvita
   }
 
   return (
-    <form onSubmit={submit} className="stack card" aria-label="Invite people">
-      <h2>Invite people</h2>
+    <form onSubmit={submit} className="stack" aria-label="Invite people">
       <fieldset className="row">
         <legend className="sr-only">Kind of invitation</legend>
         <label className="row">
@@ -194,9 +215,11 @@ function CreateInvitation({ onCreated }: { onCreated: (invitation: CreatedInvita
         <input name="expires_in_days" type="number" min={1} max={30} defaultValue={7} required />
       </label>
       {error !== null && <ErrorText error={error} />}
-      <button type="submit" disabled={busy}>
-        {busy ? "Creating…" : "Create invitation"}
-      </button>
+      <div className="end-row">
+        <button type="submit" disabled={busy}>
+          {busy ? "Creating…" : "Create invitation"}
+        </button>
+      </div>
     </form>
   );
 }

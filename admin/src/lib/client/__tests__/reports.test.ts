@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import { ApiError, describeError } from "../api";
-import { monthLabel, NO_PERIOD, periodError, reportQuery } from "../reports";
+import {
+  chartMonths,
+  monthLabel,
+  monthsBefore,
+  NO_PERIOD,
+  periodError,
+  reportQuery,
+} from "../reports";
 
 describe("report query", () => {
   it("sends only what was chosen", () => {
@@ -41,5 +48,29 @@ describe("month text", () => {
     expect(monthLabel("2027-01")).toBe("Jan 2027");
     expect(monthLabel("2026-13")).toBe("2026-13");
     expect(monthLabel("soon")).toBe("soon");
+  });
+});
+
+describe("months for a chart", () => {
+  it("counts back across a year", () => {
+    expect(monthsBefore("2027-01", 1)).toBe("2027-01");
+    expect(monthsBefore("2027-02", 6)).toBe("2026-09");
+    expect(monthsBefore("2026-12", 12)).toBe("2026-01");
+  });
+
+  it("fills the months without expenses and keeps to the period", () => {
+    const rows = [
+      { month: "2026-10", amount: "300.00" },
+      { month: "2026-12", amount: "600.00" },
+    ];
+    expect(chartMonths(rows, "2025-12-25", "2026-12-24", 4)).toEqual([
+      { month: "2026-09", amount: "0" },
+      { month: "2026-10", amount: "300.00" },
+      { month: "2026-11", amount: "0" },
+      { month: "2026-12", amount: "600.00" },
+    ]);
+    // Never before the period starts, and further back when there is something to show.
+    expect(chartMonths(rows, "2026-12-01", "2026-12-24")).toHaveLength(1);
+    expect(chartMonths([{ month: "2026-02", amount: "1" }, ...rows], "2025-12-25", "2026-12-24")).toHaveLength(11);
   });
 });

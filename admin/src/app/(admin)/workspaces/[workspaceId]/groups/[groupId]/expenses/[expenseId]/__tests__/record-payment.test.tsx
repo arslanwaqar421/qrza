@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
 import { group, GROUP_ID } from "@/lib/client/__tests__/group-fixture";
+import { dialogs } from "@/lib/client/dialogs";
 import { GroupContext } from "@/lib/client/group";
 import type { Expense, ExpenseDebt, Group, Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
@@ -114,7 +115,7 @@ const people = {
 
 describe("record a payment", () => {
   it("records a payment with the amount still owed, a method and one Idempotency-Key", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     const keys: (string | null)[] = [];
     let attempt = 0;
     const calls = stubFetch({
@@ -204,7 +205,7 @@ describe("record a payment", () => {
   });
 
   it("lets the creditor choose between their debts and sends the note", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     const calls = stubFetch({
       ...people,
       [`POST ${API}/settlements`]: () => Response.json(settlement("completed"), { status: 201 }),
@@ -230,7 +231,7 @@ describe("record a payment", () => {
   });
 
   it("starts a new key and reloads when the key was already used with other details", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     const keys: (string | null)[] = [];
     const calls = stubFetch({
       ...people,
@@ -260,7 +261,7 @@ describe("record a payment", () => {
   });
 
   it("keeps the key when the debt or amount changes after a failed try", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     const keys: (string | null)[] = [];
     stubFetch({
       ...people,
@@ -292,7 +293,7 @@ describe("record a payment", () => {
   });
 
   it("defaults to what is owed less pending payments, and says when the rest is waiting", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     let pending = ["500.00", "199.99"];
     const calls = stubFetch({
       ...people,
@@ -316,7 +317,7 @@ describe("record a payment", () => {
   });
 
   it("works in whole yen for a JPY debt", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     const calls = stubFetch({
       [`GET ${API}/groups/${GROUP_ID}/participants?limit=100`]: () => Response.json(PEOPLE),
       [`GET ${API}/settlements?debt_id=d1&status=pending&limit=100`]: () =>
@@ -344,7 +345,7 @@ describe("record a payment", () => {
   });
 
   it("sends nothing when the confirmation is dismissed", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(false);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(false);
     const calls = stubFetch(people);
     render(wrap(<RecordPayment expense={expense()} onRecorded={vi.fn()} />));
     const user = userEvent.setup();
@@ -373,7 +374,7 @@ describe("record a payment", () => {
 
 describe("proof after recording", () => {
   it("offers Add proof for the new payment and attaches it", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     const FILE = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
     let attached = false;
     const proofFile = { file_id: FILE, content_type: "image/png", size_bytes: 4, attached_by: "me", attached_at: "2026-12-18T11:00:00Z" };

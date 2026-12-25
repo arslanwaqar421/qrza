@@ -32,9 +32,9 @@ describe("notificationHref", () => {
     );
   });
 
-  it("opens the group for a payment or anything else in a group", () => {
+  it("opens the group's payments for a payment, and the group for anything else in it", () => {
     expect(notificationHref(ref({ entity_type: "settlement", entity_id: ENTITY, data: { group_id: GROUP_ID } }))).toBe(
-      `${WS}/groups/${GROUP_ID}`,
+      `${WS}/groups/${GROUP_ID}/payments`,
     );
     expect(notificationHref(ref({ data: { group_id: GROUP_ID } }))).toBe(`${WS}/groups/${GROUP_ID}`);
   });

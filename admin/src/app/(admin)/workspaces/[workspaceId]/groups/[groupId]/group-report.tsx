@@ -2,8 +2,9 @@
 
 import { ErrorText } from "@/components/error-text";
 import { ExportReport } from "@/components/export-report";
+import { PageLoading } from "@/components/loading";
 import { isOversightOff, OversightOff } from "@/components/oversight-off";
-import { PaidShareTable, PeriodForm, PeriodLine, Spending, useReport } from "@/components/reports";
+import { PaidShareTable, PeriodPicker, PeriodLine, Spending, useReport } from "@/components/reports";
 import { useGroup } from "@/lib/client/group";
 import type { GroupReport as Report } from "@/lib/client/types";
 import { useWorkspace } from "@/lib/client/workspace";
@@ -14,14 +15,15 @@ export function GroupReport() {
   const { group, oversight } = useGroup();
   const { load, apply } = useReport<Report>(`/workspaces/${workspace.id}/reports/groups/${group.id}`, oversight);
   return (
-    <section className="stack" aria-label="Group report">
-      <h3>Report</h3>
-      <PeriodForm onApply={apply} />
-      {load.state === "loading" && <p className="muted">Loading…</p>}
+    <section className="stack wide" aria-label="Group report">
+      <h2>Report</h2>
+      <PeriodPicker onApply={apply} />
+      {load.state === "loading" && <PageLoading />}
       {load.state === "failed" &&
         (isOversightOff(load.error) ? <OversightOff workspace={workspace} /> : <ErrorText error={load.error} />)}
       {load.state === "ready" && (
         <>
+          <Figures report={load.data} />
           <ExportReport
             scope="group"
             from={load.data.from}
@@ -29,7 +31,6 @@ export function GroupReport() {
             groupId={group.id}
             oversight={oversight}
           />
-          <Figures report={load.data} />
         </>
       )}
     </section>

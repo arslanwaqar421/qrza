@@ -107,7 +107,7 @@ describe("edit recurring expense page", () => {
     });
     show();
     expect(await screen.findByRole("form", { name: "Edit recurring expense" })).toBeTruthy();
-    expect(value("Title")).toBe("Rent");
+    expect(value("What was it for?")).toBe("Rent");
     expect(value("Amount (PKR)")).toBe("900");
     expect(value("Category")).toBe("c-old");
     expect(value("Notes")).toBe("Flat");
@@ -152,10 +152,10 @@ describe("edit recurring expense page", () => {
     });
     show();
     const user = userEvent.setup();
-    await user.type(await screen.findByLabelText("Title"), " 2027");
+    await user.type(await screen.findByLabelText("What was it for?"), " 2027");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Someone changed this");
-    expect(value("Title")).toBe("Rent 2027");
+    expect(value("What was it for?")).toBe("Rent 2027");
     expect(push).not.toHaveBeenCalled();
     expect(calls.filter((c) => c.key.startsWith("PATCH"))).toHaveLength(1);
   });

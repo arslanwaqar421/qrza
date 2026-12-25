@@ -1,9 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type InvalidEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { PageLoading } from "@/components/loading";
 import { useAllPages } from "@/lib/client/all-pages";
 import { api } from "@/lib/client/api";
 import { amountPattern } from "@/lib/client/currencies";
@@ -113,10 +114,13 @@ export function ExpenseForm({
   expense,
   recurring,
   userId,
+  onAdded,
 }: {
   expense?: Expense;
   recurring?: RecurringExpense;
   userId: string;
+  /** Called with a new expense instead of opening its page. */
+  onAdded?: (expense: Expense) => void;
 }) {
   const { workspace } = useWorkspace();
   const { group } = useGroup();
@@ -124,7 +128,7 @@ export function ExpenseForm({
   const people = useAllPages<Participant>(`/workspaces/${workspace.id}/groups/${group.id}/participants`).load;
   const categories = useAllPages<Category>(`/workspaces/${workspace.id}/categories`).load;
 
-  if (people.state === "loading" || categories.state === "loading") return <p className="muted">Loading…</p>;
+  if (people.state === "loading" || categories.state === "loading") return <PageLoading />;
   if (people.state === "failed") return <ErrorText error={people.error} />;
   if (categories.state === "failed") return <ErrorText error={categories.error} />;
 
@@ -138,7 +142,7 @@ export function ExpenseForm({
       people={active}
       everyone={people.data}
       categories={categories.data}
-      onSaved={(saved) => router.push(`${base}/expenses/${saved.id}`)}
+      onSaved={(saved) => (onAdded && !expense ? onAdded(saved) : router.push(`${base}/expenses/${saved.id}`))}
       onScheduled={() => router.push(`${base}/recurring`)}
     />
   );
@@ -197,6 +201,12 @@ function Fields({
   const [shares, setShares] = useState<Shares>(initialShares);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const more = useRef<HTMLDetailsElement>(null);
+  // Open from the start where there is something in it to see: when changing an expense.
+  useEffect(() => {
+    if (initial && more.current) more.current.open = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only as the form appears
+  }, []);
 
   const input = METHODS.find((m) => m.value === method)?.input ?? null;
   const name = (id: string) => everyone.find((p) => p.user_id === id)?.display_name ?? "Former participant";
@@ -307,15 +317,27 @@ function Fields({
     }
   }
 
+  const sharing = people.filter((p) => shares[p.user_id]?.included).length;
+
+  /** Opens the fold around a refused field, then has the browser point to it, which it can't while hidden. */
+  function openMore(event: InvalidEvent<HTMLDetailsElement>) {
+    if (event.currentTarget.open) return;
+    event.preventDefault();
+    event.currentTarget.open = true;
+    const { form } = event.target as Element as HTMLInputElement;
+    // The fold's content only counts as shown once its opening animation is under way.
+    requestAnimationFrame(() => requestAnimationFrame(() => form?.reportValidity()));
+  }
+
   return (
     <form
       onSubmit={submit}
-      className="stack card"
+      className="stack"
       aria-label={recurring ? "Edit recurring expense" : expense ? "Edit expense" : "Add expense"}
     >
       {recurring && <p className="muted">Only future expenses change. Ones already added stay as they are.</p>}
       <label>
-        Title
+        What was it for?
         <input name="title" required maxLength={120} defaultValue={initial?.title ?? ""} />
       </label>
       <label>
@@ -329,67 +351,6 @@ function Fields({
           onChange={(e) => setAmount(e.target.value)}
         />
       </label>
-      {/* Recurring expenses are the workspace's own: a guest is offered none. */}
-      {!expense && !isGuest(workspace) && (
-        <label>
-          Repeat
-          <select name="repeat" value={repeat} onChange={(e) => setRepeat(e.target.value as RecurringRule | "")}>
-            {!recurring && <option value="">Doesn&apos;t repeat</option>}
-            {Object.entries(RECURRING_RULE_LABEL).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      <label>
-        {repeat === "" ? "Date" : repeat === "once" ? "Date to add it" : "First date"}
-        <input name="expense_date" type="date" required defaultValue={initial?.date ?? today()} />
-      </label>
-      {repeating && (
-        <>
-          <label>
-            Every
-            <input
-              name="interval"
-              type="number"
-              required
-              min={1}
-              max={MAX_INTERVAL}
-              step={1}
-              defaultValue={recurring?.interval ?? 1}
-            />
-          </label>
-          <label>
-            Ends on (optional)
-            <input name="end_date" type="date" defaultValue={recurring?.end_date ?? ""} />
-          </label>
-        </>
-      )}
-      <label>
-        Category
-        <select name="category_id" required defaultValue={initial?.category.id ?? ""}>
-          <option value="" disabled>
-            Choose a category
-          </option>
-          {/* Keep an edited expense's category even when it isn't in the list any more,
-              rather than silently switching it to another one. */}
-          {initial && !categories.some((c) => c.id === initial.category.id) && (
-            <option value={initial.category.id}>{initial.category.name ?? "Removed category"}</option>
-          )}
-          {categories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Notes
-        <textarea name="description" maxLength={1000} rows={2} defaultValue={initial?.description ?? ""} />
-      </label>
-
       <fieldset className="stack">
         <legend>Paid by</legend>
         {payers.map((payer, index) => (
@@ -451,43 +412,110 @@ function Fields({
           </div>
         )}
       </fieldset>
-
-      <fieldset className="stack">
-        <legend>Shared by</legend>
-        <label>
-          Split
-          <select name="method" value={method} onChange={(e) => changeMethod(e.target.value as SplitMethod)}>
-            {METHODS.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        {people.map((p) => (
-          <div className="row" key={p.user_id}>
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={shares[p.user_id]?.included ?? false}
-                onChange={(e) => setShare(p.user_id, { included: e.target.checked })}
-              />
-              {p.display_name}
+      <label>
+        Category
+        <select name="category_id" required defaultValue={initial?.category.id ?? ""}>
+          <option value="" disabled>
+            Choose a category
+          </option>
+          {/* Keep an edited expense's category even when it isn't in the list any more,
+              rather than silently switching it to another one. */}
+          {initial && !categories.some((c) => c.id === initial.category.id) && (
+            <option value={initial.category.id}>{initial.category.name ?? "Removed category"}</option>
+          )}
+          {categories.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {/* What an ordinary expense leaves as it is. A refused field inside opens it again. */}
+      <details ref={more} onInvalidCapture={openMore}>
+        <summary>
+          {METHODS.find((m) => m.value === method)?.label}, {sharing === 1 ? "1 person" : `${sharing} people`}. More
+          options
+        </summary>
+        <div className="stack">
+          <label>
+            {repeat === "" ? "Date" : repeat === "once" ? "Date to add it" : "First date"}
+            <input name="expense_date" type="date" required defaultValue={initial?.date ?? today()} />
+          </label>
+          {/* Recurring expenses are the workspace's own: a guest is offered none. */}
+          {!expense && !isGuest(workspace) && (
+            <label>
+              Repeat
+              <select name="repeat" value={repeat} onChange={(e) => setRepeat(e.target.value as RecurringRule | "")}>
+                {!recurring && <option value="">Doesn&apos;t repeat</option>}
+                {Object.entries(RECURRING_RULE_LABEL).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
             </label>
-            {input && shares[p.user_id]?.included && (
-              <input
-                aria-label={`${input} for ${p.display_name}`}
-                required
-                inputMode="decimal"
-                pattern={method === "exact" ? amountRule : WEIGHT}
-                value={shares[p.user_id].value}
-                onChange={(e) => setShare(p.user_id, { value: e.target.value })}
-              />
-            )}
-          </div>
-        ))}
-      </fieldset>
-
+          )}
+          {repeating && (
+            <>
+              <label>
+                Every
+                <input
+                  name="interval"
+                  type="number"
+                  required
+                  min={1}
+                  max={MAX_INTERVAL}
+                  step={1}
+                  defaultValue={recurring?.interval ?? 1}
+                />
+              </label>
+              <label>
+                Ends on (optional)
+                <input name="end_date" type="date" defaultValue={recurring?.end_date ?? ""} />
+              </label>
+            </>
+          )}
+          <fieldset className="stack">
+            <legend>Shared by</legend>
+            <label>
+              Split
+              <select name="method" value={method} onChange={(e) => changeMethod(e.target.value as SplitMethod)}>
+                {METHODS.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {people.map((p) => (
+              <div className="row" key={p.user_id}>
+                <label className="row">
+                  <input
+                    type="checkbox"
+                    checked={shares[p.user_id]?.included ?? false}
+                    onChange={(e) => setShare(p.user_id, { included: e.target.checked })}
+                  />
+                  {p.display_name}
+                </label>
+                {input && shares[p.user_id]?.included && (
+                  <input
+                    aria-label={`${input} for ${p.display_name}`}
+                    required
+                    inputMode="decimal"
+                    pattern={method === "exact" ? amountRule : WEIGHT}
+                    value={shares[p.user_id].value}
+                    onChange={(e) => setShare(p.user_id, { value: e.target.value })}
+                  />
+                )}
+              </div>
+            ))}
+          </fieldset>
+          <label>
+            Notes
+            <textarea name="description" maxLength={1000} rows={2} defaultValue={initial?.description ?? ""} />
+          </label>
+        </div>
+      </details>
       {gone.length > 0 && (
         <p className="muted">
           {gone.map(name).join(", ")} left the group and can&apos;t stay on this expense. They&apos;re left out of
@@ -501,7 +529,7 @@ function Fields({
         </label>
       )}
       {error !== null && <ErrorText error={error} />}
-      <div className="row">
+      <div className="end-row">
         <button type="submit" disabled={busy}>
           {initial ? "Save changes" : "Add expense"}
         </button>

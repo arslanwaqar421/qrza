@@ -88,7 +88,7 @@ describe("edit expense page", () => {
     routes();
     render(wrap(<EditExpense />, { ws: workspace({ role: "member" }) }));
     expect(await screen.findByRole("form", { name: "Edit expense" })).toBeTruthy();
-    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Dinner");
+    expect((screen.getByLabelText("What was it for?") as HTMLInputElement).value).toBe("Dinner");
   });
 
   it("drops an edit left unsaved when the page is visited again", async () => {
@@ -103,11 +103,11 @@ describe("edit expense page", () => {
     const { rerender } = render(page("visible"));
     await screen.findByRole("form", { name: "Edit expense" });
     const user = userEvent.setup();
-    await user.type(screen.getByLabelText("Title"), " (draft)");
-    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Dinner (draft)");
+    await user.type(screen.getByLabelText("What was it for?"), " (draft)");
+    expect((screen.getByLabelText("What was it for?") as HTMLInputElement).value).toBe("Dinner (draft)");
     rerender(page("hidden"));
     rerender(page("visible"));
-    await vi.waitFor(() => expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Dinner"));
+    await vi.waitFor(() => expect((screen.getByLabelText("What was it for?") as HTMLInputElement).value).toBe("Dinner"));
   });
 
   it("lets an Admin edit someone else's expense", async () => {

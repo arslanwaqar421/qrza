@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
+import { dialogs } from "@/lib/client/dialogs";
 import type { Member, OwnershipTransfer, Workspace } from "@/lib/client/types";
 import type { Load } from "@/lib/client/use-load";
 import { WorkspaceContext } from "@/lib/client/workspace";
@@ -67,7 +68,7 @@ function renderNotice(ws: Workspace, reload = vi.fn()) {
 
 describe("ownership offer (Owner)", () => {
   it("offers ownership to another member after confirming", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const confirm = vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     let pending: OwnershipTransfer | null = null;
     const calls = stubFetch({
       [PENDING]: () => Response.json({ transfer: pending }),
@@ -83,13 +84,13 @@ describe("ownership offer (Owner)", () => {
     const user = userEvent.setup();
     await user.selectOptions(select, "u3");
     await user.click(screen.getByRole("button", { name: "Offer ownership" }));
-    expect(confirm.mock.calls[0][0]).toContain("Bilal");
+    expect(confirm.mock.calls[0][0].title).toContain("Bilal");
     await screen.findByText(/You offered ownership to Bilal/);
     expect(calls.find((c) => c.key === `POST ${BASE}`)?.body).toEqual({ to_user_id: "u3" });
   });
 
   it("sends nothing when the Owner does not confirm", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(false);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(false);
     const calls = stubFetch({ [PENDING]: () => Response.json({ transfer: null }) });
     renderOffer(workspace());
     const user = userEvent.setup();
@@ -99,7 +100,7 @@ describe("ownership offer (Owner)", () => {
   });
 
   it("cancels the pending offer and shows the API's refusal", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     const calls = stubFetch({
       [PENDING]: () => Response.json({ transfer: transfer() }),
       [`POST ${BASE}/t1/cancel`]: () =>
@@ -155,7 +156,7 @@ describe("ownership offer (Owner)", () => {
   });
 
   it("reads the offer again when cancelling finds it already closed", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     let pending: OwnershipTransfer | null = transfer();
     stubFetch({
       [PENDING]: () => Response.json({ transfer: pending }),
@@ -183,7 +184,7 @@ describe("ownership offer (Owner)", () => {
 
 describe("ownership offer notice (target)", () => {
   it("lets the person offered accept, then reloads the workspace", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     let pending: OwnershipTransfer | null = transfer({
       from_user: { id: "u1", display_name: "Sana" },
       to_user: { id: "me", display_name: "Arslan" },
@@ -205,7 +206,7 @@ describe("ownership offer notice (target)", () => {
   });
 
   it("declines without reloading the workspace", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     const calls = stubFetch({
       [PENDING]: () =>
         Response.json({ transfer: transfer({ from_user: { id: "u1", display_name: null }, to_user: { id: "me", display_name: "Arslan" } }) }),
@@ -219,7 +220,7 @@ describe("ownership offer notice (target)", () => {
   });
 
   it("removes an offer that closed meanwhile instead of leaving buttons that fail", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     let pending: OwnershipTransfer | null = transfer({ to_user: { id: "me", display_name: "Arslan" } });
     stubFetch({
       [PENDING]: () => Response.json({ transfer: pending }),

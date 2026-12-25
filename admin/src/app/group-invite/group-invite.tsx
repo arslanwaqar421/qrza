@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
+import { Loading } from "@/components/loading";
 import {
   api,
   ApiError,
@@ -184,7 +185,7 @@ export function GroupInvite() {
 
   switch (state.kind) {
     case "loading":
-      return <p className="muted">Loading…</p>;
+      return <Loading />;
     case "no-token":
       return (
         <p role="alert" className="fail">
@@ -204,11 +205,9 @@ export function GroupInvite() {
             You&apos;ve joined {state.preview.group_name} in {state.preview.workspace_name}.
           </p>
           <p className="muted">See what you owe, add expenses and settle up. You&apos;ll find it on your home page too.</p>
-          <p>
-            <Link className="button" href={`/workspaces/${state.group.workspace_id}/groups/${state.group.group_id}`}>
-              Open the group
-            </Link>
-          </p>
+          <Link className="button" href={`/workspaces/${state.group.workspace_id}/groups/${state.group.group_id}`}>
+            Open the group
+          </Link>
         </>
       );
     case "declined":
@@ -232,10 +231,12 @@ export function GroupInvite() {
       {account === null ? (
         <>
           <p>Sign in or create an account with the email address the invitation was sent to.</p>
-          <p className="row">
-            <Link href={`/sign-in?next=${NEXT}`}>Sign in</Link>
-            <Link href={`/sign-up?next=${NEXT}`}>Create an account</Link>
-          </p>
+          <Link className="button" href={`/sign-in?next=${NEXT}`}>
+            Sign in
+          </Link>
+          <Link className="button quiet" href={`/sign-up?next=${NEXT}`}>
+            Create an account
+          </Link>
         </>
       ) : (
         <>

@@ -4,10 +4,15 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { Icon } from "@/components/icon";
+import { Loading } from "@/components/loading";
+import { Modal } from "@/components/modal";
 import { isOversightOff, OversightOff } from "@/components/oversight-off";
+import { PageHead } from "@/components/page-head";
 import { Picture } from "@/components/picture";
 import { ShowMore } from "@/components/show-more";
 import { api } from "@/lib/client/api";
+import { dialogs } from "@/lib/client/dialogs";
 import { canCreateGroup, canOversee } from "@/lib/client/permissions";
 import type { Group } from "@/lib/client/types";
 import { useCursorList } from "@/lib/client/use-cursor-list";
@@ -22,9 +27,28 @@ export default function GroupsPage() {
   const list = useCursorList<Group>(`/workspaces/${workspace.id}/groups?limit=100${query}`);
   const { load, reload, items } = list;
   const base = `/workspaces/${workspace.id}/groups`;
+  const [creating, setCreating] = useState(false);
 
   return (
     <section className="stack">
+      <PageHead title="Groups">
+        {canCreateGroup(workspace) && (
+          <button type="button" onClick={() => setCreating(true)}>
+            New group
+          </button>
+        )}
+      </PageHead>
+      {creating && (
+        <Modal title="New group" onClose={() => setCreating(false)}>
+          <CreateGroup
+            onCreated={() => {
+              setCreating(false);
+              dialogs.toast("Group created");
+              reload();
+            }}
+          />
+        </Modal>
+      )}
       {canOversee(workspace) &&
         (workspace.oversight_enabled ? (
           <label className="row">
@@ -37,27 +61,43 @@ export default function GroupsPage() {
             {workspace.role === "owner" && workspace.type === "organization" && " You can turn it on in Settings."}
           </p>
         ))}
-      {load.state === "loading" && <p className="muted">Loading…</p>}
+      {load.state === "loading" && <Loading />}
       {load.state === "failed" &&
         (isOversightOff(load.error) ? <OversightOff workspace={workspace} /> : <ErrorText error={load.error} />)}
       {load.state === "ready" &&
         (items.length === 0 ? (
-          <p className="muted">No groups yet.</p>
+          <p className="muted">No groups yet. A group is a trip, a flat or anything else you share costs for.</p>
         ) : (
           <ul className="list">
             {items.map((group) => (
-              <li key={group.id} className="named">
-                <Picture name={group.name} id={group.image_id} kind="group" size={2.25} />
-                <Link href={`${base}/${group.id}${oversight ? "?view=oversight" : ""}`}>{group.name}</Link>
-                {group.status === "archived" && <span className="muted"> · archived</span>}
-                {group.is_manager && <span className="muted"> · you manage it</span>}
+              <li key={group.id} className="line">
+                <Picture name={group.name} id={group.image_id} kind="group" size={2.75} />
+                <span className="grow">
+                  <Link className="title cover" href={`${base}/${group.id}${oversight ? "?view=oversight" : ""}`}>
+                    {group.name}
+                  </Link>
+                  <GroupNote group={group} />
+                </span>
+                <span className="muted">
+                  <Icon name="next" size={20} />
+                </span>
               </li>
             ))}
           </ul>
         ))}
       <ShowMore list={list} />
-      {canCreateGroup(workspace) && <CreateGroup onCreated={reload} />}
     </section>
+  );
+}
+
+/** What to know about a group before opening it. */
+function GroupNote({ group }: { group: Group }) {
+  const status = [group.is_manager && "You manage it", group.status === "archived" && "Archived"].filter(Boolean);
+  return (
+    <>
+      {group.description && <span className="sub">{group.description}</span>}
+      {status.length > 0 && <span className="sub">{status.join(", ")}</span>}
+    </>
   );
 }
 
@@ -90,20 +130,21 @@ function CreateGroup({ onCreated }: { onCreated: () => void }) {
   }
 
   return (
-    <form onSubmit={submit} className="stack card" aria-label="Create group">
-      <h2>Create a group</h2>
+    <form onSubmit={submit} className="stack" aria-label="Create group">
       <label>
         Name
         <input name="name" required maxLength={80} />
       </label>
       <label>
-        Description
+        What it is for (optional)
         <input name="description" maxLength={500} />
       </label>
       {error !== null && <ErrorText error={error} />}
-      <button type="submit" disabled={busy}>
-        {busy ? "Creating…" : "Create group"}
-      </button>
+      <div className="end-row">
+        <button type="submit" disabled={busy}>
+          {busy ? "Creating…" : "Create group"}
+        </button>
+      </div>
     </form>
   );
 }
