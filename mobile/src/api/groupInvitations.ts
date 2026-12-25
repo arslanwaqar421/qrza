@@ -1,10 +1,12 @@
 /**
- * Answering an invitation to one group, sent by mail to someone outside the
- * workspace. The token goes in a POST body only, never in a URL.
+ * Invitations to one group for someone outside its workspace: sending them, and
+ * answering one from its mail. The token goes in a POST body only, never in a URL,
+ * and only to the invitee's mailbox: the app that sends it never sees it.
  */
 
 import { session } from "../auth/session";
-import { request } from "./http";
+import { request, segment } from "./http";
+import { allPages } from "./paging";
 
 export type GroupInvitationPreview = {
   group_name: string;
@@ -13,7 +15,52 @@ export type GroupInvitationPreview = {
   expires_at: string;
 };
 
+/** An invitation as the group's managers see it. */
+export type GroupInvitation = {
+  id: string;
+  email: string;
+  status: "pending" | "accepted" | "rejected" | "revoked" | "expired";
+  expires_at: string;
+};
+
 export type JoinedGroup = { workspace_id: string; group_id: string };
+
+const invitationsOf = (workspaceId: string, groupId: string) =>
+  `/workspaces/${segment(workspaceId)}/groups/${segment(groupId)}/invitations`;
+
+/** The group's invitations still waiting for an answer; only its managers may ask. */
+export async function listPendingGroupInvitations(
+  workspaceId: string,
+  groupId: string,
+  signal?: AbortSignal,
+): Promise<GroupInvitation[]> {
+  const found = await allPages<GroupInvitation>(invitationsOf(workspaceId, groupId), signal);
+  return found.filter((invitation) => invitation.status === "pending");
+}
+
+/** Mail someone an invitation to this one group. */
+export function inviteToGroup(
+  workspaceId: string,
+  groupId: string,
+  email: string,
+): Promise<GroupInvitation> {
+  return session.authorized<GroupInvitation>(invitationsOf(workspaceId, groupId), {
+    method: "POST",
+    body: { email },
+  });
+}
+
+/** Withdraw an invitation that hasn't been answered. */
+export function revokeGroupInvitation(
+  workspaceId: string,
+  groupId: string,
+  invitationId: string,
+): Promise<void> {
+  return session.authorized<void>(
+    `${invitationsOf(workspaceId, groupId)}/${segment(invitationId)}`,
+    { method: "DELETE" },
+  );
+}
 
 /** What the invitation is for, while it can still be answered. No sign-in needed. */
 export function previewGroupInvitation(

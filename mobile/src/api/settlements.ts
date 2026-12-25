@@ -6,7 +6,7 @@ import type { Attachment } from "./files";
 import type { Group } from "./groups";
 import { segment } from "./http";
 import { allPages, type CursorPage } from "./paging";
-import type { Workspace } from "./workspaces";
+import type { GroupWorkspace } from "./workspaces";
 
 export type SettlementMethod =
   | "bank_transfer"
@@ -66,7 +66,7 @@ export const MAX_PROOFS = 3;
 export function canAttachProof(
   payment: Pick<SettlementDetail, "status" | "payer" | "recipient" | "attachments">,
   me: string | null,
-  workspace: Pick<Workspace, "status" | "role">,
+  workspace: Pick<GroupWorkspace, "status" | "role">,
   group: Pick<Group, "status"> | null,
 ): boolean {
   if (me === null) return false;

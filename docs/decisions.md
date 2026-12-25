@@ -241,3 +241,26 @@ upload conventions. They are open to change.
 - Only logos Wikimedia Commons lists as public domain are included (15 of 21, sources in
   `admin/public/providers/SOURCES.md`). The other six show their short name until their
   owners' artwork is cleared.
+
+## 2026-12-25: Guests take a full part in their group
+
+Asked for by Recky. A guest is an external participant: in one group by invitation, no
+member of its workspace.
+
+- Groups of a personal workspace can be shared with guests, as item 13 of 2026-12-21
+  already said. The workspace itself still takes no members. Because every personal
+  workspace is called "Personal", a guest sees "<Owner>'s personal workspace".
+- A guest reads the group's balances, debts and payments, records, confirms, rejects
+  and cancels payments as a member does, previews a split, reads an expense's history,
+  and attaches receipts and payment proof. Leaving still needs a zero balance.
+- A guest still cannot edit or reverse an expense, not even one they added, write off a
+  debt, or read reports, recurring expenses, the member list or anything else of the
+  workspace. `GET /workspaces/{id}` still answers 404 to them.
+- A guest sees payment proof only for payments they made or got: it may show bank
+  details. The payments themselves are the group's, as they are for members.
+- Being a party to an old debt or payment no longer shows it to someone who has left
+  the workspace and come back as a guest of another group, nor do their old uploads.
+- `GET /me/shared-groups` lists the groups the caller is a guest of, across workspaces,
+  with who shared each, its currency and settlement policy, and the caller's own net.
+  Both apps show it on their home screen as "Shared with you", and only when there are
+  any.

@@ -154,6 +154,15 @@ export function netWithText(net: string, currency: string): string {
   return way === "owed" ? `Owes you ${amount}` : `You owe ${amount}`;
 }
 
+/** Where the signed-in person stands in a whole group, from their own net there. */
+export function myStandingText(net: string, currency: string): string {
+  const way = direction(net);
+  if (way === "unknown") return "Balance unavailable";
+  if (way === "settled") return "Settled up";
+  const amount = formatAmount(magnitude(net), currency);
+  return way === "owed" ? `You get back ${amount}` : `You owe ${amount}`;
+}
+
 /** Why nothing can be paid or answered in an archived group. */
 export const GROUP_ARCHIVED_PAYMENTS = "This group is archived, so payments can't be recorded.";
 

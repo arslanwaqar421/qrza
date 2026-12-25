@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
+from qrza.core.sql import display_name_sql
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,7 +113,7 @@ _SUMMARY = (
     "SELECT e.id, e.group_id, e.status, sh.title, sh.amount, e.currency, sh.category_id,"  # noqa: S608
     " c.name AS category_name, sh.expense_date, sh.split_method,"
     " e.current_revision_no AS revision_no, e.version, e.created_by,"
-    " u.display_name AS created_by_name,"
+    f" {display_name_sql('u', 'e.created_by', 'e.group_id')} AS created_by_name,"
     " coalesce((SELECT s.share_amount FROM expense_splits s"
     f"  WHERE s.revision_id = {_CURRENT} AND s.user_id = app.current_user_id()), 0)"
     " AS my_share,"
@@ -318,10 +319,12 @@ async def has_settlements(session: AsyncSession, expense_id: uuid.UUID) -> bool:
 async def revisions_of(session: AsyncSession, expense_id: uuid.UUID) -> list[RevisionRow]:
     rows = await session.execute(
         text(
-            "SELECT r.id, r.revision_no, r.kind, r.title, r.description, r.amount, r.currency,"
+            "SELECT r.id, r.revision_no, r.kind, r.title, r.description, r.amount, r.currency,"  # noqa: S608
             " r.category_id, r.expense_date, r.split_method, r.reason, r.created_by,"
-            " u.display_name AS created_by_name, r.created_at"
-            " FROM expense_revisions r LEFT JOIN users u ON u.id = r.created_by"
+            f" {display_name_sql('u', 'r.created_by', 'e.group_id')} AS created_by_name,"
+            " r.created_at"
+            " FROM expense_revisions r JOIN expenses e ON e.id = r.expense_id"
+            " LEFT JOIN users u ON u.id = r.created_by"
             " WHERE r.expense_id = :e ORDER BY r.revision_no"
         ),
         {"e": expense_id},

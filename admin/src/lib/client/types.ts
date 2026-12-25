@@ -3,6 +3,9 @@
 export type WorkspaceRole = "owner" | "admin" | "member" | "viewer";
 export type SettlementPolicy = "automatic" | "recipient_confirmation";
 
+/** "external" is a guest: someone in a group who is no member of its workspace. */
+export type WorkspaceAccess = WorkspaceRole | "external";
+
 export interface Workspace {
   id: string;
   type: "personal" | "organization";
@@ -19,7 +22,7 @@ export interface Workspace {
   version: number;
   created_at: string;
   updated_at: string;
-  role: WorkspaceRole;
+  role: WorkspaceAccess;
   /** True once the workspace has an expense: base_currency can no longer change. */
   currency_locked: boolean;
 }
@@ -122,6 +125,22 @@ export interface Group {
   updated_at: string;
   /** True when the current user may rename, archive and change participants. */
   is_manager: boolean;
+}
+
+/** A group the current user is a guest of (GET /me/shared-groups). */
+export interface SharedGroup {
+  workspace_id: string;
+  workspace_name: string;
+  workspace_status: "active" | "archived";
+  currency: string;
+  settlement_policy: SettlementPolicy;
+  group_id: string;
+  group_name: string;
+  group_status: "active" | "archived";
+  shared_by: string;
+  joined_at: string;
+  /** Signed decimal: positive when the current user is owed, negative when they owe. */
+  net: string;
 }
 
 export interface Participant {

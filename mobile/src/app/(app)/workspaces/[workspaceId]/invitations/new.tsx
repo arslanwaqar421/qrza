@@ -14,7 +14,7 @@ import {
   USES_OPTIONS,
 } from "../../../../../api/members";
 import { getWorkspace, ROLE_LABELS } from "../../../../../api/workspaces";
-import { EMAIL_MAX, emailError, normaliseEmail } from "../../../../../auth/validation";
+import { EMAIL_MAX, inviteeEmailError, normaliseEmail } from "../../../../../auth/validation";
 import { useQuery } from "../../../../../data/useQuery";
 import { invitationLink } from "../../../../../links/inviteLink";
 import { Button } from "../../../../../ui/Button";
@@ -32,11 +32,6 @@ const KIND_OPTIONS = [
   { value: "link", label: "Share a code" },
   { value: "email", label: "One person by email" },
 ] as const;
-
-/** The invitation's own wording for a missing email; the rest is shared. */
-function inviteeEmailError(value: string): string | undefined {
-  return value.trim() ? emailError(value) : "Enter their email address.";
-}
 
 export default function NewInvitation() {
   const router = useRouter();

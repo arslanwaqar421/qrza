@@ -15,7 +15,7 @@ import { ApiError, messageFor } from "../api/errors";
 import type { Expense } from "../api/expenses";
 import type { Group } from "../api/groups";
 import type { Participant } from "../api/participants";
-import type { Workspace } from "../api/workspaces";
+import type { GroupWorkspace } from "../api/workspaces";
 import { formatAgo } from "../data/dates";
 import { cleanMultiline, reasonError } from "../data/textRules";
 import { Button } from "./Button";
@@ -27,7 +27,7 @@ import { colors, space } from "./theme";
 type Props = {
   workspaceId: string;
   expense: Expense;
-  workspace: Workspace;
+  workspace: GroupWorkspace;
   group: Group;
   participants: Participant[];
   myId: string | null;

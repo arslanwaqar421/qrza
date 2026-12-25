@@ -1,11 +1,11 @@
 """File uploads (API spec 8.4, P2), under /api/v1/workspaces/{workspace_id}
-(active workspace members only; anyone else gets the same 404 as for a
-workspace that does not exist):
+(active workspace members, and external participants for the groups they take part
+in; anyone else gets the same 404 as for a workspace that does not exist):
 
 - ``POST /uploads`` {purpose, content_type, size_bytes} -> 201 {file_id, url,
   fields, expires_at}: a presigned POST, valid 5 minutes, for JPEG, PNG or WEBP
-  up to 10 MB (415 file_type_not_allowed, 413 file_too_large). Owners, Admins
-  and Members; a Viewer gets 403. 409 workspace_archived in an archived
+  up to 10 MB (415 file_type_not_allowed, 413 file_too_large). Owners, Admins,
+  Members and external participants; a Viewer gets 403. 409 workspace_archived in an archived
   workspace, 409 storage_quota_exceeded once the workspace's files would pass
   its 1 GB storage quota.
 - ``POST /uploads/{file_id}/complete`` -> 202: the uploader says the bytes are
@@ -57,7 +57,6 @@ from qrza.modules.attachments.domain.attachments import Attachment
 from qrza.modules.attachments.domain.errors import FileError
 from qrza.modules.attachments.service import links, uploads
 from qrza.modules.groups.public import GroupsError, ParticipantSession
-from qrza.modules.tenancy.public import WorkspaceSession
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["attachments"])
 
@@ -93,7 +92,7 @@ async def _limit(request: Request, rules: list[RateRule]) -> None:
 
 @router.post("/uploads", status_code=status.HTTP_201_CREATED, response_model=UploadResponse)
 async def request_upload(
-    body: UploadRequest, scope: WorkspaceSession, request: Request, response: Response
+    body: UploadRequest, scope: ParticipantSession, request: Request, response: Response
 ) -> UploadResponse:
     user = str(scope.user_id)
     await _limit(
@@ -137,7 +136,7 @@ async def _queue_check(request: Request, check: uploads.CheckRequest) -> None:
 )
 async def complete_upload(
     file_id: uuid.UUID,
-    scope: WorkspaceSession,
+    scope: ParticipantSession,
     request: Request,
     response: Response,
     background: BackgroundTasks,
@@ -184,7 +183,7 @@ def attachment_response(found: Attachment) -> AttachmentResponse:
 
 
 async def _attach(
-    scope: WorkspaceSession,
+    scope: ParticipantSession,
     request: Request,
     response: Response,
     call: Callable[[], Awaitable[Attachment]],
@@ -209,7 +208,7 @@ async def _attach(
 async def attach_to_expense(
     expense_id: uuid.UUID,
     body: AttachRequest,
-    scope: WorkspaceSession,
+    scope: ParticipantSession,
     request: Request,
     response: Response,
 ) -> AttachmentResponse:
@@ -222,7 +221,7 @@ async def attach_to_expense(
     "/expenses/{expense_id}/attachments/{file_id}", status_code=status.HTTP_204_NO_CONTENT
 )
 async def detach_from_expense(
-    expense_id: uuid.UUID, file_id: uuid.UUID, scope: WorkspaceSession, request: Request
+    expense_id: uuid.UUID, file_id: uuid.UUID, scope: ParticipantSession, request: Request
 ) -> Response:
     await _limit(
         request,
@@ -243,7 +242,7 @@ async def detach_from_expense(
 async def attach_to_settlement(
     settlement_id: uuid.UUID,
     body: AttachRequest,
-    scope: WorkspaceSession,
+    scope: ParticipantSession,
     request: Request,
     response: Response,
 ) -> AttachmentResponse:

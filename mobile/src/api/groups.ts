@@ -1,9 +1,11 @@
 /** Groups inside a workspace, called as the signed-in user. */
 
 import { session } from "../auth/session";
+import { ApiError } from "./errors";
 import { segment } from "./http";
 import { allPages } from "./paging";
-import { getWorkspace, type Workspace } from "./workspaces";
+import { getGroupWorkspace, sharedGroupsIn } from "./sharedGroups";
+import type { GroupWorkspace, Workspace } from "./workspaces";
 
 export type Group = {
   id: string;
@@ -40,14 +42,34 @@ export function getGroup(workspaceId: string, groupId: string, signal?: AbortSig
   return session.authorized<Group>(groupPath(workspaceId, groupId), { signal });
 }
 
+/** What names a group and says whether it can still change. */
+export type GroupName = Pick<Group, "id" | "name" | "status">;
+
+/** The person's groups in a workspace; for a guest there, the ones shared with them. */
+export async function listGroupNames(
+  workspaceId: string,
+  signal?: AbortSignal,
+): Promise<GroupName[]> {
+  try {
+    return await listGroups(workspaceId, signal);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 404) throw error;
+    return (await sharedGroupsIn(workspaceId, signal)).map((group) => ({
+      id: group.group_id,
+      name: group.group_name,
+      status: group.group_status,
+    }));
+  }
+}
+
 /** A group with the workspace it belongs to, which decides what can be done with it. */
 export async function loadGroupWithWorkspace(
   workspaceId: string,
   groupId: string,
   signal?: AbortSignal,
-): Promise<{ workspace: Workspace; group: Group }> {
+): Promise<{ workspace: GroupWorkspace; group: Group }> {
   const [workspace, group] = await Promise.all([
-    getWorkspace(workspaceId, signal),
+    getGroupWorkspace(workspaceId, signal),
     getGroup(workspaceId, groupId, signal),
   ]);
   return { workspace, group };
@@ -88,7 +110,10 @@ export function canCreateGroup(workspace: Workspace): boolean {
 }
 
 /** A manager who is still a contributor in an active workspace and group. */
-export function canManageGroup(workspace: Workspace, group: Group): boolean {
+export function canManageGroup(
+  workspace: Pick<GroupWorkspace, "status" | "role">,
+  group: Group,
+): boolean {
   return (
     group.is_manager &&
     group.status === "active" &&
@@ -97,8 +122,17 @@ export function canManageGroup(workspace: Workspace, group: Group): boolean {
   );
 }
 
+/**
+ * Who may invite someone from outside the workspace to the group: its managers,
+ * in an organization's workspace and in a personal one alike.
+ */
+export const canInviteToGroup = canManageGroup;
+
 /** A manager who is still a contributor can bring an archived group back. */
-export function canRestoreGroup(workspace: Workspace, group: Group): boolean {
+export function canRestoreGroup(
+  workspace: Pick<GroupWorkspace, "status" | "role">,
+  group: Group,
+): boolean {
   return (
     group.is_manager &&
     group.status === "archived" &&

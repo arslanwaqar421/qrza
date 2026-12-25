@@ -29,6 +29,11 @@ export function emailError(value: string): string | undefined {
   return undefined;
 }
 
+/** An invitee's email: its own wording when missing, the rest is shared. */
+export function inviteeEmailError(value: string): string | undefined {
+  return value.trim() ? emailError(value) : "Enter their email address.";
+}
+
 export function newPasswordError(value: string): string | undefined {
   // The API counts characters after NFKC normalisation.
   const length = [...value.normalize("NFKC")].length;

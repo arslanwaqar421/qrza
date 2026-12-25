@@ -20,6 +20,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
+from qrza.core.sql import display_name_sql
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,11 +73,13 @@ class PersonNetRow:
     net: Decimal
 
 
+_DEBTOR = display_name_sql("ud", "d.debtor_user_id", "d.group_id")
+_CREDITOR = display_name_sql("uc", "d.creditor_user_id", "d.group_id")
 _SELECT = (
-    "SELECT d.id, d.group_id, d.expense_id, e.title AS expense_title,"
-    " d.debtor_user_id, ud.display_name AS debtor_name,"
+    "SELECT d.id, d.group_id, d.expense_id, e.title AS expense_title,"  # noqa: S608
+    f" d.debtor_user_id, {_DEBTOR} AS debtor_name,"
     " app.user_avatar(d.debtor_user_id) AS debtor_avatar_id,"
-    " d.creditor_user_id, uc.display_name AS creditor_name,"
+    f" d.creditor_user_id, {_CREDITOR} AS creditor_name,"
     " app.user_avatar(d.creditor_user_id) AS creditor_avatar_id, d.currency,"
     " d.original_amount, d.current_amount, d.outstanding_amount, d.status,"
     " d.created_at, d.settled_at"
@@ -208,22 +211,25 @@ async def settlements(session: AsyncSession, debt_id: uuid.UUID) -> list[Settlem
 async def my_totals(session: AsyncSession) -> list[PersonNetRow]:
     """The caller's net with each person over open debts in the workspace:
     positive when that person owes the caller."""
+    name = display_name_sql("u", "x.user_id", "x.group_id")
     rows = await session.execute(
         text(
-            "SELECT x.user_id, u.display_name, app.user_avatar(x.user_id) AS avatar_id,"
-            " x.currency, sum(x.delta) AS net FROM ("
-            "  SELECT d.debtor_user_id AS user_id, d.currency, d.outstanding_amount AS delta"
+            "SELECT n.user_id, max(n.name) AS display_name,"  # noqa: S608
+            " app.user_avatar(n.user_id) AS avatar_id, n.currency, sum(n.net) AS net FROM ("
+            f" SELECT x.user_id, {name} AS name, x.currency, sum(x.delta) AS net FROM ("
+            "  SELECT d.debtor_user_id AS user_id, d.group_id, d.currency,"
+            "    d.outstanding_amount AS delta"
             "    FROM debts d WHERE d.workspace_id = app.current_workspace()"
             "    AND d.creditor_user_id = app.current_user_id()"
             "    AND d.status IN ('open', 'partially_settled')"
             "  UNION ALL"
-            "  SELECT d.creditor_user_id, d.currency, -d.outstanding_amount"
+            "  SELECT d.creditor_user_id, d.group_id, d.currency, -d.outstanding_amount"
             "    FROM debts d WHERE d.workspace_id = app.current_workspace()"
             "    AND d.debtor_user_id = app.current_user_id()"
             "    AND d.status IN ('open', 'partially_settled')) x"
             " LEFT JOIN users u ON u.id = x.user_id"
-            " GROUP BY x.user_id, u.display_name, x.currency"
-            " ORDER BY x.user_id"
+            " GROUP BY x.user_id, x.group_id, u.display_name, x.currency) n"
+            " GROUP BY n.user_id, n.currency ORDER BY n.user_id"
         )
     )
     return [

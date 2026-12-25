@@ -11,7 +11,7 @@ import { api } from "@/lib/client/api";
 import { groupImagePath, setGroupImage } from "@/lib/client/files";
 import { GroupContext, useCanManageGroup, useCanRestoreGroup, useGroup } from "@/lib/client/group";
 import { isUuid } from "@/lib/client/ids";
-import { canOversee } from "@/lib/client/permissions";
+import { canOversee, isGuest } from "@/lib/client/permissions";
 import type { Group } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
@@ -44,12 +44,15 @@ export function GroupShell({ children }: { children: ReactNode }) {
   }
 
   const group = load.data;
+  const guest = isGuest(workspace);
   return (
     <GroupContext.Provider value={{ group, oversight, readQuery, reload }}>
       <section className="stack">
-        <p>
-          <Link href={`/workspaces/${workspace.id}/groups`}>All groups</Link>
-        </p>
+        {!guest && (
+          <p>
+            <Link href={`/workspaces/${workspace.id}/groups`}>All groups</Link>
+          </p>
+        )}
         <h2>
           <Named name={group.name} id={group.image_id} kind="group" size={2.25}>
             {group.name}
@@ -62,7 +65,7 @@ export function GroupShell({ children }: { children: ReactNode }) {
             audit log.
           </p>
         )}
-        <GroupTabs workspaceId={workspace.id} groupId={group.id} oversight={oversight} />
+        <GroupTabs workspaceId={workspace.id} groupId={group.id} oversight={oversight} guest={guest} />
         {children}
       </section>
     </GroupContext.Provider>
@@ -71,17 +74,28 @@ export function GroupShell({ children }: { children: ReactNode }) {
 
 /**
  * Overview, Activity, Report and Recurring of the group, keeping an oversight view
- * on each. Recurring expenses have no oversight read, so that tab is left out there.
+ * on each. Recurring expenses have no oversight read, so that tab is left out there;
+ * a guest of the group has neither its report nor its recurring expenses.
  */
-function GroupTabs({ workspaceId, groupId, oversight }: { workspaceId: string; groupId: string; oversight: boolean }) {
+function GroupTabs({
+  workspaceId,
+  groupId,
+  oversight,
+  guest,
+}: {
+  workspaceId: string;
+  groupId: string;
+  oversight: boolean;
+  guest: boolean;
+}) {
   const pathname = usePathname();
   const base = `/workspaces/${workspaceId}/groups/${groupId}`;
   const view = oversight ? "?view=oversight" : "";
   const tabs = [
     { path: base, label: "Overview" },
     { path: `${base}/activity`, label: "Activity" },
-    { path: `${base}/report`, label: "Report" },
-    ...(oversight ? [] : [{ path: `${base}/recurring`, label: "Recurring" }]),
+    ...(guest ? [] : [{ path: `${base}/report`, label: "Report" }]),
+    ...(oversight || guest ? [] : [{ path: `${base}/recurring`, label: "Recurring" }]),
   ];
   return (
     <nav className="tabs" aria-label="Group">

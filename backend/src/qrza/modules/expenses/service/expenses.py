@@ -48,7 +48,7 @@ from qrza.modules.groups.public import (
     visible_group,
     writable_group,
 )
-from qrza.modules.tenancy.public import WorkspaceScope, get_workspace
+from qrza.modules.tenancy.public import WorkspaceScope, workspace_currency
 
 # Roles that may record expenses (a Viewer only reads). An external participant
 # records them in the one group they take part in.
@@ -251,7 +251,7 @@ async def preview_split(
     currency or names someone who is not an active participant of the group.
     """
     participants = await active_participant_ids(scope, group_id)
-    if draft.amount.currency != (await get_workspace(scope)).base_currency:
+    if draft.amount.currency != await workspace_currency(scope):
         raise InvalidExpenseError(posting.CURRENCY_MESSAGE)
     named = set(draft.payers) | {p.user_id for p in draft.participants}
     if not named <= participants:

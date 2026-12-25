@@ -3,7 +3,8 @@
 Other modules may import only from this file, never from groups.api, .service,
 .domain or .repo. ``router`` serves groups, participants, balances, categories
 and group invitations under /api/v1/workspaces/{workspace_id}, and answering a
-group invitation under /api/v1/group-invitations.
+group invitation under /api/v1/group-invitations, and the caller's groups as a
+guest under /api/v1/me/shared-groups.
 
 ``GroupSession`` (path ``workspace_id`` and ``group_id``) and
 ``ParticipantSession`` (path ``workspace_id``) are the only scopes that admit
@@ -29,6 +30,7 @@ from fastapi import APIRouter
 from qrza.modules.groups.api.dependencies import GroupSession, ParticipantSession
 from qrza.modules.groups.api.invitations import router as _invitations_router
 from qrza.modules.groups.api.routes import router as _groups_router
+from qrza.modules.groups.api.shared import router as _shared_router
 from qrza.modules.groups.domain.errors import GroupsError
 from qrza.modules.groups.domain.model import Group
 from qrza.modules.groups.service.access import reading as oversight_reading
@@ -40,6 +42,7 @@ from qrza.modules.tenancy.public import WorkspaceScope
 router = APIRouter()
 router.include_router(_groups_router)
 router.include_router(_invitations_router)
+router.include_router(_shared_router)
 
 
 async def writable_group(scope: WorkspaceScope, group_id: uuid.UUID) -> Group:

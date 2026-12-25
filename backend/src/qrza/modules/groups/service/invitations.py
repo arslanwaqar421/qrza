@@ -2,7 +2,7 @@
 
 A group's managers invite an email that is not an active member's: the token is
 mailed (see the API layer) and only its SHA-256 is stored; the database sets the
-7-day expiry and refuses personal workspaces, archived groups and workspaces,
+7-day expiry and refuses archived groups and workspaces,
 a second pending invitation for the same email and group and, to an Owner or
 Admin only, a member's email (a Member managing their own group is not told whose
 email it is: the invitation is made, and accepting it refuses members).
@@ -37,7 +37,6 @@ from qrza.modules.groups.domain.errors import (
     InvitationEmailMismatchError,
     InvitationNotFoundError,
     InvitationNotPendingError,
-    PersonalWorkspaceRestrictedError,
     UserDeactivatedError,
 )
 from qrza.modules.groups.domain.model import (
@@ -52,7 +51,7 @@ from qrza.modules.groups.repo import participants as participants_repo
 from qrza.modules.groups.service.access import managed, require_manager, visible, writable
 from qrza.modules.groups.service.errors import translated
 from qrza.modules.membership.public import new_token, token_hash
-from qrza.modules.tenancy.public import WorkspaceScope, get_workspace
+from qrza.modules.tenancy.public import WorkspaceScope
 
 Sessions = async_sessionmaker[AsyncSession]
 
@@ -78,8 +77,6 @@ async def create_invitation(
 ) -> IssuedInvitation:
     group = await visible(scope, group_id)
     require_manager(scope, group)
-    if (await get_workspace(scope)).type != "organization":
-        raise PersonalWorkspaceRestrictedError
     await writable(scope, group)
     if await repo.email_is_deactivated(scope.session, email):
         raise UserDeactivatedError

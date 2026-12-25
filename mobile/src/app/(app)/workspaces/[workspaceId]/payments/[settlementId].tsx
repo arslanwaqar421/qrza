@@ -11,7 +11,7 @@ import {
   METHOD_LABELS,
   STATUS_LABELS,
 } from "../../../../../api/settlements";
-import { getWorkspace } from "../../../../../api/workspaces";
+import { getGroupWorkspace } from "../../../../../api/sharedGroups";
 import { useSession } from "../../../../../auth/useSession";
 import { formatMoment } from "../../../../../data/dates";
 import { changeLabel, labelFor } from "../../../../../data/debtDetail";
@@ -40,7 +40,7 @@ export default function PaymentScreen() {
   const load = useCallback(
     async (signal: AbortSignal) => {
       const [workspace, payment] = await Promise.all([
-        getWorkspace(workspaceId, signal),
+        getGroupWorkspace(workspaceId, signal),
         getSettlement(workspaceId, settlementId, signal),
       ]);
       // The group says whether it's archived; one that can't be read is left

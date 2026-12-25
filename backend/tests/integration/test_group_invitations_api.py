@@ -186,18 +186,20 @@ async def test_an_external_participant_reaches_nothing_else(
         ("GET", invitations_path(team, trip), None),
         ("POST", invitations_path(team, trip), {"email": "friend@example.test"}),
         ("POST", f"{team.path}/groups/{trip}/participants", {"user_id": str(me.id)}),
-        ("GET", f"{team.path}/groups/{trip}/balances", None),
+        ("GET", f"{team.path}/groups/{hidden}/balances", None),
         ("GET", f"{team.path}/expenses", None),
-        ("GET", f"{team.path}/debts", None),
-        ("GET", f"{team.path}/debts?group_id={hidden}", None),
-        ("GET", f"{team.path}/balances/me", None),
-        ("GET", f"{team.path}/settlements", None),
-        ("GET", f"{team.path}/categories", None),
+        ("GET", f"{team.path}/dashboard", None),
+        ("GET", f"{team.path}/reports/personal", None),
+        ("POST", f"{team.path}/categories", {"name": "Mine"}),
+        ("GET", f"{team.path}/groups/{trip}/recurring-expenses", None),
     ):
         response = await api.call(method, path, me, payload)
         # An expense they cannot see answers as it does to a member who cannot.
         expected = "expense_not_found" if path.endswith(other_expense) else "not_found"
         assert codes(response) == [(404, expected)], (method, path)
+    # Reads of their own group leave the hidden one out.
+    for path in (f"debts?group_id={hidden}", f"settlements?group_id={hidden}"):
+        assert (await api.ok("GET", f"{team.path}/{path}", me))["data"] == [], path
 
 
 # ---------------------------------------------------------------- refusals
@@ -252,17 +254,6 @@ async def test_invitations_to_members_twice_or_to_bad_places_are_refused(
             (422, "validation_failed")
         ], bad
     assert (await api.call("POST", invitations_path(team, trip), team.member, {})).is_client_error
-
-    mine = await api.ok("GET", "/workspaces", team.member)
-    (personal,) = [w for w in mine["data"] if w["type"] == "personal"]
-    solo = await api.ok("POST", f"/workspaces/{personal['id']}/groups", team.member, {"name": "S"})
-    refused = await api.call(
-        "POST",
-        f"/workspaces/{personal['id']}/groups/{solo['id']}/invitations",
-        team.member,
-        {"email": "friend@example.test"},
-    )
-    assert codes(refused) == [(409, "personal_workspace_restricted")]
 
     await api.ok("POST", f"{team.path}/groups/{trip}/archive", team.member)
     archived = await invite(api, team, trip, team.member, "friend@example.test")

@@ -106,6 +106,8 @@ const MESSAGES = new Map<string, string>(
     invalid_transfer_target: "Ownership can only go to another active member of this workspace.",
     personal_workspace_restricted: "Your personal workspace can't change owner.",
     invitation_not_pending: "Only a pending invitation can be revoked.",
+    invitation_already_pending:
+      "They've already been invited to this group and haven't answered yet.",
     invitation_invalid: "This invitation code isn't valid. Ask for a new one.",
     email_unverified:
       "This invitation couldn't be accepted. Email invitations need a verified email address.",

@@ -15,7 +15,7 @@ import {
   SETTLEMENT_STATUS_LABEL,
 } from "@/lib/client/labels";
 import { formatAmount } from "@/lib/client/money";
-import { canOversee, canWriteOffDebt } from "@/lib/client/permissions";
+import { canOversee, canWriteOffDebt, isGuest } from "@/lib/client/permissions";
 import { useAccount } from "@/lib/client/session";
 import type { DebtDetail, Person, SettlementMethod, SettlementStatus } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
@@ -70,7 +70,11 @@ export function DebtView() {
   return (
     <section className="stack">
       <p>
-        <Link href={`/workspaces/${workspace.id}/debts`}>All your debts</Link>
+        {isGuest(workspace) ? (
+          <Link href={`/workspaces/${workspace.id}/groups/${debt.group_id}`}>Back to the group</Link>
+        ) : (
+          <Link href={`/workspaces/${workspace.id}/debts`}>All your debts</Link>
+        )}
       </p>
       <h2>
         {name(debt.debtor)} {debt.debtor.id === account.id ? "owe" : "owes"} {whom(debt.creditor)}
