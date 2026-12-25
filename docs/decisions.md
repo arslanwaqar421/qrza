@@ -159,3 +159,20 @@ SAD's retry rule, and why:
   DEFINER functions owned by the new `qrza_janitor` role (NOLOGIN, BYPASSRLS,
   DELETE on those four tables only). Each one encodes its own rule and works
   only in the workspace in context.
+
+## 2026-12-24: Linking Google from the admin web
+
+- `POST /auth/identities` takes an ID token with a server nonce, which only the
+  apps can produce. The admin web links with the Authorization Code flow and
+  PKCE instead: `POST /auth/identities/{provider}/authorize` answers
+  `authorization_url` and the `X-OAuth-Binding` header, and
+  `POST /auth/identities/{provider}/finish` takes `{code, state}` with that
+  header. It uses the web sign-in's redirect URI.
+- A link state is kept apart from sign-in states and names the user who started
+  it, as well as the browser. Neither kind works at the other's endpoint.
+- Finishing answers 400 `oauth_failed`, not the sign-in routes' 401: the caller
+  is signed in, and the admin server takes a 401 there for a lost session.
+- Both need a sign-in in the last five minutes, checked before the state is used
+  up at finish.
+- `GET /auth/identities` lists the caller's linked providers and `has_password`,
+  so a client can tell that unlinking would be refused.

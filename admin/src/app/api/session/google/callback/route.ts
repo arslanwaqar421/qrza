@@ -3,10 +3,14 @@ import type { NextRequest, NextResponse } from "next/server";
 import { callBackend } from "@/lib/server/backend";
 import {
   backToSignIn,
+  clearLinkCookies,
   clearOAuthCookies,
   oauthToken,
+  readLinkCookies,
   readOAuthCookies,
+  redirect,
   sameToken,
+  setLinkCode,
   setPendingTokens,
 } from "@/lib/server/google";
 import { readSignIn } from "@/lib/server/start-session";
@@ -29,6 +33,8 @@ const EXPLAINED = new Set([
  */
 export async function GET(request: NextRequest): Promise<NextResponse> {
   const params = request.nextUrl.searchParams;
+  const linking = linkReturn(request);
+  if (linking) return linking;
   const saved = readOAuthCookies(request);
   const finish = (outcome: string) => {
     const response = backToSignIn(outcome, saved.next);
@@ -67,5 +73,32 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   // alive until its refresh token expires.
   const response = finish("signed_in");
   setPendingTokens(response, signedIn.pair);
+  return response;
+}
+
+/**
+ * A return from linking Google (not signing in): the state Google returned is
+ * the one in the link cookie. The API is not called, because Google's return
+ * is cross-site and brings no session cookies; the code waits in a cookie for
+ * the Account page's same-origin POST. Null when this is not a link.
+ */
+function linkReturn(request: NextRequest): NextResponse | null {
+  const params = request.nextUrl.searchParams;
+  const state = oauthToken(params.get("state"));
+  const saved = readLinkCookies(request);
+  if (!state || !saved.state || !sameToken(state, saved.state)) return null;
+  if (params.get("error") === "access_denied") {
+    const response = redirect("/account?google=cancelled");
+    clearLinkCookies(response);
+    return response;
+  }
+  const code = params.get("code");
+  if (!code || code.length > CODE_MAX) {
+    const response = redirect("/account?google=failed");
+    clearLinkCookies(response);
+    return response;
+  }
+  const response = redirect("/account?google=link");
+  setLinkCode(response, code);
   return response;
 }

@@ -11,6 +11,11 @@ The state and code travel in the redirect URL, where history, proxy logs or an
 extension may see them, so they alone never sign anyone in: the web sign-in also
 hands back a random browser binding, never in a URL, of which Redis keeps only
 the SHA-256. The callback needs it; a missing or wrong one uses up the state.
+
+The admin web also links Google to a signed-in account with the same code flow
+(``start_web_link``, ``account_from_web_link``). Its states live under their own
+key prefix and name the user who started, so a sign-in state never links, a link
+state never signs in, and one user's started link attaches nothing to another.
 """
 
 import base64
@@ -19,7 +24,9 @@ import hmac
 import json
 import secrets
 import unicodedata
+import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -36,6 +43,7 @@ STATE_TTL = timedelta(minutes=10)
 DISPLAY_NAME_MAX_LENGTH = 60
 _NONCE_KEY = "qrza:oauth:nonce:"
 _STATE_KEY = "qrza:oauth:state:"
+_LINK_STATE_KEY = "qrza:oauth:link:"
 
 
 def _key(prefix: str, value: str) -> str:
@@ -115,9 +123,11 @@ def _binding_hash(binding: str) -> str:
     return hashlib.sha256(binding.encode()).hexdigest()
 
 
-async def start_web_sign_in(redis: Redis, google: GoogleSignIn) -> tuple[str, str]:
-    """Keep a new state, nonce, PKCE verifier and the hash of a new browser
-    binding; the Google URL to send the browser to, and the binding (for the
+async def _start_web_flow(
+    redis: Redis, google: GoogleSignIn, prefix: str, extra: dict[str, str]
+) -> tuple[str, str]:
+    """Keep a new state, nonce, PKCE verifier, the hash of a new browser binding
+    and ``extra``; the Google URL to send the browser to, and the binding (for the
     caller to keep outside any URL)."""
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
@@ -126,9 +136,31 @@ async def start_web_sign_in(redis: Redis, google: GoogleSignIn) -> tuple[str, st
     challenge = (
         base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     )
-    saved = json.dumps({"nonce": nonce, "verifier": verifier, "binding": _binding_hash(binding)})
-    await _put(redis, _key(_STATE_KEY, state), saved, STATE_TTL)
+    saved = json.dumps(
+        {"nonce": nonce, "verifier": verifier, "binding": _binding_hash(binding), **extra}
+    )
+    await _put(redis, _key(prefix, state), saved, STATE_TTL)
     return google.authorize_url(state=state, nonce=nonce, code_challenge=challenge), binding
+
+
+async def _take_web_flow(
+    redis: Redis, prefix: str, state: str, binding: str | None
+) -> dict[str, Any]:
+    """Use up the state and check the browser binding against it; what was kept."""
+    saved = await _take(redis, _key(prefix, state))
+    if saved is None:
+        raise InvalidIdTokenError
+    values: dict[str, Any] = json.loads(saved)
+    if binding is None or not hmac.compare_digest(
+        _binding_hash(binding).encode(), str(values["binding"]).encode()
+    ):
+        raise InvalidIdTokenError
+    return values
+
+
+async def start_web_sign_in(redis: Redis, google: GoogleSignIn) -> tuple[str, str]:
+    """The Google URL and browser binding that start the admin web's sign-in."""
+    return await _start_web_flow(redis, google, _STATE_KEY, {})
 
 
 async def finish_web_sign_in(
@@ -144,15 +176,30 @@ async def finish_web_sign_in(
 ) -> tuple[SignedIn, bool]:
     """Use up the state, check the browser binding against it, exchange the code
     with its verifier, check the ID token's nonce, then sign in."""
-    saved = await _take(redis, _key(_STATE_KEY, state))
-    if saved is None:
-        raise InvalidIdTokenError
-    values = json.loads(saved)
-    if binding is None or not hmac.compare_digest(
-        _binding_hash(binding).encode(), str(values["binding"]).encode()
-    ):
-        raise InvalidIdTokenError
+    values = await _take_web_flow(redis, _STATE_KEY, state, binding)
     account = await google.account_from_code(
         code, verifier=values["verifier"], nonce=values["nonce"]
     )
     return await accounts.sign_in_with_provider(sessions, keys, _provider_account(account), client)
+
+
+async def start_web_link(redis: Redis, google: GoogleSignIn, user_id: uuid.UUID) -> tuple[str, str]:
+    """The Google URL and browser binding that start this user's web link."""
+    return await _start_web_flow(redis, google, _LINK_STATE_KEY, {"user": str(user_id)})
+
+
+async def account_from_web_link(
+    redis: Redis,
+    google: GoogleSignIn,
+    user_id: uuid.UUID,
+    *,
+    code: str,
+    state: str,
+    binding: str | None,
+) -> GoogleAccount:
+    """Use up a link state, check its binding and that this user started it, and
+    give the Google account the code stands for."""
+    values = await _take_web_flow(redis, _LINK_STATE_KEY, state, binding)
+    if values["user"] != str(user_id):
+        raise InvalidIdTokenError
+    return await google.account_from_code(code, verifier=values["verifier"], nonce=values["nonce"])
