@@ -104,7 +104,7 @@ async def offer(scope: WorkspaceScope, to_user_id: uuid.UUID) -> OwnershipTransf
         if db_constraint(error) == _ONE_PENDING:
             raise TransferAlreadyPendingError from None
         raise
-    # Notifications (not built yet): both people get a mandatory notification here.
+    # The database tells both people (notify_ownership_transfer, migration 0017).
     log.info(
         "ownership_transfer_offered",
         workspace_id=str(scope.workspace_id),
@@ -132,7 +132,7 @@ async def accept(scope: WorkspaceScope, transfer_id: uuid.UUID) -> OwnershipTran
         named = await set_workspace_owner(scope, scope.user_id)
     if not (promoted and demoted and named):  # pragma: no cover - the database allows all three
         raise TransferNotPendingError
-    # Notifications (not built yet): both people get a mandatory notification here.
+    # The database tells both people (notify_ownership_transfer, migration 0017).
     log.info(
         "ownership_transfer_accepted",
         workspace_id=str(scope.workspace_id),
@@ -166,7 +166,7 @@ async def _end(
     with translated():
         if not await repo.respond(scope.session, transfer.id, status):
             raise TransferNotPendingError
-    # Notifications (not built yet): both people get a mandatory notification here.
+    # The database tells both people (notify_ownership_transfer, migration 0017).
     log.info(
         f"ownership_transfer_{status}",
         workspace_id=str(scope.workspace_id),
