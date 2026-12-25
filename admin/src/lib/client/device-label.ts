@@ -24,8 +24,17 @@ const SYSTEMS: [RegExp, string][] = [
 export function deviceLabel(session: { device_name: string | null; user_agent: string | null }): string {
   if (session.device_name) return session.device_name;
   const agent = session.user_agent ?? "";
+  // The mobile app: the default agents of its own HTTP stacks, as the app itself reads them.
+  if (/^(?!Mozilla\/).*CFNetwork\/.*Darwin\//.test(agent)) return "QRZA app on iPhone or iPad";
+  if (/^okhttp\//.test(agent)) return "QRZA app on Android";
   const browser = BROWSERS.find(([pattern]) => pattern.test(agent))?.[1];
   const system = SYSTEMS.find(([pattern]) => pattern.test(agent))?.[1];
   if (browser && system) return `${browser} on ${system}`;
   return browser ?? system ?? "Unknown device";
+}
+
+/** Where a session was last used, e.g. "Near Lahore, Pakistan", or null when unknown. */
+export function placeLabel(session: { city: string | null; country: string | null }): string | null {
+  if (session.city) return `Near ${[session.city, session.country].filter(Boolean).join(", ")}`;
+  return session.country ? `In ${session.country}` : null;
 }
