@@ -51,6 +51,12 @@ export const AUDIT_ACTIONS = [
   "workspace.updated",
 ] as const;
 
+/** An action in plain words: "expense.created" reads "Expense created". */
+export function actionLabel(action: string): string {
+  const words = action.replace(/[._]/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 /**
  * The start of a local calendar day (YYYY-MM-DD) as an ISO timestamp, or null
  * for anything else. ``nextDay`` gives the start of the following day, for an

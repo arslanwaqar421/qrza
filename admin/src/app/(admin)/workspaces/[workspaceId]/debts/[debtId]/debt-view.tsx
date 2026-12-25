@@ -47,6 +47,8 @@ export function DebtView() {
   const debt = load.data;
   const name = (person: Person) =>
     person.id === account.id ? "You" : (person.display_name ?? "Former member");
+  /** The same person after a verb: "paid you", not "paid You". */
+  const whom = (person: Person) => (person.id === account.id ? "you" : name(person));
   const actor = (id: string) =>
     id === account.id
       ? "You"
@@ -71,7 +73,7 @@ export function DebtView() {
         <Link href={`/workspaces/${workspace.id}/debts`}>All your debts</Link>
       </p>
       <h2>
-        {name(debt.debtor)} {debt.debtor.id === account.id ? "owe" : "owes"} {name(debt.creditor)}
+        {name(debt.debtor)} {debt.debtor.id === account.id ? "owe" : "owes"} {whom(debt.creditor)}
       </h2>
       {oversight && <p className="muted">You&apos;re viewing this debt as a workspace admin. It is read-only here.</p>}
       <dl className="facts">

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ErrorText } from "@/components/error-text";
 import { actorName, localDateTime } from "@/lib/client/audit";
 import { formatAmount } from "@/lib/client/money";
+import { canCreateGroup, canManageInvitations } from "@/lib/client/permissions";
 import type { Dashboard } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
@@ -61,7 +62,10 @@ export default function WorkspaceHomePage() {
       <section className="stack" aria-label="Recent activity">
         <h2>Recent activity</h2>
         {recent_activity.length === 0 ? (
-          <p className="muted">Nothing has happened in your groups yet.</p>
+          <>
+            <p className="muted">Nothing has happened in your groups yet.</p>
+            <FirstSteps />
+          </>
         ) : (
           <ol className="list">
             {recent_activity.map((item) => (
@@ -76,5 +80,28 @@ export default function WorkspaceHomePage() {
         )}
       </section>
     </>
+  );
+}
+
+/** What to do first in a quiet workspace, for someone who may. */
+function FirstSteps() {
+  const { workspace } = useWorkspace();
+  if (!canCreateGroup(workspace)) return null;
+  const base = `/workspaces/${workspace.id}`;
+  return (
+    <div className="stack card" role="group" aria-label="First steps">
+      <h3>First steps</h3>
+      <ol className="bullets">
+        {canManageInvitations(workspace) && (
+          <li>
+            <Link href={`${base}/invitations`}>Invite people</Link> to share expenses with.
+          </li>
+        )}
+        <li>
+          <Link href={`${base}/groups`}>Create a group</Link> and add them to it.
+        </li>
+        <li>Open the group and add an expense. QRZA works out who owes whom.</li>
+      </ol>
+    </div>
   );
 }

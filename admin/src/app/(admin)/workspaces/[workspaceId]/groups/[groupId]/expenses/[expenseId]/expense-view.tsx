@@ -187,7 +187,7 @@ function History({ path, revision }: { path: string; revision: number }) {
       {load.state === "loading" && <p className="muted">Loading…</p>}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" && (
-        <ol>
+        <ol className="bullets">
           {load.data.items.map((item) => (
             <li key={item.revision_no}>
               {KIND_LABEL[item.kind]} by {item.created_by.display_name ?? "a former member"} on{" "}

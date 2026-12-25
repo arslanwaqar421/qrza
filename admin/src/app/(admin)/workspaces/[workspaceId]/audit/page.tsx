@@ -5,7 +5,7 @@ import { useState, type FormEvent } from "react";
 import { ErrorText } from "@/components/error-text";
 import { Pager, usePageTrail } from "@/components/pager";
 import { useAllPages } from "@/lib/client/all-pages";
-import { actorName, AUDIT_ACTIONS, auditQuery, localDateTime, NO_FILTERS, type AuditFilters } from "@/lib/client/audit";
+import { actionLabel, actorName, AUDIT_ACTIONS, auditQuery, localDateTime, NO_FILTERS, type AuditFilters } from "@/lib/client/audit";
 import { canReadAuditLog } from "@/lib/client/permissions";
 import type { AuditEvent, CursorPage, Group, Member } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
@@ -152,7 +152,9 @@ function FilterForm({
           <select name="action" defaultValue="">
             <option value="">Any action</option>
             {AUDIT_ACTIONS.map((action) => (
-              <option key={action}>{action}</option>
+              <option key={action} value={action}>
+                {actionLabel(action)}
+              </option>
             ))}
           </select>
         </label>

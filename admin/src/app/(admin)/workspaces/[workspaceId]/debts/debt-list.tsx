@@ -47,6 +47,8 @@ export function DebtList({ groupId, round = 0 }: { groupId?: string; round?: num
 
   const name = (person: Person) =>
     person.id === account.id ? "You" : (person.display_name ?? "Former member");
+  /** The same person after a verb: "paid you", not "paid You". */
+  const whom = (person: Person) => (person.id === account.id ? "you" : name(person));
 
   return (
     <section className="stack">
@@ -92,7 +94,7 @@ export function DebtList({ groupId, round = 0 }: { groupId?: string; round?: num
                   <td>{localDate(debt.created_at)}</td>
                   <td>
                     <Link href={`/workspaces/${workspace.id}/debts/${debt.id}`}>
-                      {name(debt.debtor)} {debt.debtor.id === account.id ? "owe" : "owes"} {name(debt.creditor)}
+                      {name(debt.debtor)} {debt.debtor.id === account.id ? "owe" : "owes"} {whom(debt.creditor)}
                     </Link>
                     <span className="muted">
                       {" "}

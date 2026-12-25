@@ -136,7 +136,7 @@ describe("record a payment", () => {
     expect(amount.value).toBe("1200.00");
     await user.clear(amount);
     await user.type(amount, "500");
-    await user.selectOptions(screen.getByLabelText("Paid by"), "jazzcash");
+    await user.selectOptions(screen.getByLabelText("How it was paid"), "jazzcash");
     await user.click(screen.getByRole("button", { name: "Record payment" }));
     await waitFor(() => expect(attempt).toBe(1));
     await user.click(screen.getByRole("button", { name: "Record payment" }));
@@ -150,7 +150,7 @@ describe("record a payment", () => {
     ]);
     // The form is cleared for the next payment, which gets a new key.
     expect(amount.value).toBe("1200.00");
-    await user.selectOptions(screen.getByLabelText("Paid by"), "cash");
+    await user.selectOptions(screen.getByLabelText("How it was paid"), "cash");
     await user.click(screen.getByRole("button", { name: "Record payment" }));
     await waitFor(() => expect(keys).toHaveLength(3));
     expect(keys[2]).not.toBe(keys[0]);
@@ -217,7 +217,7 @@ describe("record a payment", () => {
     const user = userEvent.setup();
     await user.selectOptions(await screen.findByLabelText("Debt"), "d2");
     expect((screen.getByLabelText("Amount (PKR)") as HTMLInputElement).value).toBe("800.00");
-    await user.selectOptions(screen.getByLabelText("Paid by"), "cash");
+    await user.selectOptions(screen.getByLabelText("How it was paid"), "cash");
     await user.type(screen.getByLabelText("Note (optional)"), "  Handed over at lunch ");
     await user.click(screen.getByRole("button", { name: "Record payment" }));
     expect(await screen.findByText("Payment recorded.")).toBeTruthy();
@@ -244,7 +244,7 @@ describe("record a payment", () => {
     const onRecorded = vi.fn();
     render(wrap(<RecordPayment expense={expense()} onRecorded={onRecorded} />));
     const user = userEvent.setup();
-    await user.selectOptions(await screen.findByLabelText("Paid by"), "cash");
+    await user.selectOptions(await screen.findByLabelText("How it was paid"), "cash");
     await user.click(screen.getByRole("button", { name: "Record payment" }));
     expect(
       await screen.findByText("An earlier try was already recorded with other details. Check the payments first."),
@@ -276,7 +276,7 @@ describe("record a payment", () => {
     const onRecorded = vi.fn();
     render(wrap(<RecordPayment expense={expense(debts)} onRecorded={onRecorded} />));
     const user = userEvent.setup();
-    await user.selectOptions(await screen.findByLabelText("Paid by"), "cash");
+    await user.selectOptions(await screen.findByLabelText("How it was paid"), "cash");
     await user.click(screen.getByRole("button", { name: "Record payment" }));
     await waitFor(() => expect(keys).toHaveLength(1));
     const amount = screen.getByLabelText("Amount (PKR)");
@@ -305,7 +305,7 @@ describe("record a payment", () => {
     render(wrap(<RecordPayment expense={expense()} onRecorded={vi.fn()} />));
     await waitFor(() => expect((screen.getByLabelText("Amount (PKR)") as HTMLInputElement).value).toBe("500.01"));
     const user = userEvent.setup();
-    await user.selectOptions(screen.getByLabelText("Paid by"), "cash");
+    await user.selectOptions(screen.getByLabelText("How it was paid"), "cash");
     await user.click(screen.getByRole("button", { name: "Record payment" }));
     expect(await screen.findByText("Payment recorded. It counts once Sana confirms it.")).toBeTruthy();
     expect(calls.find((c) => c.key.startsWith("POST"))?.body).toMatchObject({ amount: { amount: "500.01" } });
@@ -334,7 +334,7 @@ describe("record a payment", () => {
     await waitFor(() => expect(amount.value).toBe("700"));
     expect(amount.validity.patternMismatch).toBe(false);
     const user = userEvent.setup();
-    await user.selectOptions(screen.getByLabelText("Paid by"), "cash");
+    await user.selectOptions(screen.getByLabelText("How it was paid"), "cash");
     await user.click(screen.getByRole("button", { name: "Record payment" }));
     await waitFor(() => expect(calls.some((c) => c.key.startsWith("POST"))).toBe(true));
     expect(calls.find((c) => c.key.startsWith("POST"))?.body).toMatchObject({ amount: { amount: "700", currency: "JPY" } });
@@ -348,7 +348,7 @@ describe("record a payment", () => {
     const calls = stubFetch(people);
     render(wrap(<RecordPayment expense={expense()} onRecorded={vi.fn()} />));
     const user = userEvent.setup();
-    await user.selectOptions(await screen.findByLabelText("Paid by"), "cash");
+    await user.selectOptions(await screen.findByLabelText("How it was paid"), "cash");
     await user.click(screen.getByRole("button", { name: "Record payment" }));
     expect(calls.some((c) => c.key.startsWith("POST"))).toBe(false);
   });
@@ -401,7 +401,7 @@ describe("proof after recording", () => {
     await screen.findByText("You paying Sana (PKR 1,200.00 owed)");
     // No proof offer before a payment is recorded.
     expect(screen.queryByRole("button", { name: "Add proof" })).toBeNull();
-    await user.selectOptions(screen.getByLabelText("Paid by"), "jazzcash");
+    await user.selectOptions(screen.getByLabelText("How it was paid"), "jazzcash");
     await user.click(screen.getByRole("button", { name: "Record payment" }));
     expect(await screen.findByText("Payment recorded. It counts once Sana confirms it.")).toBeTruthy();
     await screen.findByRole("button", { name: "Add proof" });
