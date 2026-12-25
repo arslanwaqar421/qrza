@@ -1,8 +1,9 @@
+import type { ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { colors, space } from "./theme";
 
-type Option<T extends string> = { value: T; label: string };
+type Option<T extends string> = { value: T; label: string; leading?: ReactNode };
 
 type Props<T extends string> = {
   label: string;
@@ -32,6 +33,7 @@ export function Choice<T extends string>({ label, options, value, onChange, disa
               onPress={() => onChange(option.value)}
               style={[styles.chip, selected ? styles.selected : null, disabled ? styles.off : null]}
             >
+              {option.leading}
               <Text style={[styles.chipText, selected ? styles.selectedText : null]}>
                 {option.label}
               </Text>
@@ -49,7 +51,10 @@ const styles = StyleSheet.create({
   chips: { flexDirection: "row", flexWrap: "wrap", gap: space.xs },
   chip: {
     minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
     justifyContent: "center",
+    gap: 8,
     paddingHorizontal: 14,
     borderRadius: 22,
     borderWidth: 1,
