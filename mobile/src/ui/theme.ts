@@ -108,6 +108,9 @@ export const palettes = {
 /** Behind a bank's or wallet's logo, in both settings: logos are drawn for white paper. */
 export const LOGO_PAPER = { background: "#FFFFFF", text: "#10182B" };
 
+/** Over the screen behind a sheet, in both settings. */
+export const SCRIM = "rgba(0, 0, 0, 0.45)";
+
 /** Which of `colors.people` each person shown side by side takes. */
 export function tonesFor(userIds: readonly string[], me: string | null): Map<string, number> {
   const tones = new Map<string, number>();

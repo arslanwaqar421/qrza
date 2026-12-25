@@ -239,7 +239,8 @@ describe("a group's expenses", () => {
           : undefined,
     });
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
-    await fireEvent.press(await screen.findByRole("button", { name: "Recurring" }));
+    await fireEvent.press(await screen.findByRole("button", { name: "Group options" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Recurring expenses" }));
     await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/recurring"));
   });
 
@@ -258,18 +259,18 @@ describe("a group's expenses", () => {
       },
     });
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
-    expect(await screen.findByText("17 Dec 2026 · You lent PKR 1,000.00")).toBeTruthy();
-    expect(screen.getByText("17 Dec 2026 · You borrowed PKR 500.00")).toBeTruthy();
-    expect(screen.getByText("17 Dec 2026 · Not involved")).toBeTruthy();
-    expect(screen.getByText("17 Dec 2026 · Reversed")).toBeTruthy();
-    expect(screen.getAllByText("PKR 1,500.00")).toHaveLength(4);
+    expect(await screen.findByLabelText("Dinner, PKR 1,500, you lent PKR 1,000")).toBeTruthy();
+    expect(screen.getByLabelText("Jeep, PKR 1,500, your share PKR 500")).toBeTruthy();
+    expect(screen.getByLabelText("Hotel, PKR 1,500, not involved")).toBeTruthy();
+    expect(screen.getByLabelText("Fuel, PKR 1,500, reversed")).toBeTruthy();
+    expect(screen.getAllByText("17 Dec 2026")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
   it("says when there are no expenses yet", async () => {
     serve();
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
-    expect(await screen.findByText("No expenses in this group yet.")).toBeTruthy();
+    expect(await screen.findByText("No expenses yet. Tap + to add the first one.")).toBeTruthy();
   });
 
   it("loads more by cursor, without showing an expense twice", async () => {
@@ -370,7 +371,7 @@ describe("a group's expenses", () => {
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
     expect(await screen.findByText("QRZA is busy right now. Try again shortly.")).toBeTruthy();
     expect(screen.getByText("Hunza trip")).toBeTruthy();
-    expect(screen.getByText("Sana")).toBeTruthy();
+    expect(screen.getByText("2 people in Flat 4B")).toBeTruthy();
     fail = false;
     await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Dinner")).toBeTruthy();

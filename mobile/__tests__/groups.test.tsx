@@ -286,6 +286,8 @@ describe("group settings", () => {
     serve(workspaceAs("owner"), [{ ...trip, is_manager: false }]);
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
     expect(await screen.findByText("Jeep and hotel")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Group options" }));
+    expect(screen.getByRole("button", { name: "Report" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Group settings" })).toBeNull();
   });
 
@@ -305,7 +307,8 @@ describe("group settings", () => {
   it("goes back without a request when nothing changed", async () => {
     serve(workspaceAs("member"), [trip]);
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
-    await fireEvent.press(await screen.findByRole("button", { name: "Group settings" }));
+    await fireEvent.press(await screen.findByRole("button", { name: "Group options" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Group settings" }));
     const name = await screen.findByLabelText("Name");
     await waitFor(() => expect(name.props.value).toBe("Hunza trip"));
     await fireEvent.press(screen.getByRole("button", { name: "Save changes" }));
@@ -388,7 +391,8 @@ describe("group report button", () => {
           : undefined,
     );
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
-    await fireEvent.press(await screen.findByRole("button", { name: "Report" }));
+    await fireEvent.press(await screen.findByRole("button", { name: "Group options" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Report" }));
     expect(screen).toHavePathname("/workspaces/w1/groups/g1/report");
   });
 });
@@ -408,8 +412,7 @@ describe("restoring a group", () => {
     expect(await screen.findByText("Archived: read only")).toBeTruthy();
     await fireEvent.press(screen.getByRole("button", { name: "Restore group" }));
     expect(posted("POST")?.[0]).toBe("/workspaces/w1/groups/g1/restore");
-    expect(await screen.findByRole("button", { name: "Group settings" })).toBeTruthy();
-    expect(screen.queryByText("Archived: read only")).toBeNull();
+    await waitFor(() => expect(screen.queryByText("Archived: read only")).toBeNull());
     expect(screen.queryByRole("button", { name: "Restore group" })).toBeNull();
   });
 

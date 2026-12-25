@@ -49,8 +49,6 @@ function paymentLine(settlement: Settlement): string {
   return parts.join(" · ");
 }
 
-/** Confirming failed because the debt went down after the payment was recorded. */
-
 /** A debt still to pay: open or partly paid, with something outstanding. */
 function stillOwed(debt: DebtView): boolean {
   return isPayable(debt) && direction(debt.outstanding.amount) === "owed";
@@ -66,7 +64,11 @@ export default function SettleUp() {
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
-  const params = useLocalSearchParams<{ workspaceId: string; groupId?: string }>();
+  const params = useLocalSearchParams<{
+    workspaceId: string;
+    groupId?: string;
+    personId?: string;
+  }>();
   const workspaceId = params.workspaceId ?? "";
   const groupId = params.groupId || undefined;
 
@@ -106,7 +108,7 @@ export default function SettleUp() {
   );
   const pending = useQuery(loadPending);
 
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(params.personId || null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState<{ id: string; note: string; error?: string } | null>(

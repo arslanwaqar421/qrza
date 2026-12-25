@@ -10,6 +10,8 @@ export function Screen({
   onRefresh,
   refreshing = false,
   tab = false,
+  top,
+  bottom,
 }: {
   children: ReactNode;
   /** Adds pull-to-refresh. */
@@ -17,6 +19,9 @@ export function Screen({
   refreshing?: boolean;
   /** One of the tabs: the bar below keeps clear of the bottom edge by itself. */
   tab?: boolean;
+  /** Kept above and below what scrolls. */
+  top?: ReactNode;
+  bottom?: ReactNode;
 }) {
   const styles = useStyles();
   return (
@@ -28,7 +33,9 @@ export function Screen({
         style={styles.flex}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
+        {top}
         <ScrollView
+          style={styles.flex}
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
           contentInsetAdjustmentBehavior="automatic"
@@ -38,6 +45,7 @@ export function Screen({
         >
           {children}
         </ScrollView>
+        {bottom}
       </KeyboardAvoidingView>
     </SafeAreaView>
   );

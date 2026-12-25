@@ -577,6 +577,7 @@ describe("archived groups and screen readers", () => {
   it("reads a group's payment as who paid whom", async () => {
     serve();
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await fireEvent.press(await screen.findByRole("tab", { name: "Payments" }));
     expect(
       await screen.findByLabelText("You paid Sana, PKR 300.00, Rejected"),
     ).toBeTruthy();
@@ -1041,6 +1042,7 @@ describe("ways into settling up", () => {
   it("opens Settle up for the group, and lists the group's payments", async () => {
     serve();
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await fireEvent.press(await screen.findByRole("tab", { name: "Payments" }));
     expect(await screen.findByText("You → Sana")).toBeTruthy();
     expect(screen.getByText(/^Bank transfer · Completed · /)).toBeTruthy();
     expect(screen.getByText(/^Cash · Rejected · /)).toBeTruthy();
@@ -1065,9 +1067,11 @@ describe("ways into settling up", () => {
       },
     });
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await fireEvent.press(await screen.findByRole("tab", { name: "Payments" }));
     expect(await screen.findByText("QRZA is busy right now. Try again shortly.")).toBeTruthy();
     expect(screen.getByText("Hunza trip")).toBeTruthy();
-    expect(await screen.findByText("No expenses in this group yet.")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("tab", { name: "Expenses" }));
+    expect(await screen.findByText(/^No expenses yet/)).toBeTruthy();
   });
 
   function expense(extra: Partial<Expense> = {}): Expense {

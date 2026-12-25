@@ -238,12 +238,13 @@ describe("a guest's group", () => {
   it("shows balances and the way to settle up, without what guests can't read", async () => {
     serveGuest();
     await renderRouter("./src/app", { initialUrl: "/workspaces/w1/groups/g1" });
-    expect(await screen.findByText("Owes PKR 500.00")).toBeOnTheScreen();
+    expect(await screen.findByLabelText("You owe Ayesha PKR 500")).toBeOnTheScreen();
     expect(screen.getByText("Settle up")).toBeOnTheScreen();
-    expect(screen.getByText("Activity")).toBeOnTheScreen();
-    expect(screen.getByText("Add expense")).toBeOnTheScreen();
+    expect(screen.getByRole("button", { name: "Add expense" })).toBeOnTheScreen();
+    await fireEvent.press(screen.getByRole("button", { name: "Group options" }));
+    expect(screen.getByRole("button", { name: "Activity" })).toBeOnTheScreen();
     expect(screen.queryByText("Report")).toBeNull();
-    expect(screen.queryByText("Recurring")).toBeNull();
+    expect(screen.queryByText("Recurring expenses")).toBeNull();
     expect(screen.queryByText("Add people")).toBeNull();
   });
 
@@ -263,6 +264,7 @@ describe("a guest's group", () => {
     });
     await renderRouter("./src/app", { initialUrl: "/" });
     await fireEvent.press(await screen.findByLabelText(/^Hunza trip, Shared by/));
+    await fireEvent.press(await screen.findByRole("button", { name: "Group options" }));
     await fireEvent.press(await screen.findByText("Leave group"));
     await act(async () => buttons.find((b) => b.text === "Leave")?.onPress?.());
     await waitFor(() => expect(screen).toHavePathname("/"));
@@ -278,6 +280,7 @@ describe("a guest's group", () => {
       void given?.find((b) => b.text === "Leave")?.onPress?.();
     });
     await renderRouter("./src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await fireEvent.press(await screen.findByRole("button", { name: "Group options" }));
     await fireEvent.press(await screen.findByText("Leave group"));
     await screen.findByText(/Open balances have to be settled/);
   });

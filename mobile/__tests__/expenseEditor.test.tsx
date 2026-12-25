@@ -515,7 +515,7 @@ describe("the group's Add expense button", () => {
   it("isn't offered to a Viewer", async () => {
     serve({ role: "viewer" });
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
-    expect(await screen.findByText("Sana")).toBeTruthy();
+    expect(await screen.findByText(/people in/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add expense" })).toBeNull();
   });
 });

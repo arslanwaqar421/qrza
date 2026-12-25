@@ -31,6 +31,9 @@ export type ExpenseSummary = {
   revision_no: number;
   version: number;
   created_by: PersonRef;
+  /** Who paid, or paid the most of it; null only when that can't be told. */
+  paid_by?: PersonRef | null;
+  payer_count?: number;
   /** The signed-in person's share, unsigned decimal text. */
   my_share: string;
   /** What they paid minus their share: signed decimal text, negative when they owe. */
