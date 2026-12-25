@@ -1,5 +1,5 @@
 import { act, fireEvent, renderRouter, screen, waitFor } from "expo-router/testing-library";
-import { Alert, type AlertButton } from "react-native";
+import { Alert, type AlertButton, Linking } from "react-native";
 
 import { ApiError, NetworkError } from "../src/api/errors";
 import type { RequestOptions } from "../src/api/http";
@@ -41,6 +41,8 @@ function device(overrides: Partial<DeviceSession>): DeviceSession {
     platform: null,
     user_agent: "okhttp/4.12.0",
     ip_address: null,
+    city: null,
+    country: null,
     created_at: "2026-12-01T09:00:00Z",
     last_used_at: "2026-12-20T09:00:00Z",
     current: false,
@@ -180,4 +182,28 @@ it("retries a failed load", async () => {
   serve([HERE]);
   await fireEvent.press(retry);
   expect(await screen.findByText("This device")).toBeTruthy();
+});
+
+it("shows the place each device was last used in, and credits DB-IP", async () => {
+  const openURL = jest.spyOn(Linking, "openURL").mockResolvedValue();
+  serve([
+    { ...HERE, city: "Lahore", country: "Pakistan" },
+    { ...PHONE, city: "Singapore" },
+    { ...LAPTOP, country: "Pakistan" },
+  ]);
+  await open();
+  expect(await screen.findByText("Near Lahore, Pakistan")).toBeTruthy();
+  expect(screen.getByText("Near Singapore")).toBeTruthy();
+  expect(screen.getByText("In Pakistan")).toBeTruthy();
+  expect(screen.getByText(/Places are estimated/)).toBeTruthy();
+  await fireEvent.press(screen.getByRole("link", { name: "IP Geolocation by DB-IP" }));
+  expect(openURL).toHaveBeenCalledWith("https://db-ip.com");
+});
+
+it("says nothing about places when none is known", async () => {
+  serve([HERE, PHONE]);
+  await open();
+  expect(await screen.findByText("This device")).toBeTruthy();
+  expect(screen.queryByText(/Near|estimated/)).toBeNull();
+  expect(screen.queryByRole("link")).toBeNull();
 });
