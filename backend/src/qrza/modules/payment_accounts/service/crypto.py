@@ -15,7 +15,7 @@ an index computed under a retired key would no longer match new ones. Plaintexts
 never leave this module except as return values.
 
 Re-encrypting old rows under the current key, so a retired key can leave the
-ring, is a separate job (not built yet).
+ring, is a separate job (see ``reencryption``).
 """
 
 import hashlib

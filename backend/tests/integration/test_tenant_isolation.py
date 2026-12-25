@@ -244,6 +244,18 @@ DEFINER_EXECUTE = {
         " how many debts or revisions disagree with their ledger entries or totals and"
         " a sample of their ids; no amounts or other columns."
     ),
+    "app.payment_account_key_usage": (
+        "Key rotation, with no user in context only: how many payment accounts each"
+        " encryption key id seals; counts, nothing else."
+    ),
+    "app.payment_accounts_to_reseal": (
+        "The re-encryption job, with no user in context only: ids, key id and ciphertext"
+        " of accounts not yet on the current key; the database never has the key."
+    ),
+    "app.reseal_payment_account": (
+        "The re-encryption job (qrza_janitor), with no user in context only: swaps one"
+        " account's ciphertext and key id if it still has the key it was read under."
+    ),
 }
 # Reports have no user and never sign anyone in.
 NOT_FOR_REPORTS = {
@@ -280,6 +292,9 @@ NOT_FOR_REPORTS = {
     "app.outbox_pending_recipients",
     "app.cleanup_workspaces",
     "app.ledger_mismatches",
+    "app.payment_account_key_usage",
+    "app.payment_accounts_to_reseal",
+    "app.reseal_payment_account",
     "app.owns_active_organization",
     "app.own_deletion_at",
     "app.deletion_ticket_owner",
@@ -446,7 +461,8 @@ async def test_the_janitor_writes_only_what_it_cleans_or_erases(seed: AsyncEngin
         " WHERE n.nspname = 'qrza' AND c.relkind IN ('r', 'p')",
     )
     assert {r.relname for r in rows if r.deletes} == JANITOR_DELETES
-    # Column-level, on people and the invitations sent to them (0056); never the ledger.
+    # Column-level: people and invitations sent to them (0056), a payment account's
+    # ciphertext (0060); never the ledger.
     assert {r.relname for r in rows if r.writes} == JANITOR_UPDATES
     [role] = await catalog(
         seed,
@@ -495,10 +511,11 @@ JANITOR_FUNCTIONS = {
     "app.purge_expired_exports(integer)",
     "app.purge_delivered_outbox(integer)",
     "app.anonymize_account(uuid)",
+    "app.reseal_payment_account(uuid,integer,integer,bytea,bytea)",
 }
 
 # What qrza_janitor may delete and update, and its only write privileges anywhere:
-# cleaning up (0046) and erasing a deleted account (0056).
+# cleaning up (0046), erasing a deleted account (0056), re-encrypting (0060).
 JANITOR_DELETES = {
     "notifications",
     "files",
@@ -511,7 +528,7 @@ JANITOR_DELETES = {
     "payment_accounts",
     "notification_preferences",
 }
-JANITOR_UPDATES = {"users", "workspace_invitations", "group_invitations"}
+JANITOR_UPDATES = {"users", "workspace_invitations", "group_invitations", "payment_accounts"}
 
 
 async def test_definer_functions_belong_to_the_policy_role(seed: AsyncEngine) -> None:
