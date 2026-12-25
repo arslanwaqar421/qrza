@@ -149,7 +149,10 @@ async def test_push_goes_to_the_recipients_devices_and_mail_only_when_chosen(
     }
     for text in ("Member", "Groceries", "300"):
         assert all(text not in value for value in (message.title, message.body))
-        assert all(text not in value for value in message.data.values())
+        # Ids are checked below: a random one can hold "300" by chance.
+        assert all(text not in v for k, v in message.data.items() if not k.endswith("_id"))
+    for key in ("notification_id", "workspace_id", "entity_id"):
+        assert str(uuid.UUID(message.data[key])) == message.data[key]
     assert mail.sent == []
 
     # Email on, push off.
