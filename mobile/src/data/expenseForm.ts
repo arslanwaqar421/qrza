@@ -485,7 +485,7 @@ export function checkExpenseForm(
   let readable = true;
   for (const id of included) {
     if (!active.has(id)) {
-      errors.splitPeople[id] = `${NOT_ACTIVE.replace(/\.$/, "")}: untick them.`;
+      errors.splitPeople[id] = `${NOT_ACTIVE.replace(/\.$/, "")}: tap them to take them off.`;
       readable = false;
       continue;
     }

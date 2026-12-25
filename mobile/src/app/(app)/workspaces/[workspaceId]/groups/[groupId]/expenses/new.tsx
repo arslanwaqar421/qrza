@@ -10,7 +10,8 @@ import {
   whyCantAddExpense,
 } from "../../../../../../../api/expenses";
 import { loadGroupWithWorkspace } from "../../../../../../../api/groups";
-import { listParticipants } from "../../../../../../../api/participants";
+import { faces, listParticipants } from "../../../../../../../api/participants";
+import type { LocalImage } from "../../../../../../../api/files";
 import { createRecurring, type RecurringInput } from "../../../../../../../api/recurring";
 import { isGuest } from "../../../../../../../api/sharedGroups";
 import { useSession } from "../../../../../../../auth/useSession";
@@ -21,7 +22,9 @@ import {
   newExpenseForm,
 } from "../../../../../../../data/expenseForm";
 import { newIdempotencyKey } from "../../../../../../../data/idempotency";
+import { pendingReceipts } from "../../../../../../../data/pendingReceipts";
 import { useQuery } from "../../../../../../../data/useQuery";
+import { EditorHeader } from "../../../../../../../ui/EditorHeader";
 import { ExpenseEditor } from "../../../../../../../ui/ExpenseEditor";
 import { Loadable } from "../../../../../../../ui/Loadable";
 import { Screen } from "../../../../../../../ui/Screen";
@@ -55,6 +58,7 @@ export default function NewExpense() {
   // the screen loads again.
   const [edited, setEdited] = useState<ExpenseForm | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<LocalImage | null>(null);
   // One key for every try of this form, edits included: a reply lost to a
   // timeout may hide a saved expense, and the same key then replays it (same
   // details) or is refused as reused (other details), so it is never added
@@ -63,7 +67,7 @@ export default function NewExpense() {
 
   const people = (data?.participants ?? []).map((participant) => participant.user_id);
   const defaultCategory =
-    data?.categories.find((category) => category.system && /^general$/i.test(category.name)) ??
+    data?.categories.find((category) => category.system && /^(general|other)$/i.test(category.name)) ??
     data?.categories[0];
   const form = edited ?? (data ? newExpenseForm(people, defaultCategory?.id ?? "") : null);
   const blocked = data
@@ -76,6 +80,7 @@ export default function NewExpense() {
   }
   const nameOf = (userId: string) =>
     userId === myId ? "You" : (names.get(userId) ?? "Former participant");
+  const faceOf = faces(data?.participants ?? []);
 
   const setForm = (update: (previous: ExpenseForm) => ExpenseForm) =>
     setEdited((previous) => {
@@ -93,6 +98,7 @@ export default function NewExpense() {
       }
       throw error;
     }
+    if (receipt) pendingReceipts.hold(created.id, receipt);
     router.replace({
       pathname: "/workspaces/[workspaceId]/groups/[groupId]/expenses/[expenseId]",
       params: { workspaceId, groupId, expenseId: created.id },
@@ -126,33 +132,43 @@ export default function NewExpense() {
         }
       : null;
 
+  const place = data ? `in ${data.group.name}` : "";
+  if (data && !blocked && form && context) {
+    return (
+      <>
+        <Stack.Screen options={{ title: "Add expense", headerShown: false }} />
+        <ExpenseEditor
+          title="Add expense"
+          place={place}
+          form={form}
+          setForm={setForm}
+          context={context}
+          nameOf={nameOf}
+          faceOf={faceOf}
+          categories={data.categories}
+          workspaceId={workspaceId}
+          groupId={groupId}
+          saveLabel="Add expense"
+          notice={notice}
+          setNotice={setNotice}
+          onSave={save}
+          // A guest can't reach recurring expenses, so none is offered.
+          onSchedule={isGuest(data.workspace) ? undefined : schedule}
+          receipt={{ image: receipt, onChange: setReceipt }}
+        />
+      </>
+    );
+  }
   return (
-    <Screen>
-      <Stack.Screen options={{ title: "Add expense" }} />
+    <Screen top={<EditorHeader title="Add expense" place={place} />}>
+      <Stack.Screen options={{ title: "Add expense", headerShown: false }} />
       <Loadable
         loading={query.loading}
         error={query.error}
         hasData={data !== undefined}
         onRetry={query.reload}
       >
-        {data && blocked ? <Text style={styles.muted}>{blocked}</Text> : null}
-        {data && !blocked && form && context ? (
-          <ExpenseEditor
-            form={form}
-            setForm={setForm}
-            context={context}
-            nameOf={nameOf}
-            categories={data.categories}
-            workspaceId={workspaceId}
-            groupId={groupId}
-            saveLabel="Save expense"
-            notice={notice}
-            setNotice={setNotice}
-            onSave={save}
-            // A guest can't reach recurring expenses, so none is offered.
-            onSchedule={isGuest(data.workspace) ? undefined : schedule}
-          />
-        ) : null}
+        <Text style={styles.muted}>{blocked}</Text>
       </Loadable>
     </Screen>
   );

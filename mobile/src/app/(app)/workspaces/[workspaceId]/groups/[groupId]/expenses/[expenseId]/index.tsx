@@ -28,6 +28,7 @@ import { formatDay, formatMoment } from "../../../../../../../../data/dates";
 import { myNetText } from "../../../../../../../../data/expenseText";
 import { formatAmount } from "../../../../../../../../data/money";
 import { cleanMultiline, reasonError } from "../../../../../../../../data/textRules";
+import { pendingReceipts } from "../../../../../../../../data/pendingReceipts";
 import { useQuery } from "../../../../../../../../data/useQuery";
 import { Attachments } from "../../../../../../../../ui/Attachments";
 import { Button } from "../../../../../../../../ui/Button";
@@ -57,6 +58,8 @@ export default function ExpenseScreen() {
     groupId = "",
     expenseId = "",
   } = useLocalSearchParams<{ workspaceId: string; groupId: string; expenseId: string }>();
+  // Picked while adding the expense: it goes up now that there is one to put it on.
+  const [receipt] = useState(() => pendingReceipts.take(expenseId));
 
   const load = useCallback(
     async (signal: AbortSignal) => {
@@ -284,6 +287,7 @@ export default function ExpenseScreen() {
                 canRemoveReceipt(item, expense, myId, data.workspace, data.group, data.participants)
               }
               onChanged={query.reload}
+              start={receipt}
             />
 
             <Text style={styles.heading} accessibilityRole="header">

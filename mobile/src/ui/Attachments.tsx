@@ -16,6 +16,7 @@ import { AbortedError, ApiError, messageFor, SignedOutError } from "../api/error
 import {
   type Attachment,
   type AttachTarget,
+  type LocalImage,
   detachReceipt,
   getFileUrl,
   resumeAttach,
@@ -49,6 +50,8 @@ type Props = {
   nameOf: (userId: string) => string;
   /** The record changed: load it again. */
   onChanged: () => void;
+  /** One already picked, to upload as soon as this shows. */
+  start?: LocalImage;
 };
 
 const STAGE_TEXT: Record<UploadStage, string> = {
@@ -81,6 +84,7 @@ export function Attachments({
   addWarning,
   nameOf,
   onChanged,
+  start,
 }: Props) {
   const styles = useStyles();
   const [choosing, setChoosing] = useState(false);
@@ -168,19 +172,32 @@ export function Attachments({
         say(picked.message);
         return;
       }
-      setChoosing(false);
-      setWaiting(null);
-      const outcome = await uploadAndAttach({
-        workspaceId,
-        purpose,
-        target,
-        image: picked.image,
-        signal,
-        onStage: showStage,
-      });
-      if (!signal.aborted) finish(outcome);
+      await upload(picked.image, signal);
     });
   }
+
+  async function upload(image: LocalImage, signal: AbortSignal) {
+    setChoosing(false);
+    setWaiting(null);
+    const outcome = await uploadAndAttach({
+      workspaceId,
+      purpose,
+      target,
+      image,
+      signal,
+      onStage: showStage,
+    });
+    if (!signal.aborted) finish(outcome);
+  }
+
+  const started = useRef(false);
+  useEffect(() => {
+    if (!start || started.current) return;
+    started.current = true;
+    void run((signal) => upload(start, signal));
+    // Once, with what the first render was given.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function retry(fileId: string) {
     return run(async (signal) => {

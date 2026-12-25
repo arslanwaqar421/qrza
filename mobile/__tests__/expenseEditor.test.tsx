@@ -5,7 +5,8 @@ import type { Expense } from "../src/api/expenses";
 import type { Group } from "../src/api/groups";
 import type { RequestOptions } from "../src/api/http";
 import type { Role, Workspace } from "../src/api/workspaces";
-import { localToday } from "../src/data/expenseForm";
+import { shiftMonth } from "../src/data/calendar";
+import { formatDay, localToday, shiftDay } from "../src/data/dates";
 
 type Handler = (path: string, options: RequestOptions) => unknown;
 
@@ -35,6 +36,16 @@ jest.mock("../src/auth/session", () => ({
   get session() {
     return mockSession;
   },
+}));
+
+const mockPick = jest.fn();
+jest.mock("../src/data/pickImage", () => ({
+  pickImage: (source: string) => mockPick(source),
+}));
+const mockUpload = jest.fn();
+jest.mock("../src/api/files", () => ({
+  ...jest.requireActual("../src/api/files"),
+  uploadAndAttach: (options: unknown) => mockUpload(options),
 }));
 
 function workspaceAs(role: Role, extra: Partial<Workspace> = {}): Workspace {
@@ -163,33 +174,51 @@ afterEach(() => {
 
 const newUrl = "/workspaces/w1/groups/g1/expenses/new";
 
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+const radio = (name: string) => screen.getByRole("radio", { name });
+const previewPath = "/workspaces/w1/expenses/preview-split";
+const createPath = "/workspaces/w1/groups/g1/expenses";
+const amount = () => screen.getByLabelText("Amount (PKR)");
+
+async function openNew() {
+  await renderRouter("src/app", { initialUrl: newUrl });
+  await screen.findByLabelText("Title");
+}
+
+/** Open one of the rows under More. */
+async function openMore(row: RegExp) {
+  await fireEvent.press(button(/^More/));
+  await fireEvent.press(button(row));
+}
+
 describe("adding an expense", () => {
-  it("checks the split, shows each share, then saves and opens the expense", async () => {
+  const ledger = {
+    amount: { amount: "1500.00", currency: "PKR" },
+    payers: [{ user_id: "u1", amount: "1500.00" }],
+    split: { method: "equal", participants: [{ user_id: "u1" }, { user_id: "u3" }] },
+  };
+
+  it("takes an amount and a title, shows the server's shares, and saves", async () => {
     serve();
-    await renderRouter("src/app", { initialUrl: newUrl });
-    await fireEvent.changeText(await screen.findByLabelText("Title"), "  Jeep to Khunjerab ");
-    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "1500");
-    expect(screen.queryByRole("button", { name: "Save expense" })).toBeNull();
-    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
+    await openNew();
+    for (const key of ["1", "5", "0", "0"]) await fireEvent.press(button(key));
+    expect(amount().props.value).toBe("1,500");
+    await fireEvent.changeText(screen.getByLabelText("Title"), "  Jeep to Khunjerab ");
+    // Without being asked, once the amount stops changing.
+    expect(await screen.findAllByText("750")).toHaveLength(2);
+    expect(callsTo(previewPath, "POST")).toEqual([
+      [
+        previewPath,
+        {
+          method: "POST",
+          body: { group_id: "g1", ...ledger },
+          signal: expect.any(AbortSignal),
+        },
+      ],
+    ]);
 
-    const ledger = {
-      amount: { amount: "1500.00", currency: "PKR" },
-      payers: [{ user_id: "u1", amount: "1500.00" }],
-      split: { method: "equal", participants: [{ user_id: "u1" }, { user_id: "u3" }] },
-    };
-    expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/expenses/preview-split", {
-      method: "POST",
-      body: { group_id: "g1", ...ledger },
-      signal: expect.any(AbortSignal),
-    });
-    expect(await screen.findByText("Each person's share")).toBeTruthy();
-    // Each name shows by its box to tick and again by its share.
-    expect(screen.getAllByText("You")).toHaveLength(2);
-    expect(screen.getAllByText("Sana")).toHaveLength(2);
-    expect(screen.getAllByText("PKR 750.00")).toHaveLength(2);
-
-    await fireEvent.press(screen.getByRole("button", { name: "Save expense" }));
-    expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/groups/g1/expenses", {
+    await fireEvent.press(button("Add expense"));
+    expect(mockSession.authorized).toHaveBeenCalledWith(createPath, {
       method: "POST",
       body: {
         title: "Jeep to Khunjerab",
@@ -203,28 +232,55 @@ describe("adding an expense", () => {
     await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/expenses/e7"));
   });
 
-  async function fillAndCheck() {
-    await renderRouter("src/app", { initialUrl: newUrl });
-    await fireEvent.changeText(await screen.findByLabelText("Title"), "Rent");
-    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "1500");
-    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
-    await screen.findByRole("button", { name: "Save expense" });
+  it("erases a digit, or all of them when held", async () => {
+    serve();
+    await openNew();
+    await fireEvent.changeText(amount(), "1500");
+    await fireEvent.press(button("Erase"));
+    expect(amount().props.value).toBe("150");
+    await fireEvent(button("Erase"), "longPress");
+    expect(amount().props.value).toBe("");
+  });
+
+  it("checks the split first when Add is pressed before the shares show", async () => {
+    let answer: (value: unknown) => void = () => {};
+    serve({
+      extra: (path) =>
+        path === previewPath
+          ? new Promise((resolve) => {
+              answer = resolve;
+            })
+          : undefined,
+    });
+    await fill();
+    await act(async () => {
+      void fireEvent.press(button("Add expense"));
+    });
+    expect(callsTo(previewPath, "POST")).toHaveLength(1);
+    expect(callsTo(createPath, "POST")).toHaveLength(0);
+    await act(async () =>
+      answer({
+        currency: "PKR",
+        shares: [
+          { user_id: "u1", share: "750.00" },
+          { user_id: "u3", share: "750.00" },
+        ],
+        debts: [],
+      }),
+    );
+    await waitFor(() => expect(callsTo(createPath, "POST")).toHaveLength(1));
+  });
+
+  async function fill(title = "Rent") {
+    await openNew();
+    await fireEvent.changeText(screen.getByLabelText("Title"), title);
+    await fireEvent.changeText(amount(), "1500");
   }
 
   const recurringPath = "/workspaces/w1/groups/g1/recurring-expenses";
-  const template = {
-    title: "Rent",
-    description: null,
-    category_id: "c1",
-    amount: { amount: "1500.00", currency: "PKR" },
-    payers: [{ user_id: "u1", amount: "1500.00" }],
-    split: { method: "equal", participants: [{ user_id: "u1" }, { user_id: "u3" }] },
-  };
+  const template = { title: "Rent", description: null, category_id: "c1", ...ledger };
 
-  it.each([
-    ["Once on a later date", "Date to add it", { rule: "once", interval: 1, end_date: null }],
-    ["Monthly", "First date", { rule: "monthly", interval: 2, end_date: "2100-12-31" }],
-  ])("saves %s as a schedule and opens the list", async (choice, label, schedule) => {
+  function serveSchedules() {
     serve({
       extra: (path, options) =>
         path === recurringPath
@@ -233,24 +289,58 @@ describe("adding an expense", () => {
             : { data: [], next_cursor: null }
           : undefined,
     });
-    await fillAndCheck();
-    await fireEvent.press(screen.getByRole("radio", { name: choice }));
-    expect(screen.queryByRole("radio", { name: "Yesterday" })).toBeNull();
-    // Choosing when doesn't undo the checked split.
-    expect(screen.getByRole("button", { name: "Save expense" })).toBeTruthy();
-    await fireEvent.changeText(screen.getByLabelText(label), localToday());
-    if (schedule.rule === "once") {
-      expect(screen.queryByLabelText("Ends on (optional)")).toBeNull();
-    } else {
-      await fireEvent.changeText(screen.getByLabelText("Every (months)"), "2");
-      await fireEvent.changeText(screen.getByLabelText("Ends on (optional)"), "2100-12-31");
-    }
-    await fireEvent.press(screen.getByRole("button", { name: "Save expense" }));
-    expect(callsTo(recurringPath, "POST")).toEqual([
-      [recurringPath, { method: "POST", body: { template, start_date: localToday(), ...schedule } }],
-    ]);
-    expect(callsTo("/workspaces/w1/groups/g1/expenses", "POST")).toHaveLength(0);
+  }
+
+  it("repeats an expense every so often until a day, and opens the list", async () => {
+    serveSchedules();
+    await fill();
+    await openMore(/^Repeat/);
+    await fireEvent.press(radio("Monthly"));
+    await fireEvent.press(button("Less often"));
+    expect(screen.getAllByText("Every 2 months")).toHaveLength(2);
+    await fireEvent.press(button("Add an end date"));
+    await fireEvent.press(button("Next month"));
+    const last = `${shiftMonth(localToday().slice(0, 7), 1)}-15`;
+    await fireEvent.press(button(formatDay(last)));
+    expect(button("Date, Every 2 months")).toBeTruthy();
+    await fireEvent.press(button("Schedule expense"));
+    await waitFor(() =>
+      expect(callsTo(recurringPath, "POST")).toEqual([
+        [
+          recurringPath,
+          {
+            method: "POST",
+            body: {
+              template,
+              rule: "monthly",
+              interval: 2,
+              start_date: localToday(),
+              end_date: last,
+            },
+          },
+        ],
+      ]),
+    );
+    expect(callsTo(createPath, "POST")).toHaveLength(0);
     await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/recurring"));
+  });
+
+  it("schedules it once for a later day, tomorrow unless another is picked", async () => {
+    serveSchedules();
+    await fill();
+    await openMore(/^Repeat/);
+    await fireEvent.press(radio("Once on a later date"));
+    expect(screen.queryByRole("button", { name: "Add an end date" })).toBeNull();
+    await fireEvent.press(button("Schedule expense"));
+    await waitFor(() =>
+      expect(callsTo(recurringPath, "POST")[0]?.[1]?.body).toEqual({
+        template,
+        rule: "once",
+        interval: 1,
+        start_date: shiftDay(localToday(), 1),
+        end_date: null,
+      }),
+    );
   });
 
   it("says a schedule whose reply was lost may have been saved", async () => {
@@ -260,190 +350,187 @@ describe("adding an expense", () => {
         return undefined;
       },
     });
-    await fillAndCheck();
-    await fireEvent.press(screen.getByRole("radio", { name: "Daily" }));
-    await fireEvent.changeText(screen.getByLabelText("First date"), localToday());
-    await fireEvent.press(screen.getByRole("button", { name: "Save expense" }));
+    await fill();
+    await openMore(/^Repeat/);
+    await fireEvent.press(radio("Daily"));
+    await fireEvent.press(button("Schedule expense"));
     expect(await screen.findByText(/it may have been saved/)).toBeTruthy();
     expect(screen.getByLabelText("Title").props.value).toBe("Rent");
     expect(callsTo(recurringPath, "POST")).toHaveLength(1);
   });
 
-  it("shows what is wrong in the app's words and sends nothing", async () => {
+  it("shows what is wrong in the app's words, and sends nothing", async () => {
     serve();
-    await renderRouter("src/app", { initialUrl: newUrl });
-    await fireEvent.press(await screen.findByRole("button", { name: "Check split" }));
+    await openNew();
+    await fireEvent.press(button("Add expense"));
     expect(screen.getByText("Enter a title.")).toBeTruthy();
     expect(screen.getByText("Enter an amount.")).toBeTruthy();
 
     await fireEvent.changeText(screen.getByLabelText("Title"), "Hotel");
-    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "1500.555");
+    await fireEvent.changeText(amount(), "1500.555");
     expect(screen.getByText("Use at most 2 decimal places.")).toBeTruthy();
     expect(screen.queryByText("Enter a title.")).toBeNull();
+    await fireEvent.changeText(amount(), "1500");
 
-    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "1500");
-    await fireEvent.press(screen.getByRole("radio", { name: "Exact amounts" }));
+    await fireEvent.press(button("Split, Split equally"));
+    await fireEvent.press(radio("Exact amounts"));
     await fireEvent.changeText(screen.getByLabelText("Amount for You"), "1000");
     await fireEvent.changeText(screen.getByLabelText("Amount for Sana"), "400");
     expect(screen.getByText("Amounts add up to PKR 1,400.00, not PKR 1,500.00.")).toBeTruthy();
-
-    await fireEvent.press(screen.getByRole("radio", { name: "Percentages" }));
+    await fireEvent.press(radio("Percentages"));
     await fireEvent.changeText(screen.getByLabelText("Percent for You"), "60");
     await fireEvent.changeText(screen.getByLabelText("Percent for Sana"), "30");
     expect(screen.getByText("Percentages add up to 90%, not 100%.")).toBeTruthy();
-
-    await fireEvent.press(screen.getByRole("radio", { name: "Several people" }));
-    expect(screen.getByText("Enter what each person paid.")).toBeTruthy();
-
-    await fireEvent.press(screen.getByRole("radio", { name: "Another day" }));
-    await fireEvent.changeText(screen.getByLabelText("Date (YYYY-MM-DD)"), "1999-12-31");
-    expect(screen.getByText("Use a date from 1 Jan 2000 onwards.")).toBeTruthy();
-
-    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
-    expect(callsTo("/workspaces/w1/expenses/preview-split", "POST")).toHaveLength(0);
+    await fireEvent.press(button("Add expense"));
+    expect(callsTo(createPath, "POST")).toHaveLength(0);
   });
 
-  it("splits by shares among the people ticked, with someone else paying", async () => {
+  it("opens the part with the first problem", async () => {
     serve();
-    await renderRouter("src/app", { initialUrl: newUrl });
-    await fireEvent.changeText(await screen.findByLabelText("Title"), "Fuel");
-    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "900.5");
-    await fireEvent.press(screen.getByRole("radio", { name: "Food" }));
-    await fireEvent.press(screen.getByRole("radio", { name: "Yesterday" }));
-    await fireEvent.press(screen.getByRole("radio", { name: "Someone else paid" }));
-    await fireEvent.press(screen.getByRole("radio", { name: "Sana" }));
-    await fireEvent.press(screen.getByRole("radio", { name: "Shares" }));
+    await fill();
+    await fireEvent.press(button("Paid by, You paid"));
+    await fireEvent.press(radio("Several people"));
+    // Another part is open when Add is pressed.
+    await fireEvent.press(button("Date, Today"));
+    expect(screen.queryByLabelText("Sana paid")).toBeNull();
+    await fireEvent.press(button("Add expense"));
+    expect(screen.getByLabelText("Sana paid")).toBeTruthy();
+    expect(screen.getByText("Enter what each person paid.")).toBeTruthy();
+    await fireEvent.changeText(screen.getByLabelText("Sana paid"), "1500");
+    await fireEvent.press(button("Add expense"));
+    await waitFor(() => expect(callsTo(createPath, "POST")).toHaveLength(1));
+    expect(callsTo(createPath, "POST")[0][1]?.body).toMatchObject({
+      payers: [{ user_id: "u3", amount: "1500.00" }],
+    });
+  });
+
+  it("splits by shares, with someone else paying, on another day and category", async () => {
+    serve();
+    await openNew();
+    await fireEvent.changeText(screen.getByLabelText("Title"), "Fuel");
+    await fireEvent.changeText(amount(), "900.5");
+    await openMore(/^Category, General/);
+    await fireEvent.press(radio("Food"));
+    await fireEvent.press(button("Date, Today"));
+    await fireEvent.press(radio("Another day"));
+    await fireEvent.press(button("Previous month"));
+    const day = `${shiftMonth(localToday().slice(0, 7), -1)}-07`;
+    await fireEvent.press(button(formatDay(day)));
+    await fireEvent.press(button("Paid by, You paid"));
+    await fireEvent.press(radio("Sana"));
+    expect(button("Paid by, Sana paid")).toBeTruthy();
+    await fireEvent.press(button("Split, Split equally"));
+    await fireEvent.press(radio("Shares"));
     await fireEvent.changeText(screen.getByLabelText("Shares for You"), "2");
     await fireEvent.changeText(screen.getByLabelText("Shares for Sana"), "1.5");
-    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
-    expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/expenses/preview-split", {
-      method: "POST",
-      body: {
-        group_id: "g1",
-        amount: { amount: "900.50", currency: "PKR" },
-        payers: [{ user_id: "u3", amount: "900.50" }],
-        split: {
-          method: "shares",
-          participants: [
-            { user_id: "u1", shares: "2" },
-            { user_id: "u3", shares: "1.5" },
-          ],
-        },
+    await openMore(/^Notes/);
+    await fireEvent.changeText(screen.getByLabelText("Notes (optional)"), "Full tank");
+    await fireEvent.press(button("Add expense"));
+    await waitFor(() => expect(callsTo(createPath, "POST")).toHaveLength(1));
+    expect(callsTo(createPath, "POST")[0][1]?.body).toEqual({
+      title: "Fuel",
+      description: "Full tank",
+      category_id: "c2",
+      expense_date: day,
+      amount: { amount: "900.50", currency: "PKR" },
+      payers: [{ user_id: "u3", amount: "900.50" }],
+      split: {
+        method: "shares",
+        participants: [
+          { user_id: "u1", shares: "2" },
+          { user_id: "u3", shares: "1.5" },
+        ],
       },
-      signal: expect.any(AbortSignal),
     });
-    // Unticking Sana changes the split, so it has to be checked again.
-    await screen.findByRole("button", { name: "Save expense" });
-    await fireEvent.press(screen.getByRole("checkbox", { name: "Sana" }));
-    expect(screen.queryByRole("button", { name: "Save expense" })).toBeNull();
-    expect(screen.queryByLabelText("Shares for Sana")).toBeNull();
   });
 
-  it("keeps Save after a change that isn't about money", async () => {
+  it("leaves someone out with a tap, and asks for the shares again", async () => {
     serve();
-    await renderRouter("src/app", { initialUrl: newUrl });
-    await fireEvent.changeText(await screen.findByLabelText("Title"), "Fuel");
-    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "1500");
-    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
-    await screen.findByRole("button", { name: "Save expense" });
-    await fireEvent.changeText(screen.getByLabelText("Title"), "Fuel and snacks");
-    expect(screen.getByRole("button", { name: "Save expense" })).toBeTruthy();
-    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "1600");
-    expect(screen.queryByRole("button", { name: "Save expense" })).toBeNull();
+    await fill();
+    expect(await screen.findAllByText("750")).toHaveLength(2);
+    await fireEvent.press(screen.getByRole("checkbox", { name: "Sana" }));
+    expect(screen.getByText("Not in")).toBeTruthy();
+    // The old shares are gone at once.
+    expect(screen.queryByText("750")).toBeNull();
+    await waitFor(() => expect(callsTo(previewPath, "POST")).toHaveLength(2));
+    expect(callsTo(previewPath, "POST")[1][1]?.body).toMatchObject({
+      split: { method: "equal", participants: [{ user_id: "u1" }] },
+    });
   });
 
-  it("shows a refused preview in the app's words", async () => {
+  it("asks for the shares once for a run of keys, and not for words", async () => {
+    serve();
+    await openNew();
+    for (const key of ["1", "5", "0", "0"]) await fireEvent.press(button(key));
+    await screen.findAllByText("750");
+    await fireEvent.changeText(screen.getByLabelText("Title"), "Fuel and snacks");
+    await act(async () => jest.advanceTimersByTime(1000));
+    expect(callsTo(previewPath, "POST")).toHaveLength(1);
+  });
+
+  it("says why the split was refused, and doesn't add the expense", async () => {
     serve({
       extra: (path) => {
-        if (path.endsWith("/preview-split")) {
-          throw new ApiError(422, "invalid_expense", "server words");
-        }
+        if (path === previewPath) throw new ApiError(422, "invalid_expense", "server words");
         return undefined;
       },
     });
-    await renderRouter("src/app", { initialUrl: newUrl });
-    await fireEvent.changeText(await screen.findByLabelText("Title"), "Fuel");
-    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "1500");
-    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
+    await fill();
+    await fireEvent.press(button("Add expense"));
     expect(
       await screen.findByText(
         "Some details of this expense aren't right. Check them and try again.",
       ),
     ).toBeTruthy();
     expect(screen.queryByText("server words")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Save expense" })).toBeNull();
+    expect(callsTo(createPath, "POST")).toHaveLength(0);
   });
 
-  it("creates one expense when Save is pressed twice quickly", async () => {
+  it("creates one expense when Add is pressed twice quickly", async () => {
     let release: (value: unknown) => void = () => {};
     serve({
       extra: (path, options) =>
-        path === "/workspaces/w1/groups/g1/expenses" && options.method === "POST"
+        path === createPath && options.method === "POST"
           ? new Promise((resolve) => {
               release = resolve;
             })
           : undefined,
     });
-    await renderRouter("src/app", { initialUrl: newUrl });
-    await fireEvent.changeText(await screen.findByLabelText("Title"), "Fuel");
-    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "1500");
-    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
-    const save = await screen.findByRole("button", { name: "Save expense" });
+    await fill("Fuel");
+    await screen.findAllByText("750");
+    const save = button("Add expense");
     await act(async () => {
       void fireEvent.press(save);
       void fireEvent.press(save);
+      await Promise.resolve();
       release(expense({ id: "e7" }));
     });
-    expect(callsTo("/workspaces/w1/groups/g1/expenses", "POST")).toHaveLength(1);
+    expect(callsTo(createPath, "POST")).toHaveLength(1);
     await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/expenses/e7"));
   });
 
-  it("keeps the form when saving fails, to try again", async () => {
+  it("keeps the form when saving fails, and a retry carries the same key", async () => {
     let fail = true;
     serve({
       extra: (path, options) => {
-        if (path === "/workspaces/w1/groups/g1/expenses" && options.method === "POST" && fail) {
-          fail = false;
-          throw new ApiError(429, "rate_limited", "server words");
-        }
-        return undefined;
-      },
-    });
-    await renderRouter("src/app", { initialUrl: newUrl });
-    await fireEvent.changeText(await screen.findByLabelText("Title"), "Fuel");
-    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "1500");
-    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
-    await fireEvent.press(await screen.findByRole("button", { name: "Save expense" }));
-    expect(await screen.findByText("Too many attempts. Wait a minute and try again.")).toBeTruthy();
-    expect(screen.getByLabelText("Title").props.value).toBe("Fuel");
-    await fireEvent.press(screen.getByRole("button", { name: "Save expense" }));
-    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/expenses/e7"));
-  });
-
-  it("retries a timed-out save with the same idempotency key, so it is added once", async () => {
-    let fail = true;
-    serve({
-      extra: (path, options) => {
-        if (path === "/workspaces/w1/groups/g1/expenses" && options.method === "POST" && fail) {
+        if (path === createPath && options.method === "POST" && fail) {
           fail = false;
           throw new NetworkError("timeout");
         }
         return undefined;
       },
     });
-    await renderRouter("src/app", { initialUrl: newUrl });
-    await fireEvent.changeText(await screen.findByLabelText("Title"), "Fuel");
-    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "1500");
-    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
-    await fireEvent.press(await screen.findByRole("button", { name: "Save expense" }));
+    await fill("Fuel");
+    await fireEvent.press(button("Add expense"));
     expect(
       await screen.findByText("Can't reach QRZA. Check your connection and try again."),
     ).toBeTruthy();
-    // Even after a change to the form, the retry carries the first try's key.
+    expect(screen.getByLabelText("Title").props.value).toBe("Fuel");
+    // Even after a change to the form, so it is added once.
     await fireEvent.changeText(screen.getByLabelText("Title"), "Fuel and snacks");
-    await fireEvent.press(screen.getByRole("button", { name: "Save expense" }));
+    await fireEvent.press(button("Add expense"));
     await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/expenses/e7"));
-    const keys = callsTo("/workspaces/w1/groups/g1/expenses", "POST").map(
+    const keys = callsTo(createPath, "POST").map(
       (call) => (call[1] as RequestOptions).idempotencyKey,
     );
     expect(keys).toHaveLength(2);
@@ -454,17 +541,14 @@ describe("adding an expense", () => {
   it("says the expense was already saved when its key comes back as reused", async () => {
     serve({
       extra: (path, options) => {
-        if (path === "/workspaces/w1/groups/g1/expenses" && options.method === "POST") {
+        if (path === createPath && options.method === "POST") {
           throw new ApiError(409, "idempotency_key_reused", "server words");
         }
         return undefined;
       },
     });
-    await renderRouter("src/app", { initialUrl: newUrl });
-    await fireEvent.changeText(await screen.findByLabelText("Title"), "Fuel");
-    await fireEvent.changeText(screen.getByLabelText("Amount (PKR)"), "1500");
-    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
-    await fireEvent.press(await screen.findByRole("button", { name: "Save expense" }));
+    await fill("Fuel");
+    await fireEvent.press(button("Add expense"));
     expect(
       await screen.findByText(
         "An expense from this screen was already saved. Check the group's expenses before adding another.",
@@ -472,6 +556,37 @@ describe("adding an expense", () => {
     ).toBeTruthy();
     expect(screen.queryByText("server words")).toBeNull();
     expect(screen).toHavePathname(newUrl);
+  });
+
+  it("uploads a receipt picked before saving once the expense is there", async () => {
+    mockPick.mockResolvedValue({
+      status: "picked",
+      image: { uri: "file:///r.jpg", type: "image/jpeg", size: 2 * 1024 * 1024 },
+    });
+    mockUpload.mockResolvedValue({ status: "attached" });
+    serve();
+    await fill();
+    await openMore(/^Receipt, Add/);
+    await fireEvent.press(button("Choose from photos"));
+    expect(await screen.findByLabelText("Receipt, Added, 2.0 MB")).toBeTruthy();
+    expect(mockUpload).not.toHaveBeenCalled();
+    await fireEvent.press(button("Add expense"));
+    await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
+    expect(mockUpload.mock.calls[0][0]).toMatchObject({
+      workspaceId: "w1",
+      purpose: "expense_receipt",
+      target: { kind: "expenses", id: "e7" },
+      image: { uri: "file:///r.jpg" },
+    });
+  });
+
+  it("says why a receipt can't be used", async () => {
+    mockPick.mockResolvedValue({ status: "refused", message: "That image is over 10 MB." });
+    serve();
+    await fill();
+    await openMore(/^Receipt, Add/);
+    await fireEvent.press(button("Take a photo"));
+    expect(await screen.findByText("That image is over 10 MB.")).toBeTruthy();
   });
 
   it.each([
@@ -486,7 +601,7 @@ describe("adding an expense", () => {
     await renderRouter("src/app", { initialUrl: newUrl });
     expect(await screen.findByText(message)).toBeTruthy();
     expect(screen.queryByLabelText("Title")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Check split" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add expense" })).toBeNull();
   });
 
   it("is closed to someone not in the group", async () => {
@@ -529,19 +644,20 @@ describe("editing an expense", () => {
     await fireEvent.press(await screen.findByRole("button", { name: "Edit expense" }));
     await waitFor(() => expect(screen).toHavePathname(editUrl));
     expect((await screen.findByLabelText("Title")).props.value).toBe("Dinner at Cafe Hunza");
-    expect(screen.queryByRole("radio", { name: "Doesn't repeat" })).toBeNull();
-    expect(screen.getByLabelText("Amount (PKR)").props.value).toBe("1500.00");
-    expect(screen.getByLabelText("Notes (optional)").props.value).toBe("Apricot cake too");
-    expect(screen.getByLabelText("Date (YYYY-MM-DD)").props.value).toBe("2026-11-02");
+    expect(amount().props.value).toBe("1,500.00");
+    expect(button("Paid by, You paid")).toBeTruthy();
+    expect(button("Date, 2 Nov 2026")).toBeTruthy();
+    await fireEvent.press(button("Split, By percent"));
     expect(screen.getByLabelText("Percent for You").props.value).toBe("50");
     expect(screen.getByLabelText("Percent for Sana").props.value).toBe("50");
-    expect(
-      screen.getByRole("radio", { name: "Percentages" }).props.accessibilityState.checked,
-    ).toBe(true);
-    expect(screen.getByRole("radio", { name: "Food" }).props.accessibilityState.checked).toBe(true);
-    expect(screen.getByRole("radio", { name: "I paid" }).props.accessibilityState.checked).toBe(
-      true,
-    );
+    expect(radio("Percentages").props.accessibilityState.checked).toBe(true);
+    await fireEvent.press(button("More"));
+    expect(button("Category, Food")).toBeTruthy();
+    // It isn't scheduled again, and its receipts are on its own screen.
+    expect(screen.queryByRole("button", { name: /^Repeat/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Receipt/ })).toBeNull();
+    await fireEvent.press(button("Notes, Apricot cake too"));
+    expect(screen.getByLabelText("Notes (optional)").props.value).toBe("Apricot cake too");
   });
 
   it("isn't offered once money has been settled against it", async () => {
@@ -555,11 +671,13 @@ describe("editing an expense", () => {
     serve();
     await renderRouter("src/app", { initialUrl: editUrl });
     await fireEvent.changeText(await screen.findByLabelText("Amount (PKR)"), "1600");
+    await fireEvent.press(button("Split, By percent"));
     await fireEvent.changeText(screen.getByLabelText("Percent for You"), "62.5");
     await fireEvent.changeText(screen.getByLabelText("Percent for Sana"), "37.5");
+    await openMore(/^Reason/);
     await fireEvent.changeText(screen.getByLabelText("Why change it? (optional)"), " Tip added ");
-    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
     await fireEvent.press(await screen.findByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(callsTo("/workspaces/w1/expenses/e1", "PUT")).toHaveLength(1));
     expect(mockSession.authorized).toHaveBeenCalledWith("/workspaces/w1/expenses/e1", {
       method: "PUT",
       body: {
@@ -599,7 +717,6 @@ describe("editing an expense", () => {
     });
     await renderRouter("src/app", { initialUrl: editUrl });
     await fireEvent.changeText(await screen.findByLabelText("Title"), "My title");
-    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
     await fireEvent.press(await screen.findByRole("button", { name: "Save changes" }));
     expect(
       await screen.findByText(
@@ -610,13 +727,11 @@ describe("editing an expense", () => {
       expect(screen.getByLabelText("Title").props.value).toBe("Dinner, corrected"),
     );
     expect(screen.queryByText("server words")).toBeNull();
-    // The split checked against the old version can't save over the new one.
-    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
     expect(
       screen.getByText("Someone changed this expense. It has been reloaded, so check it and try again."),
     ).toBeTruthy();
-    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
-    expect(await screen.findByRole("button", { name: "Save changes" })).toBeTruthy();
+    // Saved against the version now shown, with its split checked again.
+    await waitFor(() => expect(callsTo(previewPath, "POST").length).toBeGreaterThan(1));
   });
 
   it("explains it can't be edited once money was settled against it", async () => {
@@ -634,7 +749,6 @@ describe("editing an expense", () => {
       },
     });
     await renderRouter("src/app", { initialUrl: editUrl });
-    await fireEvent.press(await screen.findByRole("button", { name: "Check split" }));
     await fireEvent.press(await screen.findByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(screen.queryByLabelText("Title")).toBeNull());
     expect(
@@ -656,7 +770,7 @@ describe("editing an expense", () => {
     expect(screen.queryByLabelText("Title")).toBeNull();
   });
 
-  it("asks to untick someone who has left the group", async () => {
+  it("asks to take off someone who has left the group", async () => {
     serve({
       current: expense({
         split_method: "equal",
@@ -667,19 +781,14 @@ describe("editing an expense", () => {
       }),
     });
     await renderRouter("src/app", { initialUrl: editUrl });
-    await fireEvent.press(await screen.findByRole("button", { name: "Check split" }));
-    expect(
-      screen.getByText("No longer in the group, so they can't be on this expense: untick them."),
-    ).toBeTruthy();
-    expect(callsTo("/workspaces/w1/expenses/preview-split", "POST")).toHaveLength(0);
-    // The problem is read out with the box's name.
-    const former = screen.getByRole("checkbox", {
-      name: "Former participant, No longer in the group, so they can't be on this expense: untick them.",
-    });
-    await fireEvent.press(former);
-    await fireEvent.press(screen.getByRole("button", { name: "Check split" }));
-    expect(await screen.findByRole("button", { name: "Save changes" })).toBeTruthy();
-    expect(screen.getByRole("checkbox", { name: "Former participant" })).toBeTruthy();
+    const left = "No longer in the group, so they can't be on this expense: tap them to take them off.";
+    expect(await screen.findByText(`Former participant: ${left}`)).toBeTruthy();
+    await fireEvent.press(button("Save changes"));
+    expect(callsTo(previewPath, "POST")).toHaveLength(0);
+    // The problem is read out with the name.
+    await fireEvent.press(screen.getByRole("checkbox", { name: `Former participant, ${left}` }));
+    await fireEvent.press(button("Save changes"));
+    await waitFor(() => expect(callsTo("/workspaces/w1/expenses/e1", "PUT")).toHaveLength(1));
   });
 
   describe("for an Owner who isn't in the group", () => {
@@ -736,6 +845,8 @@ describe("editing an expense", () => {
   it("shows an archived category as the one picked", async () => {
     serve({ current: expense({ category: { id: "c9", name: "Snacks" } }) });
     await renderRouter("src/app", { initialUrl: editUrl });
+    await screen.findByLabelText("Title");
+    await openMore(/^Category, Snacks \(archived\)/);
     const archived = await screen.findByRole("radio", { name: "Snacks (archived)" });
     expect(archived.props.accessibilityState.checked).toBe(true);
     expect(screen.getByRole("radio", { name: "Food" }).props.accessibilityState.checked).toBe(
@@ -746,6 +857,8 @@ describe("editing an expense", () => {
   it("names a category without a name Uncategorised", async () => {
     serve({ current: expense({ category: { id: "c9", name: null } }) });
     await renderRouter("src/app", { initialUrl: editUrl });
+    await screen.findByLabelText("Title");
+    await openMore(/^Category, Uncategorised/);
     const archived = await screen.findByRole("radio", { name: "Uncategorised" });
     expect(archived.props.accessibilityState.checked).toBe(true);
   });
@@ -760,8 +873,8 @@ describe("editing an expense", () => {
       }),
     });
     await renderRouter("src/app", { initialUrl: editUrl });
-    await fireEvent.press(await screen.findByRole("button", { name: "Check split" }));
-    expect(callsTo("/workspaces/w1/expenses/preview-split", "POST")[0][1]?.body).toMatchObject({
+    await waitFor(() => expect(callsTo(previewPath, "POST")).toHaveLength(1));
+    expect(callsTo(previewPath, "POST")[0][1]?.body).toMatchObject({
       split: {
         method: "percentage",
         participants: [

@@ -25,7 +25,7 @@
     "plugins": [
       ["expo-secure-store", { "faceIDPermission": false }],
       "expo-router",
-      ["expo-notifications", { "color": "#0f766e" }],
+      ["expo-notifications", { "color": "#2450E0" }],
       [
         "expo-image-picker",
         {
