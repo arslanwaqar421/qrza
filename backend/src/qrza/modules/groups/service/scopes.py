@@ -1,4 +1,4 @@
-"""Scopes that also admit external participants, for the few group routes they use.
+"""Scopes that also admit external participants, for the routes meant for them.
 
 ``WorkspaceSession`` (tenancy) admits active members of the workspace only, and
 every other route keeps using it. These open the same transaction for an active

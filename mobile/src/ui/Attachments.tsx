@@ -7,7 +7,6 @@ import {
   Alert,
   Image,
   Modal,
-  StyleSheet,
   Text,
   View,
 } from "react-native";
@@ -17,6 +16,7 @@ import { AbortedError, ApiError, messageFor, SignedOutError } from "../api/error
 import {
   type Attachment,
   type AttachTarget,
+  type LocalImage,
   detachReceipt,
   getFileUrl,
   resumeAttach,
@@ -31,7 +31,8 @@ import { useScreenFocus } from "../data/useScreenFocus";
 import { Button } from "./Button";
 import { Notice } from "./Notice";
 import { Row } from "./Row";
-import { colors, space } from "./theme";
+import { TextButton } from "./TextButton";
+import { makeStyles, space } from "./theme";
 
 type Props = {
   workspaceId: string;
@@ -50,6 +51,8 @@ type Props = {
   nameOf: (userId: string) => string;
   /** The record changed: load it again. */
   onChanged: () => void;
+  /** One already picked, to upload as soon as this shows. */
+  start?: LocalImage;
 };
 
 const STAGE_TEXT: Record<UploadStage, string> = {
@@ -82,7 +85,9 @@ export function Attachments({
   addWarning,
   nameOf,
   onChanged,
+  start,
 }: Props) {
+  const styles = useStyles();
   const [choosing, setChoosing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState<UploadStage | null>(null);
@@ -168,19 +173,32 @@ export function Attachments({
         say(picked.message);
         return;
       }
-      setChoosing(false);
-      setWaiting(null);
-      const outcome = await uploadAndAttach({
-        workspaceId,
-        purpose,
-        target,
-        image: picked.image,
-        signal,
-        onStage: showStage,
-      });
-      if (!signal.aborted) finish(outcome);
+      await upload(picked.image, signal);
     });
   }
+
+  async function upload(image: LocalImage, signal: AbortSignal) {
+    setChoosing(false);
+    setWaiting(null);
+    const outcome = await uploadAndAttach({
+      workspaceId,
+      purpose,
+      target,
+      image,
+      signal,
+      onStage: showStage,
+    });
+    if (!signal.aborted) finish(outcome);
+  }
+
+  const started = useRef(false);
+  useEffect(() => {
+    if (!start || started.current) return;
+    started.current = true;
+    void run((signal) => upload(start, signal));
+    // Once, with what the first render was given.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function retry(fileId: string) {
     return run(async (signal) => {
@@ -243,8 +261,9 @@ export function Attachments({
       {shown.map((item, index) => {
         const label = `${noun} ${index + 1}`;
         return (
-          <View key={item.file_id} style={styles.list}>
+          <View key={item.file_id}>
             <Row
+              icon="receipt"
               title={label}
               subtitle={`${nameOf(item.attached_by)} · ${formatMoment(item.attached_at)}`}
               detail={formatSize(item.size_bytes)}
@@ -252,10 +271,10 @@ export function Attachments({
               onPress={() => setViewing({ fileId: item.file_id, label })}
             />
             {canRemove?.(item) ? (
-              <Button
+              <TextButton
                 title="Remove"
                 accessibilityLabel={`Remove ${label.toLowerCase()}`}
-                variant="secondary"
+                danger
                 disabled={busy}
                 onPress={() => confirmRemove(item.file_id)}
               />
@@ -330,6 +349,7 @@ function ImageViewer({
   label: string;
   onClose: () => void;
 }) {
+  const styles = useStyles();
   // Each attempt asks for a fresh link.
   const [attempt, setAttempt] = useState(0);
   const [url, setUrl] = useState<string | null>(null);
@@ -391,13 +411,13 @@ function ImageViewer({
   );
 }
 
-const styles = StyleSheet.create({
-  list: { gap: space.xs },
-  heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
+const useStyles = makeStyles((colors) => ({
+  list: { gap: space.sm },
+  heading: { fontSize: 20, fontWeight: "700", color: colors.text, marginTop: space.md },
   muted: { fontSize: 15, color: colors.muted },
   progress: { flexDirection: "row", alignItems: "center", gap: space.xs },
   viewer: { flex: 1, padding: space.md, gap: space.md, backgroundColor: colors.background },
   stage: { flex: 1, justifyContent: "center", gap: space.md },
   image: { flex: 1 },
   spinner: { position: "absolute", alignSelf: "center" },
-});
+}));

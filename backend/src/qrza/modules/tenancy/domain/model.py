@@ -25,6 +25,7 @@ class Workspace:
     updated_at: datetime
     role: str
     currency_locked: bool  # the workspace has an expense, so base_currency is fixed
+    logo_id: uuid.UUID | None
 
     @property
     def archived(self) -> bool:

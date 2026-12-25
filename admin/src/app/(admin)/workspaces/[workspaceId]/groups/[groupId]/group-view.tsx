@@ -6,10 +6,12 @@ import { useState, type FormEvent, type ReactNode } from "react";
 
 import { ErrorText } from "@/components/error-text";
 import { isOversightOff, OversightOff } from "@/components/oversight-off";
+import { Named, PictureEditor } from "@/components/picture";
 import { api } from "@/lib/client/api";
+import { groupImagePath, setGroupImage } from "@/lib/client/files";
 import { GroupContext, useCanManageGroup, useCanRestoreGroup, useGroup } from "@/lib/client/group";
 import { isUuid } from "@/lib/client/ids";
-import { canOversee } from "@/lib/client/permissions";
+import { canOversee, isGuest } from "@/lib/client/permissions";
 import type { Group } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
@@ -42,15 +44,20 @@ export function GroupShell({ children }: { children: ReactNode }) {
   }
 
   const group = load.data;
+  const guest = isGuest(workspace);
   return (
     <GroupContext.Provider value={{ group, oversight, readQuery, reload }}>
       <section className="stack">
-        <p>
-          <Link href={`/workspaces/${workspace.id}/groups`}>All groups</Link>
-        </p>
+        {!guest && (
+          <p>
+            <Link href={`/workspaces/${workspace.id}/groups`}>All groups</Link>
+          </p>
+        )}
         <h2>
-          {group.name}
-          {group.status === "archived" && <span className="muted"> (archived)</span>}
+          <Named name={group.name} id={group.image_id} kind="group" size={2.25}>
+            {group.name}
+            {group.status === "archived" && <span className="muted"> (archived)</span>}
+          </Named>
         </h2>
         {oversight && (
           <p className="muted">
@@ -58,7 +65,7 @@ export function GroupShell({ children }: { children: ReactNode }) {
             audit log.
           </p>
         )}
-        <GroupTabs workspaceId={workspace.id} groupId={group.id} oversight={oversight} />
+        <GroupTabs workspaceId={workspace.id} groupId={group.id} oversight={oversight} guest={guest} />
         {children}
       </section>
     </GroupContext.Provider>
@@ -67,17 +74,28 @@ export function GroupShell({ children }: { children: ReactNode }) {
 
 /**
  * Overview, Activity, Report and Recurring of the group, keeping an oversight view
- * on each. Recurring expenses have no oversight read, so that tab is left out there.
+ * on each. Recurring expenses have no oversight read, so that tab is left out there;
+ * a guest of the group has neither its report nor its recurring expenses.
  */
-function GroupTabs({ workspaceId, groupId, oversight }: { workspaceId: string; groupId: string; oversight: boolean }) {
+function GroupTabs({
+  workspaceId,
+  groupId,
+  oversight,
+  guest,
+}: {
+  workspaceId: string;
+  groupId: string;
+  oversight: boolean;
+  guest: boolean;
+}) {
   const pathname = usePathname();
   const base = `/workspaces/${workspaceId}/groups/${groupId}`;
   const view = oversight ? "?view=oversight" : "";
   const tabs = [
     { path: base, label: "Overview" },
     { path: `${base}/activity`, label: "Activity" },
-    { path: `${base}/report`, label: "Report" },
-    ...(oversight ? [] : [{ path: `${base}/recurring`, label: "Recurring" }]),
+    ...(guest ? [] : [{ path: `${base}/report`, label: "Report" }]),
+    ...(oversight || guest ? [] : [{ path: `${base}/recurring`, label: "Recurring" }]),
   ];
   return (
     <nav className="tabs" aria-label="Group">
@@ -176,7 +194,7 @@ function GroupIntro() {
 /** Renaming and archiving, for the people who manage the group. */
 function GroupSettings() {
   const { workspace } = useWorkspace();
-  const { group } = useGroup();
+  const { group, reload } = useGroup();
   const manage = useCanManageGroup();
   const restorable = useCanRestoreGroup();
   const { run, busy, error } = useGroupChange();
@@ -206,6 +224,15 @@ function GroupSettings() {
   return (
     <form onSubmit={save} className="stack" aria-label="Group details">
       <h3>Group settings</h3>
+      <PictureEditor
+        noun="picture"
+        name={group.name}
+        id={group.image_id}
+        kind="group"
+        path={groupImagePath(workspace.id, group.id)}
+        onSet={(file) => setGroupImage(workspace.id, group.id, file)}
+        onChanged={reload}
+      />
       <label>
         Name
         <input name="name" required maxLength={80} defaultValue={group.name} />

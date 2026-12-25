@@ -11,6 +11,7 @@ from qrza.core.money import Money
 class Person:
     id: uuid.UUID
     display_name: str | None
+    avatar_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)

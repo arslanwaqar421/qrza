@@ -1,6 +1,6 @@
 import { Stack, useRouter } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Text, View } from "react-native";
 
 import { messageFor } from "../../../api/errors";
 import {
@@ -14,12 +14,14 @@ import {
 } from "../../../api/paymentAccounts";
 import { useQuery } from "../../../data/useQuery";
 import { Button } from "../../../ui/Button";
-import { Choice } from "../../../ui/Choice";
 import { Loadable } from "../../../ui/Loadable";
 import { Notice } from "../../../ui/Notice";
+import { ProviderLogo } from "../../../ui/ProviderLogo";
+import { Options } from "../../../ui/Options";
+import { TextButton } from "../../../ui/TextButton";
 import { Screen } from "../../../ui/Screen";
 import { TextField } from "../../../ui/TextField";
-import { space } from "../../../ui/theme";
+import { makeStyles, space } from "../../../ui/theme";
 
 function announce(message: string) {
   AccessibilityInfo.announceForAccessibility(message);
@@ -29,10 +31,12 @@ type Errors = { provider?: string; title?: string; number?: string; iban?: strin
 
 /** Add a bank account (by its IBAN) or a mobile wallet (by its number). */
 export default function AddPaymentAccount() {
+  const styles = useStyles();
   const router = useRouter();
   const query = useQuery(listProviders);
   const providers = query.data;
   const [providerId, setProviderId] = useState("");
+  const [picking, setPicking] = useState(false);
   const [title, setTitle] = useState("");
   const [number, setNumber] = useState("");
   const [iban, setIban] = useState("");
@@ -88,13 +92,36 @@ export default function AddPaymentAccount() {
         onRetry={query.reload}
       >
         <View style={styles.form}>
-          <Choice
-            label="Bank or wallet"
-            options={(providers ?? []).map((p) => ({ value: p.id, label: p.name }))}
-            value={providerId}
-            onChange={setProviderId}
-            disabled={saving}
-          />
+          {provider && !picking ? (
+            <View style={styles.picked}>
+              <ProviderLogo provider={provider} />
+              <Text style={styles.name}>{provider.name}</Text>
+              <TextButton
+                title="Change"
+                accessibilityLabel="Change the bank or wallet"
+                disabled={saving}
+                onPress={() => setPicking(true)}
+              />
+            </View>
+          ) : (
+            <View>
+              <Text style={styles.muted}>Choose where people can send you money.</Text>
+              <Options
+                label="Bank or wallet"
+                options={(providers ?? []).map((p) => ({
+                  value: p.id,
+                  label: p.name,
+                  leading: <ProviderLogo provider={p} />,
+                }))}
+                value={providerId}
+                onChange={(id) => {
+                  setProviderId(id);
+                  setPicking(false);
+                }}
+                disabled={saving}
+              />
+            </View>
+          )}
           <Notice message={errors.provider ?? null} />
           {provider ? (
             <>
@@ -149,9 +176,7 @@ export default function AddPaymentAccount() {
                 editable={!saving}
               />
             </>
-          ) : (
-            <Text>Choose where people can send you money.</Text>
-          )}
+          ) : null}
           <Notice message={notice} />
           <Button title="Add account" onPress={() => void save()} busy={saving} />
         </View>
@@ -160,6 +185,9 @@ export default function AddPaymentAccount() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   form: { gap: space.md },
-});
+  picked: { flexDirection: "row", alignItems: "center", gap: 12 },
+  name: { flex: 1, fontSize: 17, fontWeight: "600", color: colors.text },
+  muted: { fontSize: 15, color: colors.muted },
+}));

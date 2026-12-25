@@ -25,6 +25,7 @@ class CommentRow:
     parent_id: uuid.UUID | None
     author_id: uuid.UUID | None  # None once deleted
     author_name: str | None
+    author_avatar_id: uuid.UUID | None
     body: str | None
     deleted: bool
     created_at: datetime
@@ -38,6 +39,7 @@ _SELECT = (
     " CASE WHEN c.deleted_at IS NULL THEN coalesce(u.display_name,"
     "  (SELECT p.display_name FROM app.group_profiles(e.group_id) p"
     "  WHERE p.user_id = c.author_id)) END AS author_name,"
+    " CASE WHEN c.deleted_at IS NULL THEN app.user_avatar(c.author_id) END AS author_avatar_id,"
     " c.body, c.deleted_at IS NOT NULL AS deleted, c.created_at, c.edited_at"
     " FROM expense_comments c JOIN expenses e ON e.id = c.expense_id"
     " LEFT JOIN users u ON u.id = c.author_id"
@@ -51,6 +53,7 @@ def _row(r: Any) -> CommentRow:
         parent_id=r.parent_id,
         author_id=r.author_id,
         author_name=r.author_name,
+        author_avatar_id=r.author_avatar_id,
         body=r.body,
         deleted=bool(r.deleted),
         created_at=r.created_at,

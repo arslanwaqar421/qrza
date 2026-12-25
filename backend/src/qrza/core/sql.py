@@ -1,4 +1,4 @@
-"""Helpers for migrations written as plain SQL."""
+"""Helpers for plain SQL: splitting migrations, and naming people in queries."""
 
 import re
 
@@ -28,3 +28,14 @@ def split_statements(script: str) -> list[str]:
     if leftover:
         statements.append(leftover)
     return statements
+
+
+def display_name_sql(user: str, user_id: str, group_id: str) -> str:
+    """SQL for a person's display name: from ``user`` (a LEFT JOIN of users, which
+    shows co-members), else from the group's own profiles, so that guests of a group
+    and its members are named to each other. The arguments are fixed column names,
+    never input."""
+    return (
+        f"coalesce({user}.display_name, (SELECT gp.display_name"  # noqa: S608
+        f" FROM app.group_profiles({group_id}) gp WHERE gp.user_id = {user_id}))"
+    )

@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Text, View } from "react-native";
 
 import { AbortedError, SignedOutError } from "../../../../../api/errors";
 import type { PersonRef } from "../../../../../api/expenses";
@@ -11,24 +11,25 @@ import {
   METHOD_LABELS,
   STATUS_LABELS,
 } from "../../../../../api/settlements";
-import { getWorkspace } from "../../../../../api/workspaces";
+import { getGroupWorkspace } from "../../../../../api/sharedGroups";
 import { useSession } from "../../../../../auth/useSession";
 import { formatMoment } from "../../../../../data/dates";
 import { changeLabel, labelFor } from "../../../../../data/debtDetail";
-import { formatAmount } from "../../../../../data/money";
 import { useQuery } from "../../../../../data/useQuery";
 import { Attachments } from "../../../../../ui/Attachments";
 import { Button } from "../../../../../ui/Button";
 import { Loadable } from "../../../../../ui/Loadable";
-import { Row } from "../../../../../ui/Row";
+import { Fact, Row } from "../../../../../ui/Row";
+import { BigAmount } from "../../../../../ui/BigAmount";
 import { Screen } from "../../../../../ui/Screen";
-import { colors, space } from "../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../ui/theme";
 
 /**
  * One payment: who paid whom, how, where it stands and every step it went
  * through. Answering a pending payment happens in Settle up.
  */
 export default function PaymentScreen() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -40,7 +41,7 @@ export default function PaymentScreen() {
   const load = useCallback(
     async (signal: AbortSignal) => {
       const [workspace, payment] = await Promise.all([
-        getWorkspace(workspaceId, signal),
+        getGroupWorkspace(workspaceId, signal),
         getSettlement(workspaceId, settlementId, signal),
       ]);
       // The group says whether it's archived; one that can't be read is left
@@ -96,32 +97,34 @@ export default function PaymentScreen() {
         {payment ? (
           <>
             <View style={styles.header}>
-              <Text style={styles.title}>
-                {formatAmount(payment.amount.amount, payment.amount.currency)}
-              </Text>
               <Text style={styles.subtitle}>{headline}</Text>
+              <BigAmount
+                amount={payment.amount.amount}
+                currency={payment.amount.currency}
+                size={42}
+              />
             </View>
 
-            <View style={styles.list}>
-              <Row title="Status" detail={labelFor(STATUS_LABELS, payment.status, "Unknown")} />
-              <Row title="Method" detail={labelFor(METHOD_LABELS, payment.method, "Other")} />
-              <Row title="Recorded by" detail={actorName(payment.recorded_by)} />
-              <Row title="Recorded" detail={formatMoment(payment.created_at)} />
+            <View>
+              <Fact label="Status" value={labelFor(STATUS_LABELS, payment.status, "Unknown")} />
+              <Fact label="Method" value={labelFor(METHOD_LABELS, payment.method, "Other")} />
+              <Fact label="Recorded by" value={actorName(payment.recorded_by)} />
+              <Fact label="Recorded" value={formatMoment(payment.created_at)} />
               {payment.completed_at ? (
-                <Row title="Completed" detail={formatMoment(payment.completed_at)} />
+                <Fact label="Completed" value={formatMoment(payment.completed_at)} />
               ) : null}
               {payment.responded_at && !payment.completed_at ? (
-                <Row title="Answered" detail={formatMoment(payment.responded_at)} />
+                <Fact label="Answered" value={formatMoment(payment.responded_at)} />
               ) : null}
             </View>
             {payment.note ? (
-              <View style={styles.list}>
+              <View>
                 <Text style={styles.label}>Note</Text>
                 <Text style={styles.body}>{payment.note}</Text>
               </View>
             ) : null}
             {payment.response_note ? (
-              <View style={styles.list}>
+              <View>
                 <Text style={styles.label}>Reply</Text>
                 <Text style={styles.body}>{payment.response_note}</Text>
               </View>
@@ -138,9 +141,9 @@ export default function PaymentScreen() {
                 }
               />
             ) : null}
-            <Button
+            <Row
               title="Open debt"
-              variant="secondary"
+              icon="receipt"
               onPress={() =>
                 router.push({
                   pathname: "/workspaces/[workspaceId]/debts/[debtId]",
@@ -168,9 +171,9 @@ export default function PaymentScreen() {
             <Text style={styles.heading} accessibilityRole="header">
               History
             </Text>
-            <View style={styles.list}>
+            <View>
               {payment.history.map((change, index) => (
-                <View key={`${change.created_at}-${index}`} style={styles.list}>
+                <View key={`${change.created_at}-${index}`}>
                   <Row
                     title={changeLabel(change)}
                     subtitle={`${actorName(change.actor_id)} · ${formatMoment(change.created_at)}`}
@@ -186,12 +189,10 @@ export default function PaymentScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   header: { gap: space.xs },
-  title: { fontSize: 24, fontWeight: "700", color: colors.text },
-  subtitle: { fontSize: 17, color: colors.text },
-  heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
+  subtitle: { fontSize: 17, fontWeight: "600", color: colors.text },
+  heading: { fontSize: 20, fontWeight: "700", color: colors.text, marginTop: space.md },
   label: { fontSize: 14, fontWeight: "600", color: colors.muted },
   body: { fontSize: 15, color: colors.text },
-  list: { gap: space.xs },
-});
+}));

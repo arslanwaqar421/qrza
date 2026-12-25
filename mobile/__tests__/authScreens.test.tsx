@@ -4,6 +4,7 @@ import { AccessibilityInfo, Alert, type AlertButton } from "react-native";
 import { ApiError, NetworkError } from "../src/api/errors";
 import { GoogleSignInError } from "../src/auth/google";
 import type { SessionState } from "../src/auth/session";
+import { emptyHome } from "./emptyHome";
 
 // A stand-in for the app's one session, driven by each test.
 const mockSession = (() => {
@@ -31,7 +32,7 @@ const mockSession = (() => {
     signOut: jest.fn(async () => {}),
     signOutEverywhere: jest.fn(async () => {}),
     // The home screen lists workspaces; none here.
-    authorized: jest.fn(async () => ({ data: [], next_cursor: null })),
+    authorized: jest.fn(async () => ({ ...emptyHome, data: [], next_cursor: null })),
   };
 })();
 
@@ -102,11 +103,11 @@ describe("routing by session", () => {
     expect(screen.getByText("Salaam, Ayesha")).toBeTruthy();
   });
 
-  it("loads the workspaces right after signing in", async () => {
+  it("loads home right after signing in", async () => {
     await renderRouter("src/app", { initialUrl: "/sign-in" });
     await act(async () => mockSession.set({ status: "signedIn", user }));
     expect(screen).toHavePathname("/");
-    expect(await screen.findByText(/No workspaces yet/)).toBeTruthy();
+    expect(await screen.findByText(/No groups yet/)).toBeTruthy();
   });
 
   it("sends a signed-out deep link to the account screen to sign in", async () => {

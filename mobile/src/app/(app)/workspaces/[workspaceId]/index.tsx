@@ -1,28 +1,34 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import { actorName } from "../../../../api/activity";
 import { canReadAuditLog } from "../../../../api/audit";
 import { type Dashboard, getDashboard } from "../../../../api/dashboard";
+import { ApiError } from "../../../../api/errors";
 import { canCreateGroup, listGroups } from "../../../../api/groups";
 import { mayBeOfferedOwnership } from "../../../../api/ownershipTransfers";
 import { rememberWorkspace } from "../../../../api/profile";
+import { sharedGroupsIn } from "../../../../api/sharedGroups";
 import { canEditWorkspace, getWorkspace, ROLE_LABELS } from "../../../../api/workspaces";
 import { useSession } from "../../../../auth/useSession";
 import { formatMoment } from "../../../../data/dates";
-import { direction, formatAmount, magnitude } from "../../../../data/money";
 import { useQuery } from "../../../../data/useQuery";
 import { POLICY_OPTIONS } from "../../../../data/workspaceForm";
 import { useScreenFocus } from "../../../../data/useScreenFocus";
 import { Button } from "../../../../ui/Button";
 import { Loadable } from "../../../../ui/Loadable";
 import { OwnershipOfferCard } from "../../../../ui/OwnershipOfferCard";
-import { Row } from "../../../../ui/Row";
+import { Picture } from "../../../../ui/Picture";
+import { Fact, Row } from "../../../../ui/Row";
+import { GroupTile } from "../../../../ui/MoneyRow";
+import { TextButton } from "../../../../ui/TextButton";
+import { Totals } from "../../../../ui/Totals";
 import { Screen } from "../../../../ui/Screen";
-import { colors, space } from "../../../../ui/theme";
+import { makeStyles, space } from "../../../../ui/theme";
 
 export default function WorkspaceHome() {
+  const styles = useStyles();
   const router = useRouter();
   const { workspaceId = "" } = useLocalSearchParams<{ workspaceId: string }>();
   const loadWorkspace = useCallback(
@@ -49,6 +55,25 @@ export default function WorkspaceHome() {
   const policy = POLICY_OPTIONS.find((option) => option.value === workspace?.settlement_policy);
   const openedId = workspace?.id;
 
+  // A guest has no workspace to open here, only the group they are in: a
+  // notification that names just the workspace takes them there.
+  const missing = query.error instanceof ApiError && query.error.status === 404;
+  useEffect(() => {
+    if (!missing) return;
+    const controller = new AbortController();
+    sharedGroupsIn(workspaceId, controller.signal)
+      .then(([shared]) => {
+        if (!shared || controller.signal.aborted) return;
+        router.replace({
+          pathname: "/workspaces/[workspaceId]/groups/[groupId]",
+          params: { workspaceId, groupId: shared.group_id },
+        });
+      })
+      // The screen already says the workspace couldn't be opened.
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [missing, router, workspaceId]);
+
   // Once the workspace has loaded (so it is really one of the person's), it is
   // the one the app opens next time, also when coming back to it from another.
   useScreenFocus(
@@ -59,7 +84,7 @@ export default function WorkspaceHome() {
 
   return (
     <Screen>
-      <Stack.Screen options={{ title: workspace?.name ?? "Workspace" }} />
+      <Stack.Screen options={{ title: "Workspace" }} />
       <Loadable
         loading={query.loading}
         error={query.error}
@@ -69,7 +94,10 @@ export default function WorkspaceHome() {
         {workspace ? (
           <>
             <View style={styles.header}>
-              <Text style={styles.title}>{workspace.name}</Text>
+              <View style={styles.name}>
+                <Picture name={workspace.name} id={workspace.logo_id} kind="workspace" size={48} />
+                <Text style={styles.title}>{workspace.name}</Text>
+              </View>
               {workspace.description ? (
                 <Text style={styles.muted}>{workspace.description}</Text>
               ) : null}
@@ -96,11 +124,10 @@ export default function WorkspaceHome() {
               hasData={dashboard !== undefined}
               onRetry={dashboardQuery.reload}
             >
-              {dashboard ? <Totals dashboard={dashboard} /> : null}
+              {dashboard ? <Standing dashboard={dashboard} /> : null}
             </Loadable>
             <Button
               title="Settle up"
-              variant="secondary"
               onPress={() =>
                 router.push({
                   pathname: "/workspaces/[workspaceId]/settle",
@@ -108,17 +135,22 @@ export default function WorkspaceHome() {
                 })
               }
             />
-            <Button
-              title="Reports"
-              variant="secondary"
-              onPress={() =>
-                router.push({
-                  pathname: "/workspaces/[workspaceId]/reports",
-                  params: { workspaceId: workspace.id },
-                })
-              }
-            />
-            <Text style={styles.heading} accessibilityRole="header">Groups</Text>
+            <View style={styles.groups}>
+              <Text style={styles.groupsTitle} accessibilityRole="header">
+                Groups
+              </Text>
+              {canCreateGroup(workspace) ? (
+                <TextButton
+                  title="New group"
+                  onPress={() =>
+                    router.push({
+                      pathname: "/workspaces/[workspaceId]/groups/new",
+                      params: { workspaceId: workspace.id },
+                    })
+                  }
+                />
+              ) : null}
+            </View>
             <Loadable
               loading={groupsQuery.loading}
               error={groupsQuery.error}
@@ -132,10 +164,11 @@ export default function WorkspaceHome() {
                     : "You're not in any groups here yet."}
                 </Text>
               ) : (
-                <View style={styles.list}>
+                <View>
                   {groups.map((group) => (
                     <Row
                       key={group.id}
+                      leading={<GroupTile name={group.name} imageId={group.image_id} />}
                       title={group.name}
                       subtitle={group.description ?? undefined}
                       detail={group.status === "archived" ? "Archived" : undefined}
@@ -150,17 +183,6 @@ export default function WorkspaceHome() {
                 </View>
               )}
             </Loadable>
-            {canCreateGroup(workspace) ? (
-              <Button
-                title="New group"
-                onPress={() =>
-                  router.push({
-                    pathname: "/workspaces/[workspaceId]/groups/new",
-                    params: { workspaceId: workspace.id },
-                  })
-                }
-              />
-            ) : null}
             {dashboard ? (
               <>
                 <Text style={styles.heading} accessibilityRole="header">
@@ -169,7 +191,7 @@ export default function WorkspaceHome() {
                 {dashboard.recent_activity.length === 0 ? (
                   <Text style={styles.muted}>Nothing has happened in your groups yet.</Text>
                 ) : (
-                  <View style={styles.list}>
+                  <View>
                     {dashboard.recent_activity.map((item) => (
                       <View key={item.id} style={styles.item} accessible>
                         <Text style={styles.summary}>{item.summary}</Text>
@@ -183,45 +205,57 @@ export default function WorkspaceHome() {
               </>
             ) : null}
             <Text style={styles.heading} accessibilityRole="header">Workspace</Text>
-            <View style={styles.list}>
-              <Row title="Your role" detail={ROLE_LABELS[workspace.role]} />
-              <Row title="Currency" detail={workspace.base_currency} />
-              <Row title="Payments" detail={policy?.label} />
+            <View>
+              <Fact label="Your role" value={ROLE_LABELS[workspace.role]} />
+              <Fact label="Currency" value={workspace.base_currency} />
+              <Fact label="Payments" value={policy?.label ?? "Unknown"} />
             </View>
-            <Button
-              title="Members"
-              variant="secondary"
-              onPress={() =>
-                router.push({
-                  pathname: "/workspaces/[workspaceId]/members",
-                  params: { workspaceId: workspace.id },
-                })
-              }
-            />
-            {canReadAuditLog(workspace) ? (
-              <Button
-                title="Audit log"
-                variant="secondary"
+            <View>
+              <Row
+                title="Members"
+                icon="groups"
                 onPress={() =>
                   router.push({
-                    pathname: "/workspaces/[workspaceId]/audit",
+                    pathname: "/workspaces/[workspaceId]/members",
                     params: { workspaceId: workspace.id },
                   })
                 }
               />
-            ) : null}
-            {canEditWorkspace(workspace) ? (
-              <Button
-                title="Workspace settings"
-                variant="secondary"
+              <Row
+                title="Reports"
+                icon="chart"
                 onPress={() =>
                   router.push({
-                    pathname: "/workspaces/[workspaceId]/settings",
+                    pathname: "/workspaces/[workspaceId]/reports",
                     params: { workspaceId: workspace.id },
                   })
                 }
               />
-            ) : null}
+              {canReadAuditLog(workspace) ? (
+                <Row
+                  title="Audit log"
+                  icon="history"
+                  onPress={() =>
+                    router.push({
+                      pathname: "/workspaces/[workspaceId]/audit",
+                      params: { workspaceId: workspace.id },
+                    })
+                  }
+                />
+              ) : null}
+              {canEditWorkspace(workspace) ? (
+                <Row
+                  title="Workspace settings"
+                  icon="settings"
+                  onPress={() =>
+                    router.push({
+                      pathname: "/workspaces/[workspaceId]/settings",
+                      params: { workspaceId: workspace.id },
+                    })
+                  }
+                />
+              ) : null}
+            </View>
           </>
         ) : null}
       </Loadable>
@@ -229,28 +263,17 @@ export default function WorkspaceHome() {
   );
 }
 
-function netText(net: string, currency: string): string {
-  const way = direction(net);
-  if (way === "unknown") return "Balance unavailable";
-  if (way === "settled") return "All square";
-  const amount = formatAmount(magnitude(net), currency);
-  return way === "owed" ? `You get back ${amount}` : `You owe ${amount}`;
-}
-
 function plural(count: number, one: string, many: string): string {
   return count === 1 ? one : `${count} ${many}`;
 }
 
 /** What you're owed and owe across your groups, and payments waiting on a confirmation. */
-function Totals({ dashboard }: { dashboard: Dashboard }) {
+function Standing({ dashboard }: { dashboard: Dashboard }) {
+  const styles = useStyles();
   const { currency, outstanding, pending_to_confirm, pending_awaiting } = dashboard;
   return (
-    <View style={styles.list}>
-      <Text style={styles.net} accessibilityRole="summary">
-        {netText(outstanding.net, currency)}
-      </Text>
-      <Row title="Owed to you" detail={formatAmount(outstanding.owed_to_me, currency)} />
-      <Row title="You owe" detail={formatAmount(outstanding.i_owe, currency)} />
+    <View style={styles.standing}>
+      <Totals totals={[{ currency, ...outstanding }]} />
       {pending_to_confirm > 0 ? (
         <Text style={styles.attention}>
           {`${plural(pending_to_confirm, "1 payment waits", "payments wait")} for you to confirm. Open Settle up to answer.`}
@@ -265,14 +288,16 @@ function Totals({ dashboard }: { dashboard: Dashboard }) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   header: { gap: space.xs },
-  title: { fontSize: 24, fontWeight: "700", color: colors.text },
+  name: { flexDirection: "row", alignItems: "center", gap: 12 },
+  title: { flex: 1, fontSize: 24, fontWeight: "700", color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
-  heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
+  heading: { fontSize: 20, fontWeight: "700", color: colors.text, marginTop: space.md },
   archived: { fontSize: 14, color: colors.danger },
-  list: { gap: space.xs },
-  net: { fontSize: 20, fontWeight: "600", color: colors.text },
+  groups: { flexDirection: "row", alignItems: "center", gap: 12, marginTop: space.md },
+  groupsTitle: { flex: 1, fontSize: 20, fontWeight: "700", color: colors.text },
+  standing: { gap: 12 },
   attention: { fontSize: 15, color: colors.text, fontWeight: "600" },
   item: {
     gap: 2,
@@ -282,4 +307,4 @@ const styles = StyleSheet.create({
   },
   summary: { fontSize: 15, color: colors.text },
   meta: { fontSize: 13, color: colors.muted },
-});
+}));

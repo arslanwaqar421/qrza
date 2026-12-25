@@ -6,6 +6,7 @@ import { ApiError } from "../src/api/errors";
 import type { RequestOptions } from "../src/api/http";
 import type { Dashboard } from "../src/api/dashboard";
 import type { Workspace } from "../src/api/workspaces";
+import { emptyHome } from "./emptyHome";
 
 type Handler = (path: string, options: RequestOptions) => unknown;
 
@@ -80,6 +81,8 @@ function serve(workspaces: Workspace[], extra?: Handler) {
         next_cursor: null,
       };
     }
+    if (path === "/me/home") return emptyHome;
+    if (path === "/me/shared-groups") return { data: [], next_cursor: null };
     if (path === "/me/active-workspace" && options.method === "PUT") return null;
     const match = /^\/workspaces\/([^/]+)$/.exec(path);
     if (match && !options.method) {
@@ -100,19 +103,19 @@ afterEach(() => {
   mockSession.authorized.mockClear();
 });
 
-describe("home", () => {
+describe("workspaces in the Groups tab", () => {
   it("lists workspaces with the person's role", async () => {
     serve([flat, { ...flat, id: "w2", name: "Family", role: "viewer", status: "archived" }]);
-    await renderRouter("src/app", { initialUrl: "/" });
+    await renderRouter("src/app", { initialUrl: "/groups" });
     expect(await screen.findByText("Flat 4B")).toBeTruthy();
     expect(screen.getByText("Family")).toBeTruthy();
-    expect(screen.getByText("Viewer")).toBeTruthy();
-    expect(screen.getByText("Archived")).toBeTruthy();
+    expect(screen.getByText("Owner")).toBeTruthy();
+    expect(screen.getByText("Viewer · Archived")).toBeTruthy();
   });
 
   it("explains what to do when there are none", async () => {
     serve([]);
-    await renderRouter("src/app", { initialUrl: "/" });
+    await renderRouter("src/app", { initialUrl: "/groups" });
     expect(await screen.findByText(/No workspaces yet/)).toBeTruthy();
   });
 
@@ -122,7 +125,7 @@ describe("home", () => {
       if (path === "/me/workspaces" && fail) throw new ApiError(503, "service_unavailable", null);
       return undefined;
     });
-    await renderRouter("src/app", { initialUrl: "/" });
+    await renderRouter("src/app", { initialUrl: "/groups" });
     expect(await screen.findByText("QRZA is busy right now. Try again shortly.")).toBeTruthy();
     fail = false;
     await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
@@ -135,7 +138,7 @@ describe("home", () => {
       if (path === "/me/workspaces" && fail) throw new ApiError(503, "service_unavailable", null);
       return undefined;
     });
-    await renderRouter("src/app", { initialUrl: "/" });
+    await renderRouter("src/app", { initialUrl: "/groups" });
     await fireEvent.press(await screen.findByRole("button", { name: /Flat 4B/ }));
     expect(await screen.findByText("Rent and bills")).toBeTruthy();
     fail = true;
@@ -153,7 +156,7 @@ describe("home", () => {
 
   it("opens a workspace", async () => {
     serve([flat]);
-    await renderRouter("src/app", { initialUrl: "/" });
+    await renderRouter("src/app", { initialUrl: "/groups" });
     await fireEvent.press(await screen.findByRole("button", { name: /Flat 4B/ }));
     expect(screen).toHavePathname("/workspaces/w1");
     expect(await screen.findByText("Rent and bills")).toBeTruthy();
@@ -489,9 +492,9 @@ describe("workspace home dashboard", () => {
         : undefined,
     );
     await renderRouter("src/app", { initialUrl: "/workspaces/w1" });
-    expect(await screen.findByText("You get back PKR 1,249.50")).toBeTruthy();
-    expect(screen.getByText("PKR 1,500.00")).toBeTruthy();
-    expect(screen.getByText("PKR 250.50")).toBeTruthy();
+    expect(await screen.findByLabelText("PKR 1,249.50")).toBeTruthy();
+    expect(screen.getByLabelText("Owed to you PKR 1,500")).toBeTruthy();
+    expect(screen.getByLabelText("You owe PKR 250.50")).toBeTruthy();
     expect(screen.getByText("2 payments wait for you to confirm. Open Settle up to answer.")).toBeTruthy();
     expect(screen.getByText("1 of your payments waits for the recipient to confirm.")).toBeTruthy();
     expect(screen.getByText("Added Groceries")).toBeTruthy();
@@ -502,7 +505,7 @@ describe("workspace home dashboard", () => {
   it("says all square and that nothing has happened yet", async () => {
     serve([flat]);
     await renderRouter("src/app", { initialUrl: "/workspaces/w1" });
-    expect(await screen.findByText("All square")).toBeTruthy();
+    expect(await screen.findByText("All settled up")).toBeTruthy();
     expect(screen.getByText("Nothing has happened in your groups yet.")).toBeTruthy();
     expect(screen.queryByText(/for you to confirm/)).toBeNull();
   });

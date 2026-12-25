@@ -1,6 +1,5 @@
 import { Stack, useLocalSearchParams } from "expo-router";
 import { useCallback } from "react";
-import { Text } from "react-native";
 
 import { getGroupReport, type GroupReport, type Spent } from "../../../../../../api/reports";
 import { useSession } from "../../../../../../auth/useSession";
@@ -12,10 +11,11 @@ import { Loadable } from "../../../../../../ui/Loadable";
 import {
   PeriodLine,
   ReportByPeriod,
+  ReportNote,
   ReportRow,
   Section,
+  partOfLargest,
   shareText,
-  styles,
 } from "../../../../../../ui/Report";
 import { Screen } from "../../../../../../ui/Screen";
 
@@ -61,11 +61,16 @@ function Figures({ workspaceId, report }: { workspaceId: string; report: GroupRe
   const myId = state.status === "signedIn" ? state.user.id : null;
   const { currency, totals } = report;
   const money = (amount: string) => formatAmount(amount, currency);
-  const spent = (key: string, title: string, value: Spent) => (
+  const spent = (key: string, title: string, value: Spent, all: { amount: string }[]) => (
     <ReportRow
       key={key}
       title={title}
-      lines={[`${money(value.amount)} · ${count(value.expense_count)}`]}
+      lines={[money(value.amount), count(value.expense_count)]}
+      part={partOfLargest(
+        value.amount,
+        all.map((item) => item.amount),
+        currency,
+      )}
       label={`${title}: ${money(value.amount)} spent in ${count(value.expense_count)}.`}
     />
   );
@@ -74,7 +79,7 @@ function Figures({ workspaceId, report }: { workspaceId: string; report: GroupRe
     <>
       <PeriodLine from={report.from} to={report.to} />
       {totals.expense_count === 0 ? (
-        <Text style={styles.muted}>No expenses in this period.</Text>
+        <ReportNote>No expenses in this period.</ReportNote>
       ) : (
         <>
           <Section title="Totals">
@@ -90,11 +95,18 @@ function Figures({ workspaceId, report }: { workspaceId: string; report: GroupRe
             />
           </Section>
           <Section title="By month">
-            {report.by_month.map((item) => spent(item.month, formatMonth(item.month), item))}
+            {report.by_month.map((item) =>
+              spent(item.month, formatMonth(item.month), item, report.by_month),
+            )}
           </Section>
           <Section title="By category">
             {report.by_category.map((item) =>
-              spent(item.category.id, item.category.name ?? "Uncategorised", item),
+              spent(
+                item.category.id,
+                item.category.name ?? "Uncategorised",
+                item,
+                report.by_category,
+              ),
             )}
           </Section>
           <Section title="By person">
@@ -109,7 +121,7 @@ function Figures({ workspaceId, report }: { workspaceId: string; report: GroupRe
                 <ReportRow
                   key={item.person.id}
                   title={name}
-                  lines={[`Paid ${paid} · Share ${share}`, difference]}
+                  lines={[`Paid ${paid}`, `Share ${share}`, difference]}
                   label={`${name}: paid ${paid}, ${whose} share was ${share}. ${difference}.`}
                 />
               );

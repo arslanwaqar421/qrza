@@ -1,10 +1,11 @@
 import { Stack } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Text } from "react-native";
 
 import { failedFields, messageFor, SignedOutError } from "../../api/errors";
 import { getProfile, LOCALE_OPTIONS, type ProfileChanges, updateProfile } from "../../api/profile";
 import type { Locale, Profile } from "../../api/types";
+import { session } from "../../auth/session";
 import { DISPLAY_NAME_MAX, displayNameError } from "../../auth/validation";
 import { phoneError, toE164 } from "../../data/phone";
 import { useQuery } from "../../data/useQuery";
@@ -12,9 +13,11 @@ import { Button } from "../../ui/Button";
 import { Choice } from "../../ui/Choice";
 import { Loadable } from "../../ui/Loadable";
 import { Notice } from "../../ui/Notice";
+import { PictureEditor } from "../../ui/PictureEditor";
+import { Fact } from "../../ui/Row";
 import { Screen } from "../../ui/Screen";
 import { TextField } from "../../ui/TextField";
-import { colors, space } from "../../ui/theme";
+import { makeStyles } from "../../ui/theme";
 
 /** The signed-in person's own profile: name, an unverified phone, and language. */
 export default function ProfileScreen() {
@@ -39,6 +42,7 @@ export default function ProfileScreen() {
 type Errors = { name?: string; phone?: string };
 
 function ProfileForm({ profile: loaded }: { profile: Profile }) {
+  const styles = useStyles();
   // What the API last said, so each save sends only what differs from it.
   const [profile, setProfile] = useState(loaded);
   const [name, setName] = useState(profile.display_name);
@@ -95,14 +99,26 @@ function ProfileForm({ profile: loaded }: { profile: Profile }) {
 
   return (
     <>
-      <View style={styles.card}>
-        <Text style={styles.label}>Email</Text>
-        <Text style={styles.value}>
-          {profile.email
+      <PictureEditor
+        target={{ kind: "avatar" }}
+        name={profile.display_name}
+        id={profile.avatar_id}
+        noun="photo"
+        hint="People you share a workspace or group with see it beside your name."
+        onChanged={(id) => {
+          const updated = { ...profile, avatar_id: id };
+          setProfile(updated);
+          session.acceptProfile(updated);
+        }}
+      />
+      <Fact
+        label="Email"
+        value={
+          profile.email
             ? `${profile.email}${profile.email_verified_at ? " (verified)" : " (not verified yet)"}`
-            : "None"}
-        </Text>
-      </View>
+            : "None"
+        }
+      />
       <Notice message={notice} />
       {saved ? (
         <Text style={styles.ok} accessibilityLiveRegion="polite">
@@ -146,15 +162,7 @@ function ProfileForm({ profile: loaded }: { profile: Profile }) {
   );
 }
 
-const styles = StyleSheet.create({
-  card: {
-    gap: space.xs,
-    padding: space.md,
-    borderRadius: 8,
-    backgroundColor: colors.surface,
-  },
-  label: { fontSize: 14, fontWeight: "600", color: colors.text },
-  value: { fontSize: 15, color: colors.text },
+const useStyles = makeStyles((colors) => ({
   muted: { fontSize: 13, color: colors.muted },
   ok: { fontSize: 14, color: colors.primary },
-});
+}));

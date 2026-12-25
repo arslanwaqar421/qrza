@@ -25,9 +25,10 @@ else gets the same 404 as for a workspace that does not exist):
   Members add them.
 
 External participants (who joined one group by invitation and are no members of
-the workspace) reach only GET groups/{group_id}, its participants and activity,
-and leaving it,
-through ``GroupSession``; every other route here answers them 404.
+the workspace) reach only GET groups/{group_id}, its participants, activity and
+balances, and leaving it, through ``GroupSession``, and GET categories (to file an
+expense under one) through ``ParticipantSession``; every other route here answers
+them 404. ``GET /me/shared-groups`` (see ``shared.py``) lists their groups.
 
 Lists take ``limit`` (1 to 100) and ``cursor`` and answer ``{data, next_cursor}``.
 """
@@ -44,7 +45,7 @@ from qrza.core.money import Money
 from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.audit.public import ActivityListResponse, activity_page
-from qrza.modules.groups.api.dependencies import GroupSession
+from qrza.modules.groups.api.dependencies import GroupSession, ParticipantSession
 from qrza.modules.groups.api.schemas import (
     AddParticipantRequest,
     BalanceResponse,
@@ -290,7 +291,7 @@ async def group_activity(
 
 @router.get("/groups/{group_id}/balances", response_model=GroupBalancesResponse)
 async def group_balances(
-    group_id: uuid.UUID, scope: WorkspaceSession, oversight: Oversight = False
+    group_id: uuid.UUID, scope: GroupSession, oversight: Oversight = False
 ) -> GroupBalancesResponse:
     try:
         currency, found = await participants.group_balances(scope, group_id, oversight=oversight)
@@ -304,7 +305,7 @@ async def group_balances(
 
 @router.get("/categories", response_model=CategoryListResponse)
 async def list_categories(
-    scope: WorkspaceSession, limit: PageLimit = CURSOR_PAGE_DEFAULT, cursor: PageCursor = None
+    scope: ParticipantSession, limit: PageLimit = CURSOR_PAGE_DEFAULT, cursor: PageCursor = None
 ) -> CategoryListResponse:
     found, following = await categories.list_categories(scope, Page(limit, cursor))
     return CategoryListResponse(data=[_category(c) for c in found], next_cursor=following)

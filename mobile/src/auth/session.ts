@@ -629,6 +629,7 @@ function toAccount(profile: Profile): Account {
     email_verified_at: profile.email_verified_at,
     last_active_workspace_id: profile.last_active_workspace_id,
     onboarding_completed_at: profile.onboarding_completed_at,
+    avatar_id: profile.avatar_id ?? null,
   };
 }
 

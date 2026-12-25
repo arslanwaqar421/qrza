@@ -1,12 +1,12 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, AppState, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, AppState, Text, View } from "react-native";
 
 import { type DebtDetail, getDebt, writeOffDebt } from "../../../../../api/debts";
 import { AbortedError, ApiError, messageFor, SignedOutError } from "../../../../../api/errors";
 import { getGroup } from "../../../../../api/groups";
 import { METHOD_LABELS, STATUS_LABELS } from "../../../../../api/settlements";
-import { getWorkspace } from "../../../../../api/workspaces";
+import { getGroupWorkspace } from "../../../../../api/sharedGroups";
 import { useSession } from "../../../../../auth/useSession";
 import { formatMoment } from "../../../../../data/dates";
 import {
@@ -23,9 +23,10 @@ import { useScreenFocus } from "../../../../../data/useScreenFocus";
 import { Button } from "../../../../../ui/Button";
 import { Loadable } from "../../../../../ui/Loadable";
 import { Notice } from "../../../../../ui/Notice";
-import { Row } from "../../../../../ui/Row";
+import { Fact, Row } from "../../../../../ui/Row";
+import { BigAmount } from "../../../../../ui/BigAmount";
 import { Screen } from "../../../../../ui/Screen";
-import { colors, space } from "../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../ui/theme";
 
 /**
  * Refusals of a write-off after which the debt, the workspace and the group
@@ -63,6 +64,7 @@ function signedAmount(amount: string, currency: string): string {
  * payments against it. The workspace Owner can write it off from here.
  */
 export default function DebtScreen() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -74,7 +76,7 @@ export default function DebtScreen() {
   const load = useCallback(
     async (signal: AbortSignal) => {
       const [workspace, debt] = await Promise.all([
-        getWorkspace(workspaceId, signal),
+        getGroupWorkspace(workspaceId, signal),
         getDebt(workspaceId, debtId, signal),
       ]);
       // The group gives its name and whether it's archived. One that can't be
@@ -199,33 +201,32 @@ export default function DebtScreen() {
           <>
             <View style={styles.header}>
               <Text style={styles.title}>{debtHeadline(debt, myId)}</Text>
+              <BigAmount amount={debt.outstanding.amount} currency={currency} size={42} />
               <Text style={styles.muted}>
                 {[debt.expense_title ?? "Expense", data.group?.name].filter(Boolean).join(" · ")}
               </Text>
             </View>
             <Notice message={notice} />
 
-            <View style={styles.list}>
-              <Row title="Still owed" detail={formatAmount(debt.outstanding.amount, currency)} />
-              <Row title="Status" detail={labelFor(DEBT_STATUS_LABELS, debt.status, "Unknown")} />
-              <Row
-                title="Original amount"
-                detail={formatAmount(debt.original.amount, debt.original.currency)}
+            <View>
+              <Fact label="Status" value={labelFor(DEBT_STATUS_LABELS, debt.status, "Unknown")} />
+              <Fact
+                label="Original amount"
+                value={formatAmount(debt.original.amount, debt.original.currency)}
               />
               {debt.current.amount !== debt.original.amount ? (
-                <Row
-                  title="After edits"
-                  detail={formatAmount(debt.current.amount, debt.current.currency)}
+                <Fact
+                  label="After edits"
+                  value={formatAmount(debt.current.amount, debt.current.currency)}
                 />
               ) : null}
-              <Row title="Created" detail={formatMoment(debt.created_at)} />
-              {debt.settled_at ? <Row title="Closed" detail={formatMoment(debt.settled_at)} /> : null}
+              <Fact label="Created" value={formatMoment(debt.created_at)} />
+              {debt.settled_at ? <Fact label="Closed" value={formatMoment(debt.settled_at)} /> : null}
             </View>
 
             {canPay ? (
               <Button
                 title="Record payment"
-                variant="secondary"
                 onPress={() =>
                   router.push({
                     pathname: "/workspaces/[workspaceId]/settle/pay/[debtId]",
@@ -235,9 +236,9 @@ export default function DebtScreen() {
                 disabled={busy}
               />
             ) : null}
-            <Button
+            <Row
               title="Open expense"
-              variant="secondary"
+              icon="receipt"
               onPress={() =>
                 router.push({
                   pathname: "/workspaces/[workspaceId]/groups/[groupId]/expenses/[expenseId]",
@@ -253,7 +254,7 @@ export default function DebtScreen() {
             {debt.settlements.length === 0 ? (
               <Text style={styles.muted}>No payments recorded against this debt.</Text>
             ) : (
-              <View style={styles.list}>
+              <View>
                 {debt.settlements.map((payment) => (
                   <Row
                     key={payment.id}
@@ -270,7 +271,7 @@ export default function DebtScreen() {
             <Text style={styles.heading} accessibilityRole="header">
               History
             </Text>
-            <View style={styles.list}>
+            <View>
               {debt.entries.map((entry, index) => (
                 <Row
                   key={`${entry.created_at}-${index}`}
@@ -311,11 +312,10 @@ export default function DebtScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   header: { gap: space.xs },
-  title: { fontSize: 24, fontWeight: "700", color: colors.text },
-  heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
+  title: { fontSize: 17, fontWeight: "600", color: colors.text },
+  heading: { fontSize: 20, fontWeight: "700", color: colors.text, marginTop: space.md },
   muted: { fontSize: 15, color: colors.muted },
-  list: { gap: space.xs },
   danger: { marginTop: space.lg, gap: space.xs },
-});
+}));

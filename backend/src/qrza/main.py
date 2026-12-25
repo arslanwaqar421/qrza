@@ -42,7 +42,7 @@ from qrza.modules.notifications.public import router as notifications_router
 from qrza.modules.payment_accounts.public import PaymentCipher
 from qrza.modules.payment_accounts.public import router as payment_accounts_router
 from qrza.modules.recurring.public import router as recurring_router
-from qrza.modules.reporting.public import CeleryExportQueue, dashboard_router
+from qrza.modules.reporting.public import CeleryExportQueue, dashboard_router, home_router
 from qrza.modules.reporting.public import exports_router as report_exports_router
 from qrza.modules.reporting.public import router as reporting_router
 from qrza.modules.settlements.public import router as settlements_router
@@ -196,6 +196,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 - 
         reporting_router,
         report_exports_router,
         dashboard_router,
+        home_router,
         audit_router,
         payment_accounts_router,
     ):

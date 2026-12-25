@@ -2,6 +2,7 @@
 and the record of each oversight read."""
 
 import uuid
+from collections.abc import AsyncIterable
 from dataclasses import asdict
 
 from qrza.core.paging import cursor_page, read_cursor
@@ -58,6 +59,22 @@ async def recent_group_activity(scope: WorkspaceScope, limit: int) -> list[Audit
     filters = asdict(AuditFilter(open_groups_only=True))
     rows = await repo.list_events(scope.session, filters, limit)
     return [_event(r) for r in rows]
+
+
+async def activity_across(
+    scopes: AsyncIterable[WorkspaceScope], limit: int, cursor: str | None = None
+) -> tuple[list[AuditEvent], str | None]:
+    """The events of the groups the caller can open in every one of ``scopes`` (each
+    a workspace, read while its scope is open), newest first, and the next
+    page's cursor. A cursor this list did not give out is a 400."""
+    after = read_cursor(cursor, repo.LIST_KEY)
+    filters = asdict(AuditFilter(open_groups_only=True))
+    rows: list[repo.EventRow] = []
+    async for scope in scopes:
+        rows += await repo.list_events(scope.session, filters, limit + 1, after)
+    rows.sort(key=repo.list_key, reverse=True)
+    page, following = cursor_page(rows, limit, repo.list_key)
+    return [_event(r) for r in page], following
 
 
 # How a summary names what was read under oversight.

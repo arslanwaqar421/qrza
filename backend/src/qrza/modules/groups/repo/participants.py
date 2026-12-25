@@ -27,7 +27,8 @@ _MANAGER = "(m.role IN ('owner', 'admin') OR (m.role = 'member' AND g.created_by
 # workspace_members row); the rest comes from the caller's own view.
 _SELECT = (
     "SELECT p.user_id, r.display_name, r.role, p.status, p.joined_at,"
-    " app.user_is_deactivated(p.user_id) AS deactivated"
+    " app.user_is_deactivated(p.user_id) AS deactivated,"
+    " app.user_avatar(p.user_id) AS avatar_id"
     " FROM group_participants p"
     " JOIN app.group_roster(:g) r ON r.user_id = p.user_id"
     " WHERE p.group_id = :g AND p.workspace_id = app.current_workspace()"
@@ -43,6 +44,7 @@ class ParticipantRow:
     status: str
     joined_at: datetime
     deactivated: bool
+    avatar_id: uuid.UUID | None
 
 
 def _participant(row: Any) -> ParticipantRow:
@@ -53,6 +55,7 @@ def _participant(row: Any) -> ParticipantRow:
         status=row.status,
         joined_at=row.joined_at,
         deactivated=bool(row.deactivated),
+        avatar_id=row.avatar_id,
     )
 
 

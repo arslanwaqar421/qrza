@@ -1,6 +1,6 @@
 import { Stack, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { ApiError, messageFor } from "../../../api/errors";
 import {
@@ -19,9 +19,11 @@ import { Button } from "../../../ui/Button";
 import { Loadable } from "../../../ui/Loadable";
 import { Notice } from "../../../ui/Notice";
 import { RevealNumber } from "../../../ui/RevealNumber";
+import { ProviderLogo } from "../../../ui/ProviderLogo";
+import { TextButton } from "../../../ui/TextButton";
 import { Screen } from "../../../ui/Screen";
 import { TextField } from "../../../ui/TextField";
-import { colors, space } from "../../../ui/theme";
+import { makeStyles, space } from "../../../ui/theme";
 
 function announce(message: string) {
   AccessibilityInfo.announceForAccessibility(message);
@@ -33,6 +35,7 @@ function accountName(account: PaymentAccount): string {
 
 /** The signed-in person's payment accounts: where others can send them money. */
 export default function PaymentAccounts() {
+  const styles = useStyles();
   const router = useRouter();
   const query = useQuery(listMyAccounts);
   const accounts = query.data;
@@ -62,6 +65,7 @@ export default function PaymentAccounts() {
 }
 
 function AccountCard({ account, onChanged }: { account: PaymentAccount; onChanged: () => void }) {
+  const styles = useStyles();
   const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -103,11 +107,16 @@ function AccountCard({ account, onChanged }: { account: PaymentAccount; onChange
   const parts = [name, account.nickname, account.is_default && active ? "Default" : null];
   return (
     <View style={styles.card}>
-      <Text style={styles.title}>{account.account_title}</Text>
-      <Text style={styles.muted}>
-        {parts.filter(Boolean).join(" · ")}
-        {active ? "" : " (deactivated)"}
-      </Text>
+      <View style={styles.account}>
+        <ProviderLogo provider={account.provider} />
+        <View style={styles.names}>
+          <Text style={styles.title}>{account.account_title}</Text>
+          <Text style={styles.muted}>
+            {parts.filter(Boolean).join(" · ")}
+            {active ? "" : " (deactivated)"}
+          </Text>
+        </View>
+      </View>
       <RevealNumber reveal={reveal} label={name} ownAccount />
       <Notice message={notice} />
       {editing ? (
@@ -122,23 +131,24 @@ function AccountCard({ account, onChanged }: { account: PaymentAccount; onChange
       ) : null}
       {active && !editing ? (
         <View style={styles.actions}>
-          <Button
-            title={`Edit ${name}`}
-            variant="secondary"
+          <TextButton
+            title="Edit"
+            accessibilityLabel={`Edit ${name}`}
             onPress={() => setEditing(true)}
             disabled={busy}
           />
           {!account.is_default ? (
-            <Button
-              title={`Make ${name} the default`}
-              variant="secondary"
+            <TextButton
+              title="Make default"
+              accessibilityLabel={`Make ${name} the default`}
               onPress={() => void run(() => setDefaultAccount(account.id), `${name} is the default`)}
               busy={busy}
             />
           ) : null}
-          <Button
-            title={`Deactivate ${name}`}
-            variant="danger"
+          <TextButton
+            title="Deactivate"
+            accessibilityLabel={`Deactivate ${name}`}
+            danger
             onPress={confirmDeactivate}
             disabled={busy}
           />
@@ -159,6 +169,7 @@ function EditAccount({
   /** Read the account again; what was typed stays. */
   onStale: () => void;
 }) {
+  const styles = useStyles();
   const [title, setTitle] = useState(account.account_title);
   const [nickname, setNickname] = useState(account.nickname ?? "");
   const [notice, setNotice] = useState<string | null>(null);
@@ -228,10 +239,17 @@ function EditAccount({
   );
 }
 
-const styles = StyleSheet.create({
-  card: { gap: space.xs, padding: space.md, borderRadius: 8, backgroundColor: colors.surface },
+const useStyles = makeStyles((colors) => ({
+  card: {
+    gap: space.xs,
+    paddingVertical: space.md,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  account: { flexDirection: "row", alignItems: "center", gap: 12 },
+  names: { flex: 1 },
   title: { fontSize: 17, fontWeight: "600", color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
-  actions: { gap: space.xs },
+  actions: { flexDirection: "row", flexWrap: "wrap", columnGap: space.lg },
   box: { gap: space.xs },
-});
+}));

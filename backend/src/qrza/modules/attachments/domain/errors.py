@@ -72,6 +72,20 @@ class FileNotReadyError(FileError):
     message = "the file is not ready"
 
 
+class PictureNotFoundError(FileError):
+    """There is no such picture, or the caller may not see it."""
+
+    status = 404
+    code = "picture_not_found"
+    message = "picture not found"
+
+
+class PictureForbiddenError(FileError):
+    status = 403
+    code = "forbidden"
+    message = "you cannot change this picture"
+
+
 class ExpenseNotFoundError(FileError):
     status = 404
     code = "expense_not_found"

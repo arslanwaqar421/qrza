@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.ids import uuid7
 from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
+from qrza.core.sql import display_name_sql
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,9 +63,11 @@ class HistoryRow:
     created_at: datetime
 
 
+_PAYER = display_name_sql("up", "s.payer_user_id", "s.group_id")
+_RECIPIENT = display_name_sql("ur", "s.recipient_user_id", "s.group_id")
 _SELECT = (
-    "SELECT s.id, s.group_id, s.debt_id, d.expense_id, s.payer_user_id,"
-    " up.display_name AS payer_name, s.recipient_user_id, ur.display_name AS recipient_name,"
+    "SELECT s.id, s.group_id, s.debt_id, d.expense_id, s.payer_user_id,"  # noqa: S608
+    f" {_PAYER} AS payer_name, s.recipient_user_id, {_RECIPIENT} AS recipient_name,"
     " s.recorded_by, s.amount, s.currency, s.method, s.note, s.status, s.policy_applied,"
     " s.created_at, s.completed_at, s.responded_at, s.response_note"
     " FROM settlements s"

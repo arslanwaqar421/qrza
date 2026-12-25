@@ -4,6 +4,7 @@
  * without a screen. Money stays in whole minor units (BigInt) or decimal text.
  */
 
+import { ApiError, messageFor } from "../api/errors";
 import type { DebtDetail, DebtView, PersonNet } from "../api/debts";
 import { NOTE_MAX, type NewSettlement, type SettlementMethod } from "../api/settlements";
 import { currencyDecimals, formatMinor, parseMoney } from "./expenseForm";
@@ -105,6 +106,13 @@ export function checkPayment(
   };
 }
 
+/** Why saying a payment arrived was refused, in words. */
+export function confirmError(error: unknown): string {
+  return error instanceof ApiError && error.code === "settlement_exceeds_outstanding"
+    ? "The debt has gone down since this was recorded. Reject it and ask them to record it again."
+    : messageFor(error);
+}
+
 /** A rejection's optional note: the same rules as a payment's. */
 export function rejectNoteError(note: string): string | undefined {
   return expenseNotesError(note, NOTE_MAX);
@@ -152,6 +160,15 @@ export function netWithText(net: string, currency: string): string {
   if (way === "settled") return "Settled up";
   const amount = formatAmount(magnitude(net), currency);
   return way === "owed" ? `Owes you ${amount}` : `You owe ${amount}`;
+}
+
+/** Where the signed-in person stands in a whole group, from their own net there. */
+export function myStandingText(net: string, currency: string): string {
+  const way = direction(net);
+  if (way === "unknown") return "Balance unavailable";
+  if (way === "settled") return "Settled up";
+  const amount = formatAmount(magnitude(net), currency);
+  return way === "owed" ? `You get back ${amount}` : `You owe ${amount}`;
 }
 
 /** Why nothing can be paid or answered in an archived group. */

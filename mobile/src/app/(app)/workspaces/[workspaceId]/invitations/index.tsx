@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { messageFor } from "../../../../../api/errors";
 import {
@@ -12,18 +12,19 @@ import {
   revokeInvitation,
 } from "../../../../../api/members";
 import { getWorkspace, ROLE_LABELS } from "../../../../../api/workspaces";
+import { formatMoment } from "../../../../../data/dates";
 import { useQuery } from "../../../../../data/useQuery";
 import { Button } from "../../../../../ui/Button";
 import { Loadable } from "../../../../../ui/Loadable";
 import { Notice } from "../../../../../ui/Notice";
 import { Row } from "../../../../../ui/Row";
 import { Screen } from "../../../../../ui/Screen";
-import { colors, space } from "../../../../../ui/theme";
+import { makeStyles } from "../../../../../ui/theme";
 
 function describe(invitation: Invitation): string {
   const parts = [ROLE_LABELS[invitation.role], INVITATION_STATUS_LABELS[invitation.status]];
   if (invitation.status === "pending") {
-    parts.push(`until ${new Date(invitation.expires_at).toLocaleDateString()}`);
+    parts.push(`until ${formatMoment(invitation.expires_at)}`);
   }
   if (invitation.kind === "link" && invitation.use_count > 0) {
     parts.push(`used ${invitation.use_count}×`);
@@ -32,6 +33,7 @@ function describe(invitation: Invitation): string {
 }
 
 export default function Invitations() {
+  const styles = useStyles();
   const router = useRouter();
   const { workspaceId = "" } = useLocalSearchParams<{ workspaceId: string }>();
   const load = useCallback(
@@ -99,13 +101,14 @@ export default function Invitations() {
             {invitations.length === 0 ? (
               <Text style={styles.muted}>No invitations yet.</Text>
             ) : (
-              <View style={styles.list}>
+              <View>
                 {invitations.map((invitation) => (
                   <Row
                     key={invitation.id}
                     title={invitation.email ?? "Invitation code"}
                     subtitle={describe(invitation)}
                     detail={revoking === invitation.id ? "Revoking…" : undefined}
+                    acts
                     onPress={
                       invitation.status === "pending" &&
                       canInvite(workspace) &&
@@ -141,7 +144,6 @@ export default function Invitations() {
   );
 }
 
-const styles = StyleSheet.create({
-  list: { gap: space.xs },
+const useStyles = makeStyles((colors) => ({
   muted: { fontSize: 15, color: colors.muted },
-});
+}));

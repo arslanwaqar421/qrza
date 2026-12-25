@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { GET as download } from "@/app/api/files/[workspaceId]/[fileId]/route";
+import { GET as picture } from "@/app/api/pictures/[pictureId]/route";
 import { POST as upload } from "@/app/api/files/upload/route";
 
 import { MAX_FILE_BYTES, sniffImageType } from "../files";
@@ -180,7 +181,7 @@ describe("POST /api/files/upload", () => {
   it.each([
     ["a missing workspace", { ...fields(), workspace_id: null }, 404],
     ["a workspace id that is not a UUID", { ...fields(), workspace_id: "../x" }, 404],
-    ["an unknown purpose", { ...fields(), purpose: "avatar" }, 422],
+    ["an unknown purpose", { ...fields(), purpose: "passport" }, 422],
     ["no file", { ...fields(), file: null }, 422],
     ["a file sent as text", { ...fields(), file: "text" }, 422],
   ])("refuses %s", async (_name, body, status) => {
@@ -349,5 +350,51 @@ describe("GET /api/files/{workspaceId}/{fileId}", () => {
     expect((await notReady.json()).code).toBe("file_not_ready");
     mockApi(() => json(404, { code: "file_not_found" }, { "content-type": "application/problem+json" }));
     expect((await download(downloadRequest(), params())).status).toBe(404);
+  });
+});
+
+describe("GET /api/pictures/{id}", () => {
+  const get = (id = FILE, cookies: Record<string, string> = COOKIES) =>
+    picture(request(`/api/pictures/${id}`, { cookies }), { params: Promise.resolve({ pictureId: id }) });
+  const answer = (type = "image/webp") =>
+    mockApi(() => new Response(WEBP as BodyInit, { status: 200, headers: { "content-type": type, "set-cookie": "x=1" } }));
+
+  it("streams the picture, which the browser may keep", async () => {
+    const api = answer();
+    const response = await get();
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(WEBP);
+    expect(response.headers.get("content-type")).toBe("image/webp");
+    expect(response.headers.get("cache-control")).toBe("private, max-age=86400, immutable");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(api.requests.map((r) => r.path)).toEqual([`/api/v1/pictures/${FILE}`]);
+    expect(authHeader(api.requests[0].init)).toBe("Bearer access-1");
+  });
+
+  it("answers 401 without a session and 404 for an id that is not one, calling nothing", async () => {
+    const api = answer();
+    expect((await get(FILE, {})).status).toBe(401);
+    expect((await get("..")).status).toBe(404);
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it("passes the API's 404 through and refuses anything but an image", async () => {
+    mockApi(() => json(404, { code: "picture_not_found" }));
+    expect((await get()).status).toBe(404);
+    answer("text/html");
+    expect((await get()).status).toBe(502);
+  });
+
+  it("does not let the browser keep an answer that stores a refreshed session", async () => {
+    mockApi((_method, path) =>
+      path === "/api/v1/auth/refresh"
+        ? json(200, PAIR)
+        : new Response(WEBP as BodyInit, { status: 200, headers: { "content-type": "image/webp" } }),
+    );
+    const response = await get(FILE, { qrza_rt: "refresh-1" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("set-cookie")).toContain("qrza_at=");
   });
 });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import {
   canChangeComment,
@@ -15,18 +15,20 @@ import { ApiError, messageFor } from "../api/errors";
 import type { Expense } from "../api/expenses";
 import type { Group } from "../api/groups";
 import type { Participant } from "../api/participants";
-import type { Workspace } from "../api/workspaces";
+import type { GroupWorkspace } from "../api/workspaces";
 import { formatAgo } from "../data/dates";
 import { cleanMultiline, reasonError } from "../data/textRules";
 import { Button } from "./Button";
 import { Notice } from "./Notice";
+import { TextButton } from "./TextButton";
 import { TextField } from "./TextField";
-import { colors, space } from "./theme";
+import { Picture } from "./Picture";
+import { makeStyles, space } from "./theme";
 
 type Props = {
   workspaceId: string;
   expense: Expense;
-  workspace: Workspace;
+  workspace: GroupWorkspace;
   group: Group;
   participants: Participant[];
   myId: string | null;
@@ -47,6 +49,7 @@ export function ExpenseComments({
   myId,
   refreshToken,
 }: Props) {
+  const styles = useStyles();
   const expenseId = expense.id;
   const [items, setItems] = useState<Comment[]>([]);
   const [next, setNext] = useState<string | null>(null);
@@ -196,10 +199,18 @@ export function ExpenseComments({
         style={[styles.comment, reply ? styles.reply : null]}
         accessibilityLabel={reply ? "Reply comment" : undefined}
       >
-        <Text style={styles.meta}>
-          {`${authorName(comment)} · ${formatAgo(comment.created_at)}`}
-          {comment.edited_at ? " (edited)" : ""}
-        </Text>
+        <View style={styles.who}>
+          <Picture
+            name={authorName(comment)}
+            id={comment.author?.avatar_id}
+            kind="person"
+            size={28}
+          />
+          <Text style={styles.meta}>
+            {`${authorName(comment)} · ${formatAgo(comment.created_at)}`}
+            {comment.edited_at ? " (edited)" : ""}
+          </Text>
+        </View>
         {isEditing ? (
           <>
             <TextField
@@ -210,7 +221,7 @@ export function ExpenseComments({
               maxLength={COMMENT_BODY_MAX * 2}
               editable={!busy}
             />
-            <View style={styles.actions}>
+            <View style={styles.buttons}>
               <Button title="Save" onPress={save} busy={busy} disabled={!!editProblem} />
               <Button
                 title="Cancel"
@@ -225,25 +236,23 @@ export function ExpenseComments({
             <Text style={styles.body}>{comment.body}</Text>
             <View style={styles.actions}>
               {!reply && !cannot ? (
-                <Button
+                <TextButton
                   title="Reply"
-                  variant="secondary"
                   onPress={() => setReplyTo(comment)}
                   disabled={busy}
                 />
               ) : null}
               {may.edit ? (
-                <Button
+                <TextButton
                   title="Edit"
-                  variant="secondary"
                   onPress={() => setEditing({ id: comment.id, text: comment.body ?? "" })}
                   disabled={busy}
                 />
               ) : null}
               {may.delete ? (
-                <Button
+                <TextButton
                   title="Delete"
-                  variant="danger"
+                  danger
                   onPress={() => confirmDelete(comment)}
                   disabled={busy}
                 />
@@ -300,9 +309,8 @@ export function ExpenseComments({
           {replyTo ? (
             <View style={styles.actions}>
               <Text style={styles.muted}>{`Replying to ${authorName(replyTo)}`}</Text>
-              <Button
+              <TextButton
                 title="Cancel reply"
-                variant="secondary"
                 onPress={() => setReplyTo(null)}
                 disabled={busy}
               />
@@ -330,22 +338,23 @@ export function ExpenseComments({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   section: { gap: space.xs },
-  heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
+  heading: { fontSize: 20, fontWeight: "700", color: colors.text, marginTop: space.md },
   muted: { fontSize: 15, color: colors.muted },
   over: { fontSize: 14, color: colors.danger },
   thread: { gap: space.xs },
   comment: {
     gap: space.xs,
     paddingVertical: 12,
-    paddingHorizontal: space.md,
-    borderRadius: 8,
-    backgroundColor: colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
   },
   reply: { marginLeft: space.lg },
-  meta: { fontSize: 14, color: colors.muted },
+  who: { flexDirection: "row", alignItems: "center", gap: 8 },
+  meta: { flex: 1, fontSize: 14, color: colors.muted },
   body: { fontSize: 15, color: colors.text },
-  actions: { gap: space.xs },
-  composer: { gap: space.xs, marginTop: space.xs },
-});
+  actions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space.lg },
+  buttons: { gap: space.sm },
+  composer: { gap: space.sm, marginTop: space.sm },
+}));

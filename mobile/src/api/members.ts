@@ -10,6 +10,8 @@ export type GrantableRole = Exclude<Role, "owner">;
 export type Member = {
   id: string;
   display_name: string;
+  /** Their profile picture, null for none. */
+  avatar_id?: string | null;
   role: Role;
   status: "active" | "left" | "removed";
   joined_at: string;
@@ -67,7 +69,12 @@ export async function listMembers(workspaceId: string, signal?: AbortSignal): Pr
 }
 
 /** One person in the people picker (GET {ws}/directory): active members only. */
-export type DirectoryEntry = { id: string; display_name: string; role: Role };
+export type DirectoryEntry = {
+  id: string;
+  display_name: string;
+  role: Role;
+  avatar_id?: string | null;
+};
 
 /** The API's longest name search; a display name is at most 80 characters. */
 export const DIRECTORY_SEARCH_MAX = 80;

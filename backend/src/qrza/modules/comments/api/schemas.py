@@ -28,6 +28,7 @@ class EditCommentRequest(_Body):
 class AuthorResponse(BaseModel):
     id: uuid.UUID
     display_name: str | None
+    avatar_id: uuid.UUID | None
 
 
 class CommentResponse(BaseModel):

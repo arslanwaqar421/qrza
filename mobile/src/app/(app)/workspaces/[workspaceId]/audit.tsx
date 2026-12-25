@@ -25,9 +25,10 @@ import { Choice } from "../../../../ui/Choice";
 import { Loadable } from "../../../../ui/Loadable";
 import { Notice } from "../../../../ui/Notice";
 import { Row } from "../../../../ui/Row";
+import { TextButton } from "../../../../ui/TextButton";
 import { Screen } from "../../../../ui/Screen";
 import { TextField } from "../../../../ui/TextField";
-import { colors, space } from "../../../../ui/theme";
+import { makeStyles, space } from "../../../../ui/theme";
 
 const ENTITY_OPTIONS = [
   { value: "", label: "Anything" },
@@ -46,6 +47,7 @@ const ENTITY_OPTIONS = [
 
 /** The workspace's audit log, newest first, for its Owner and Admins. */
 export default function AuditLogScreen() {
+  const styles = useStyles();
   const { workspaceId = "" } = useLocalSearchParams<{ workspaceId: string }>();
   const load = useCallback(
     (signal: AbortSignal) => getWorkspace(workspaceId, signal),
@@ -85,6 +87,7 @@ const NO_DRAFT: Draft = { who: "", what: "", group: "", from: "", to: "" };
 type Applied = { filters: AuditFilters; version: number };
 
 function AuditLog({ workspaceId }: { workspaceId: string }) {
+  const styles = useStyles();
   // Names for the filters and the events load on their own: without them the log still shows.
   const loadMembers = useCallback(
     (signal: AbortSignal) => listMembers(workspaceId, signal),
@@ -136,6 +139,7 @@ function Filters({
   active: boolean;
   onApply: (filters: AuditFilters) => void;
 }) {
+  const styles = useStyles();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
   const [open, setOpen] = useState(false);
@@ -256,6 +260,7 @@ function Events({
   filters: AuditFilters;
   groups: Group[] | undefined;
 }) {
+  const styles = useStyles();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
   const load = useCallback(
@@ -332,7 +337,7 @@ function Events({
         </Text>
       ) : null}
       {events.length > 0 ? (
-        <View style={styles.list}>
+        <View>
           {events.map((event) => (
             <Event
               key={event.id}
@@ -359,6 +364,7 @@ function plain(value: unknown): string {
 }
 
 function Recorded({ title, values }: { title: string; values: Record<string, unknown> }) {
+  const styles = useStyles();
   return (
     <View accessible>
       <Text style={styles.label}>{title}</Text>
@@ -380,6 +386,7 @@ function Event({
   myId: string | null;
   group: string | null;
 }) {
+  const styles = useStyles();
   const [open, setOpen] = useState(false);
   const meta = [auditActorName(event, myId), formatMoment(event.created_at), group]
     .filter(Boolean)
@@ -393,9 +400,8 @@ function Event({
       </View>
       {event.before !== null || event.after !== null ? (
         <>
-          <Row
-            title="What changed"
-            detail={open ? "Hide" : "Show"}
+          <TextButton
+            title={open ? "Hide what changed" : "What changed"}
             accessibilityLabel="What changed"
             accessibilityHint={event.summary}
             accessibilityState={{ expanded: open }}
@@ -413,11 +419,10 @@ function Event({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   muted: { fontSize: 15, color: colors.muted },
   filters: { gap: space.xs },
   form: { gap: space.md },
-  list: { gap: space.xs },
   item: {
     gap: space.xs,
     paddingVertical: 10,
@@ -430,4 +435,4 @@ const styles = StyleSheet.create({
   changes: { gap: space.xs },
   label: { fontSize: 14, fontWeight: "600", color: colors.text },
   value: { fontSize: 14, color: colors.text },
-});
+}));

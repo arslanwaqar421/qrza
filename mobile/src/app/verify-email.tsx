@@ -1,6 +1,6 @@
 import { Stack, useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, ActivityIndicator, StyleSheet, Text } from "react-native";
+import { AccessibilityInfo, ActivityIndicator, Text } from "react-native";
 
 import { resendVerification, verifyEmail } from "../api/account";
 import { ApiError, messageFor, SignedOutError } from "../api/errors";
@@ -10,7 +10,7 @@ import { pendingLinks, useLinkToken } from "../links/pendingLinks";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { Screen } from "../ui/Screen";
-import { colors } from "../ui/theme";
+import { makeStyles } from "../ui/theme";
 
 type Status = "verifying" | "verified" | "invalid" | "failed";
 
@@ -21,6 +21,7 @@ const INVALID = "This link is invalid, has expired or was already used.";
  * soon as the screen opens; it is forgotten once the API has answered it.
  */
 export default function VerifyEmail() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const token = useLinkToken("verify-email");
@@ -135,7 +136,7 @@ export default function VerifyEmail() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
   body: { fontSize: 16, color: colors.text },
-});
+}));

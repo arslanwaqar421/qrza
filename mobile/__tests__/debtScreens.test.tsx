@@ -226,7 +226,7 @@ describe("debt detail", () => {
     await renderRouter("src/app", { initialUrl: debtUrl });
     expect(await screen.findByText("Sana owes Bilal")).toBeTruthy();
     expect(screen.getByText("Dinner · Hunza trip")).toBeTruthy();
-    expect(screen.getByText("PKR 300.00")).toBeTruthy();
+    expect(screen.getByLabelText("PKR 300")).toBeTruthy();
     expect(screen.getByText("Partly paid")).toBeTruthy();
     expect(screen.getByText("Debt created")).toBeTruthy();
     expect(screen.getByText("− PKR 200.00")).toBeTruthy();

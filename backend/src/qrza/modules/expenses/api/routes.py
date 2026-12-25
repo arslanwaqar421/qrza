@@ -24,9 +24,9 @@ else gets the same 404 as for a workspace that does not exist):
   not in; it is never honoured on a write. Writes are rate limited per user.
 
 External participants (in one group by invitation, no members of the workspace)
-reach only ``POST`` and ``GET /groups/{group_id}/expenses`` of their group and
-``GET /expenses/{id}``, which shows them only expenses of groups they take part
-in; every other route here answers them 404.
+reach only ``POST`` and ``GET /groups/{group_id}/expenses`` of their group,
+``POST /expenses/preview-split``, ``GET /expenses/{id}`` and its history, for
+groups they take part in; every other route here answers them 404.
 """
 
 import hashlib
@@ -268,6 +268,8 @@ def _summary_fields(e: ExpenseSummary) -> dict[str, object]:
         "revision_no": e.revision_no,
         "version": e.version,
         "created_by": _person(e.created_by),
+        "paid_by": _person(e.paid_by) if e.paid_by is not None else None,
+        "payer_count": e.payer_count,
         "my_share": _text(e.my_share),
         "my_net": _signed(e.my_net, e.amount.currency),
         "created_at": e.created_at,
@@ -326,7 +328,7 @@ def _revision(r: RevisionView) -> RevisionResponse:
 
 @router.post("/expenses/preview-split", response_model=SplitPreviewResponse)
 async def preview_split(
-    body: PreviewSplitRequest, scope: WorkspaceSession, request: Request
+    body: PreviewSplitRequest, scope: ParticipantSession, request: Request
 ) -> SplitPreviewResponse:
     await _limit(request, scope.user_id, "split_preview", SPLIT_PREVIEW_PER_USER)
     total, payers, participants = _ledger(body)
@@ -453,7 +455,10 @@ async def get_expense(
 
 @router.get("/expenses/{expense_id}/history", response_model=HistoryResponse)
 async def expense_history(
-    expense_id: uuid.UUID, scope: WorkspaceSession, response: Response, oversight: Oversight = False
+    expense_id: uuid.UUID,
+    scope: ParticipantSession,
+    response: Response,
+    oversight: Oversight = False,
 ) -> HistoryResponse:
     try:
         found = await expenses.expense_history(scope, expense_id, oversight=oversight)

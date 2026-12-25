@@ -5,6 +5,7 @@ import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
 import { isOversightOff, OversightOff } from "@/components/oversight-off";
+import { Picture } from "@/components/picture";
 import { ShowMore } from "@/components/show-more";
 import { api } from "@/lib/client/api";
 import { canCreateGroup, canOversee } from "@/lib/client/permissions";
@@ -45,7 +46,8 @@ export default function GroupsPage() {
         ) : (
           <ul className="list">
             {items.map((group) => (
-              <li key={group.id}>
+              <li key={group.id} className="named">
+                <Picture name={group.name} id={group.image_id} kind="group" size={2.25} />
                 <Link href={`${base}/${group.id}${oversight ? "?view=oversight" : ""}`}>{group.name}</Link>
                 {group.status === "archived" && <span className="muted"> · archived</span>}
                 {group.is_manager && <span className="muted"> · you manage it</span>}

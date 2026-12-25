@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { ApiError, messageFor } from "../../../../../../../../api/errors";
 import {
@@ -11,6 +11,7 @@ import {
   type Expense,
   getExpense,
   getExpenseHistory,
+  GUESTS_CANT_CHANGE,
   isOpenDebt,
   REASON_MAX,
   REVISION_KIND_LABELS,
@@ -20,22 +21,29 @@ import {
   whyCantEditExpense,
 } from "../../../../../../../../api/expenses";
 import { loadGroupWithWorkspace } from "../../../../../../../../api/groups";
-import { listParticipants } from "../../../../../../../../api/participants";
+import { faces, listParticipants } from "../../../../../../../../api/participants";
+import { isGuest } from "../../../../../../../../api/sharedGroups";
 import { useSession } from "../../../../../../../../auth/useSession";
 import { formatDay, formatMoment } from "../../../../../../../../data/dates";
 import { myNetText } from "../../../../../../../../data/expenseText";
-import { formatAmount } from "../../../../../../../../data/money";
+import { direction, formatAmount } from "../../../../../../../../data/money";
 import { cleanMultiline, reasonError } from "../../../../../../../../data/textRules";
+import { pendingReceipts } from "../../../../../../../../data/pendingReceipts";
 import { useQuery } from "../../../../../../../../data/useQuery";
 import { Attachments } from "../../../../../../../../ui/Attachments";
 import { Button } from "../../../../../../../../ui/Button";
 import { ExpenseComments } from "../../../../../../../../ui/ExpenseComments";
 import { Loadable } from "../../../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../../../ui/Notice";
-import { Row } from "../../../../../../../../ui/Row";
+import { Fact, Row } from "../../../../../../../../ui/Row";
+import { Tile } from "../../../../../../../../ui/MoneyRow";
+import { BigAmount } from "../../../../../../../../ui/BigAmount";
+import { categoryIcon } from "../../../../../../../../ui/Icon";
+import { Picture } from "../../../../../../../../ui/Picture";
+import { TextButton } from "../../../../../../../../ui/TextButton";
 import { Screen } from "../../../../../../../../ui/Screen";
 import { TextField } from "../../../../../../../../ui/TextField";
-import { colors, space } from "../../../../../../../../ui/theme";
+import { makeStyles, space, tonesFor, useColors } from "../../../../../../../../ui/theme";
 
 /** What the split method took from this person, when it takes anything. */
 function splitInput(line: SplitLine, currency: string): string | undefined {
@@ -46,6 +54,8 @@ function splitInput(line: SplitLine, currency: string): string | undefined {
 }
 
 export default function ExpenseScreen() {
+  const styles = useStyles();
+  const colors = useColors();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -54,6 +64,8 @@ export default function ExpenseScreen() {
     groupId = "",
     expenseId = "",
   } = useLocalSearchParams<{ workspaceId: string; groupId: string; expenseId: string }>();
+  // Picked while adding the expense: it goes up now that there is one to put it on.
+  const [receipt] = useState(() => pendingReceipts.take(expenseId));
 
   const load = useCallback(
     async (signal: AbortSignal) => {
@@ -109,6 +121,15 @@ export default function ExpenseScreen() {
       data.group.status === "active",
     );
 
+  // A guest who added the expense is told why there is no Edit here.
+  const guestsOwn =
+    !!data &&
+    isGuest(data.workspace) &&
+    data.workspace.status === "active" &&
+    data.group.status === "active" &&
+    expense?.status === "active" &&
+    expense.created_by.id === myId;
+
   // Either person on a debt may record a payment against it, but not a Viewer,
   // and not once the workspace or group is archived. The server still decides.
   const payable =
@@ -124,6 +145,21 @@ export default function ExpenseScreen() {
   }
   const nameOf = (userId: string, fallback?: string | null) =>
     userId === myId ? "You" : (names.get(userId) ?? fallback ?? "Former participant");
+
+  const tones = tonesFor(
+    [...new Set([...(expense?.payers ?? []), ...(expense?.splits ?? [])].map((p) => p.user_id))],
+    myId,
+  );
+  const faceOf = faces(data?.participants ?? []);
+  const face = (userId: string) => (
+    <Picture
+      name={faceOf(userId).fullName || nameOf(userId)}
+      id={faceOf(userId).avatarId}
+      kind="person"
+      size={36}
+      tone={colors.people[tones.get(userId) ?? 1]}
+    />
+  );
 
   /** Who owes whom; the amount goes beside it, so the names keep the line. */
   function debtPeople(debt: Debt): string {
@@ -207,7 +243,7 @@ export default function ExpenseScreen() {
 
   return (
     <Screen onRefresh={reload} refreshing={query.loading && data !== undefined}>
-      <Stack.Screen options={{ title: expense?.title ?? "Expense" }} />
+      <Stack.Screen options={{ title: "Expense" }} />
       <Loadable
         loading={query.loading}
         error={query.error}
@@ -218,14 +254,13 @@ export default function ExpenseScreen() {
           <>
             <ExpenseHeader expense={expense} />
             <Notice message={notice} />
-            <View style={styles.list}>
-              <Row title="Date" detail={formatDay(expense.expense_date)} />
-              <Row title="Category" detail={expense.category.name ?? "Uncategorised"} />
-              <Row
-                title="Added by"
-                detail={nameOf(expense.created_by.id, expense.created_by.display_name)}
+            <View>
+              <Fact label="Date" value={formatDay(expense.expense_date)} />
+              <Fact label="Category" value={expense.category.name ?? "Uncategorised"} />
+              <Fact
+                label="Added by"
+                value={nameOf(expense.created_by.id, expense.created_by.display_name)}
               />
-              <Row title="For you" detail={myNetText(expense)} />
             </View>
             {expense.description ? (
               <Text style={styles.body}>{expense.description}</Text>
@@ -234,11 +269,13 @@ export default function ExpenseScreen() {
             <Text style={styles.heading} accessibilityRole="header">
               Paid by
             </Text>
-            <View style={styles.list}>
+            <View>
               {expense.payers.map((payer) => (
                 <Row
                   key={payer.user_id}
+                  leading={face(payer.user_id)}
                   title={nameOf(payer.user_id)}
+                  tone="none"
                   detail={formatAmount(payer.amount, expense.amount.currency)}
                 />
               ))}
@@ -248,12 +285,14 @@ export default function ExpenseScreen() {
               Split
             </Text>
             <Text style={styles.muted}>{SPLIT_METHOD_LABELS[expense.split_method]}</Text>
-            <View style={styles.list}>
+            <View>
               {expense.splits.map((line) => (
                 <Row
                   key={line.user_id}
+                  leading={face(line.user_id)}
                   title={nameOf(line.user_id)}
                   subtitle={splitInput(line, expense.amount.currency)}
+                  tone="none"
                   detail={formatAmount(line.share, expense.amount.currency)}
                 />
               ))}
@@ -272,6 +311,7 @@ export default function ExpenseScreen() {
                 canRemoveReceipt(item, expense, myId, data.workspace, data.group, data.participants)
               }
               onChanged={query.reload}
+              start={receipt}
             />
 
             <Text style={styles.heading} accessibilityRole="header">
@@ -284,12 +324,15 @@ export default function ExpenseScreen() {
                   : "None: nobody owes anything for this expense."}
               </Text>
             ) : (
-              <View style={styles.list}>
+              <View>
                 {expense.debts.filter(isOpenDebt).map((debt) => (
-                  <View key={debt.id} style={styles.list}>
+                  <View key={debt.id} >
                     <Row
                       title={debtPeople(debt)}
                       detail={formatAmount(debt.outstanding, expense.amount.currency)}
+                      tone={
+                        debt.debtor_id === myId ? "owe" : debt.creditor_id === myId ? "owed" : undefined
+                      }
                       accessibilityHint="Opens the debt and its history"
                       onPress={() =>
                         router.push({
@@ -299,9 +342,8 @@ export default function ExpenseScreen() {
                       }
                     />
                     {payable && (debt.debtor_id === myId || debt.creditor_id === myId) ? (
-                      <Button
+                      <TextButton
                         title="Record payment"
-                        variant="secondary"
                         onPress={() =>
                           router.push({
                             pathname: "/workspaces/[workspaceId]/settle/pay/[debtId]",
@@ -363,7 +405,8 @@ export default function ExpenseScreen() {
                 />
               </View>
             ) : null}
-            {!reversible && expense.status === "active" && expense.has_completed_settlements ? (
+            {guestsOwn ? <Text style={styles.muted}>{GUESTS_CANT_CHANGE}</Text> : null}
+            {!guestsOwn && !reversible && expense.status === "active" && expense.has_completed_settlements ? (
               <Text style={styles.muted}>
                 {"Money has already been settled against this expense, so it can't be edited or reversed."}
               </Text>
@@ -378,7 +421,7 @@ export default function ExpenseScreen() {
               hasData={history.data !== undefined}
               onRetry={history.reload}
             >
-              <View style={styles.list}>
+              <View>
                 {(history.data ?? []).map((revision) => (
                   <View key={revision.revision_no} style={styles.revision}>
                     <Text style={styles.revisionTitle}>
@@ -412,37 +455,46 @@ export default function ExpenseScreen() {
 }
 
 function ExpenseHeader({ expense }: { expense: Expense }) {
+  const styles = useStyles();
+  const reversed = expense.status === "reversed";
+  const way = reversed ? "unknown" : direction(expense.my_net);
+  const mine = way === "owed" ? styles.owed : way === "owes" ? styles.owe : styles.muted;
   return (
     <View style={styles.header}>
-      <Text style={styles.title}>{expense.title}</Text>
-      <Text style={styles.amount}>
-        {formatAmount(expense.amount.amount, expense.amount.currency)}
-      </Text>
-      {expense.status === "reversed" ? (
-        <Text style={styles.reversed}>Reversed: no longer counts towards balances</Text>
-      ) : (
-        <Text style={styles.muted}>Active</Text>
-      )}
+      <Tile icon={categoryIcon(expense.category.name)} />
+      <View style={styles.about}>
+        <Text style={styles.title}>{expense.title}</Text>
+        <BigAmount
+          amount={expense.amount.amount}
+          currency={expense.amount.currency}
+          size={38}
+        />
+        {reversed ? (
+          <Text style={styles.reversed}>Reversed: no longer counts towards balances</Text>
+        ) : (
+          <Text style={mine}>{myNetText(expense)}</Text>
+        )}
+      </View>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  header: { gap: space.xs },
-  title: { fontSize: 24, fontWeight: "700", color: colors.text },
-  amount: { fontSize: 20, fontWeight: "600", color: colors.text },
-  heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
+const useStyles = makeStyles((colors) => ({
+  header: { flexDirection: "row", gap: 14 },
+  about: { flex: 1, gap: 2 },
+  owed: { fontSize: 16, fontWeight: "700", color: colors.owed },
+  owe: { fontSize: 16, fontWeight: "700", color: colors.owe },
+  title: { fontSize: 17, fontWeight: "600", color: colors.text },
+  heading: { fontSize: 20, fontWeight: "700", color: colors.text, marginTop: space.md },
   muted: { fontSize: 15, color: colors.muted },
   body: { fontSize: 15, color: colors.text },
   reversed: { fontSize: 14, color: colors.danger },
-  list: { gap: space.xs },
   danger: { marginTop: space.lg, gap: space.xs },
   revision: {
     gap: 2,
     paddingVertical: 12,
-    paddingHorizontal: space.md,
-    borderRadius: 8,
-    backgroundColor: colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
   },
   revisionTitle: { fontSize: 16, fontWeight: "600", color: colors.text },
-});
+}));

@@ -1,7 +1,8 @@
 """Settlements (API spec section 9.2, P1).
 
-Under /api/v1/workspaces/{workspace_id} (active workspace members only; anyone
-else gets the same 404 as for a workspace that does not exist):
+Under /api/v1/workspaces/{workspace_id} (active workspace members, and external
+participants for the debts of the groups they take part in; anyone else gets the
+same 404 as for a workspace that does not exist):
 
 - ``POST /settlements`` records a payment against one debt. Only the debtor or
   the creditor records it, never a Viewer. It needs an ``Idempotency-Key``
@@ -34,7 +35,7 @@ from qrza.core.money import Money, MoneyError
 from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, enforce
 from qrza.modules.attachments.public import attachment_response
-from qrza.modules.groups.public import GroupsError
+from qrza.modules.groups.public import GroupsError, ParticipantSession
 from qrza.modules.settlements.api.schemas import (
     MoneyResponse,
     PersonResponse,
@@ -48,7 +49,6 @@ from qrza.modules.settlements.api.schemas import (
 from qrza.modules.settlements.domain.errors import SettlementError
 from qrza.modules.settlements.domain.model import Person, Settlement, SettlementFilter
 from qrza.modules.settlements.service import settlements
-from qrza.modules.tenancy.public import WorkspaceSession
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["settlements"])
 
@@ -114,7 +114,7 @@ def _fields(s: Settlement) -> dict[str, object]:
 @router.post("/settlements", status_code=status.HTTP_201_CREATED, response_model=SettlementResponse)
 async def record_settlement(
     body: RecordSettlementRequest,
-    scope: WorkspaceSession,
+    scope: ParticipantSession,
     request: Request,
     response: Response,
     idempotency_key: IdempotencyKey = None,
@@ -140,7 +140,7 @@ async def record_settlement(
 
 @router.get("/settlements", response_model=SettlementListResponse)
 async def list_settlements(
-    scope: WorkspaceSession,
+    scope: ParticipantSession,
     response: Response,
     *,
     limit: PageLimit = CURSOR_PAGE_DEFAULT,
@@ -169,7 +169,7 @@ async def list_settlements(
 @router.get("/settlements/{settlement_id}", response_model=SettlementDetailResponse)
 async def get_settlement(
     settlement_id: uuid.UUID,
-    scope: WorkspaceSession,
+    scope: ParticipantSession,
     response: Response,
     oversight: Oversight = False,
 ) -> SettlementDetailResponse:
@@ -200,7 +200,7 @@ async def get_settlement(
 
 @router.post("/settlements/{settlement_id}/confirm", response_model=SettlementResponse)
 async def confirm_settlement(
-    settlement_id: uuid.UUID, scope: WorkspaceSession, request: Request, response: Response
+    settlement_id: uuid.UUID, scope: ParticipantSession, request: Request, response: Response
 ) -> SettlementResponse:
     await _limit(request, scope.user_id, "settlement_change", SETTLEMENT_CHANGE_PER_USER)
     try:
@@ -214,7 +214,7 @@ async def confirm_settlement(
 @router.post("/settlements/{settlement_id}/reject", response_model=SettlementResponse)
 async def reject_settlement(
     settlement_id: uuid.UUID,
-    scope: WorkspaceSession,
+    scope: ParticipantSession,
     request: Request,
     response: Response,
     body: RejectSettlementRequest | None = None,
@@ -231,7 +231,7 @@ async def reject_settlement(
 
 @router.post("/settlements/{settlement_id}/cancel", response_model=SettlementResponse)
 async def cancel_settlement(
-    settlement_id: uuid.UUID, scope: WorkspaceSession, request: Request, response: Response
+    settlement_id: uuid.UUID, scope: ParticipantSession, request: Request, response: Response
 ) -> SettlementResponse:
     await _limit(request, scope.user_id, "settlement_change", SETTLEMENT_CHANGE_PER_USER)
     try:

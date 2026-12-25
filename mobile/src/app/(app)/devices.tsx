@@ -1,22 +1,21 @@
 import { Stack } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, Alert, Linking, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Linking, Text, View } from "react-native";
 
 import { ApiError, messageFor, SignedOutError } from "../../api/errors";
 import { type DeviceSession, deviceLabel, listSessions, placeLabel, signOutSession } from "../../api/sessions";
+import { formatMoment } from "../../data/dates";
 import { useQuery } from "../../data/useQuery";
-import { Button } from "../../ui/Button";
 import { Loadable } from "../../ui/Loadable";
 import { Notice } from "../../ui/Notice";
+import { Tile } from "../../ui/MoneyRow";
+import { TextButton } from "../../ui/TextButton";
 import { Screen } from "../../ui/Screen";
-import { colors, space } from "../../ui/theme";
-
-function when(timestamp: string): string {
-  return new Date(timestamp).toLocaleString();
-}
+import { makeStyles } from "../../ui/theme";
 
 /** Where the person is signed in, with a way to sign another device out. */
 export default function Devices() {
+  const styles = useStyles();
   const query = useQuery(listSessions);
   const sessions = query.data;
   const [signingOut, setSigningOut] = useState<string | null>(null);
@@ -51,21 +50,24 @@ export default function Devices() {
     ]);
   }
 
-  function card(item: DeviceSession) {
+  function device(item: DeviceSession) {
     const label = deviceLabel(item);
     const place = placeLabel(item);
     return (
-      <View key={item.id} style={styles.card}>
-        <Text style={styles.title}>{label}</Text>
-        {item.current ? <Text style={styles.current}>This device</Text> : null}
-        {place ? <Text style={styles.place}>{place}</Text> : null}
-        <Text style={styles.muted}>Signed in {when(item.created_at)}</Text>
-        <Text style={styles.muted}>Last used {when(item.last_used_at)}</Text>
+      <View key={item.id} style={styles.device}>
+        <Tile icon="phone" />
+        <View style={styles.text}>
+          <Text style={styles.title}>{label}</Text>
+          {item.current ? <Text style={styles.current}>This device</Text> : null}
+          {place ? <Text style={styles.place}>{place}</Text> : null}
+          <Text style={styles.muted}>Signed in {formatMoment(item.created_at)}</Text>
+          <Text style={styles.muted}>Last used {formatMoment(item.last_used_at)}</Text>
+        </View>
         {item.current ? null : (
-          <Button
+          <TextButton
             title="Sign out"
             accessibilityLabel={`Sign out ${label}`}
-            variant="danger"
+            danger
             busy={signingOut === item.id}
             disabled={signingOut !== null}
             onPress={() => confirmSignOut(item.id, label)}
@@ -85,7 +87,7 @@ export default function Devices() {
         hasData={sessions !== undefined}
         onRetry={query.reload}
       >
-        {sessions?.map(card)}
+        <View>{sessions?.map(device)}</View>
         {sessions?.every((item) => item.current) ? (
           <Text style={styles.muted}>No other signed-in devices.</Text>
         ) : null}
@@ -109,16 +111,19 @@ export default function Devices() {
   );
 }
 
-const styles = StyleSheet.create({
-  card: {
-    gap: space.xs,
-    padding: space.md,
-    borderRadius: 8,
-    backgroundColor: colors.surface,
+const useStyles = makeStyles((colors) => ({
+  device: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
   },
+  text: { flex: 1, gap: 2 },
   title: { fontSize: 16, fontWeight: "600", color: colors.text },
   current: { fontSize: 14, fontWeight: "600", color: colors.primary },
   place: { fontSize: 14, color: colors.text },
   link: { fontSize: 14, color: colors.muted, textDecorationLine: "underline" },
   muted: { fontSize: 14, color: colors.muted },
-});
+}));

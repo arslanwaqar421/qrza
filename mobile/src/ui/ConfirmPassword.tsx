@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Text, View } from "react-native";
 
 import { messageFor, SignedOutError } from "../api/errors";
 import { confirmPassword } from "../auth/confirmPassword";
@@ -7,7 +7,7 @@ import { useSession } from "../auth/useSession";
 import { Button } from "./Button";
 import { Notice } from "./Notice";
 import { TextField } from "./TextField";
-import { colors, space } from "./theme";
+import { makeStyles, space } from "./theme";
 
 /**
  * Sign in again with the password, so the API sees a recent sign-in, then
@@ -24,6 +24,7 @@ export function ConfirmPassword({
   onConfirmed: () => Promise<void>;
   onCancel: () => void;
 }) {
+  const styles = useStyles();
   const state = useSession();
   const [password, setPassword] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
@@ -85,7 +86,7 @@ export function ConfirmPassword({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   box: { gap: space.xs },
   muted: { fontSize: 14, color: colors.muted },
-});
+}));

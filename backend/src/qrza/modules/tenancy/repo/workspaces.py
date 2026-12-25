@@ -18,7 +18,8 @@ from qrza.core.paging import KeyShape, KeyValue, after_key_first_descending, aft
 _COLUMNS = (
     "w.id, w.type, w.name, w.description, w.base_currency, w.settlement_policy,"
     " w.oversight_enabled, w.status, w.archived_at, w.version, w.created_at, w.updated_at,"
-    " app.member_role(w.id) AS role, app.workspace_currency_locked(w.id) AS currency_locked"
+    " w.logo_file_id AS logo_id, app.member_role(w.id) AS role,"
+    " app.workspace_currency_locked(w.id) AS currency_locked"
 )
 
 # The only columns PATCH may set, mapped to fixed SQL.
@@ -50,6 +51,7 @@ class WorkspaceRow:
     updated_at: datetime
     role: str
     currency_locked: bool
+    logo_id: uuid.UUID | None
 
 
 def _workspace(row: Any) -> WorkspaceRow:
@@ -68,6 +70,7 @@ def _workspace(row: Any) -> WorkspaceRow:
         updated_at=row.updated_at,
         role=row.role,
         currency_locked=row.currency_locked,
+        logo_id=row.logo_id,
     )
 
 
@@ -77,6 +80,12 @@ async def member_role(session: AsyncSession, workspace_id: uuid.UUID) -> str | N
         await session.execute(text("SELECT app.member_role(:ws)"), {"ws": workspace_id})
     ).scalar_one()
     return str(role) if role is not None else None
+
+
+async def currency(session: AsyncSession) -> str | None:
+    """The base currency of the workspace in context, for its members and guests."""
+    found = (await session.execute(text("SELECT app.workspace_currency()"))).scalar_one()
+    return str(found) if found is not None else None
 
 
 _SORT = ("(w.type = 'personal')", "w.created_at", "w.id")

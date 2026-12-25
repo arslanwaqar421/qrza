@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { PictureEditor } from "@/components/picture";
 import { api, changePassword, type Locale, type Profile } from "@/lib/client/api";
+import { AVATAR_PATH, setAvatar } from "@/lib/client/files";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/client/passwords";
 import { useSetAccount } from "@/lib/client/session";
 import { useLoad } from "@/lib/client/use-load";
@@ -32,7 +34,12 @@ export default function AccountPage() {
       <h1>Your account</h1>
       {load.state === "loading" && <p className="muted">Loading…</p>}
       {load.state === "failed" && <ErrorText error={load.error} />}
-      {load.state === "ready" && <ProfileForm profile={load.data} onSaved={reload} />}
+      {load.state === "ready" && (
+        <>
+          <ProfilePhoto profile={load.data} onSaved={reload} />
+          <ProfileForm profile={load.data} onSaved={reload} />
+        </>
+      )}
       <ChangePassword />
       <GoogleLink />
       <Devices />
@@ -41,6 +48,25 @@ export default function AccountPage() {
       <DeactivateAccount />
       <DeleteAccount />
     </section>
+  );
+}
+
+function ProfilePhoto({ profile, onSaved }: { profile: Profile; onSaved: () => void }) {
+  const setAccount = useSetAccount();
+  return (
+    <PictureEditor
+      noun="photo"
+      hint="People you share a workspace or group with see it beside your name."
+      name={profile.display_name}
+      id={profile.avatar_id}
+      kind="person"
+      path={AVATAR_PATH}
+      onSet={setAvatar}
+      onChanged={(id) => {
+        setAccount({ ...profile, avatar_id: id });
+        onSaved();
+      }}
+    />
   );
 }
 

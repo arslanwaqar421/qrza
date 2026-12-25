@@ -77,6 +77,8 @@ async def test_a_member_records_an_expense_and_everyone_in_the_group_sees_it(
     listed = await api.ok("GET", f"{team.path}/groups/{group}/expenses", team.owner)
     assert [e["id"] for e in listed["data"]] == [expense["id"]]
     assert listed["data"][0]["my_share"] == "0.00"
+    assert listed["data"][0]["paid_by"] == {"id": str(team.member.id), "display_name": "Member"}
+    assert listed["data"][0]["payer_count"] == 1
     mine = await api.ok("GET", f"{team.path}/expenses", team.other, involving_me="true")
     assert [e["id"] for e in mine["data"]] == [expense["id"]]
     paid = await api.ok("GET", f"{team.path}/expenses", team.owner, paid_by=str(team.owner.id))
@@ -387,6 +389,20 @@ async def test_a_reversed_expense_shows_what_it_was_but_nobody_owes(api: Api, te
     [item] = (await api.ok("GET", f"{team.path}/groups/{group}/expenses", team.other))["data"]
     assert (item["status"], item["amount"]["amount"]) == ("reversed", "300.00")
     assert (item["my_share"], item["my_net"]) == ("0.00", "0.00")
+    # Who had paid stays on show.
+    assert (item["paid_by"]["display_name"], item["payer_count"]) == ("Owner", 1)
+
+
+async def test_a_list_names_who_paid_most_and_how_many_paid(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    shared = body(team.member, team.member, team.other)
+    shared["payers"] = [
+        {"user_id": str(team.member.id), "amount": "100.00"},
+        {"user_id": str(team.other.id), "amount": "200.00"},
+    ]
+    assert (await post(api, team, group, team.member, shared)).status_code == 201
+    [item] = (await api.ok("GET", f"{team.path}/groups/{group}/expenses", team.owner))["data"]
+    assert (item["paid_by"]["display_name"], item["payer_count"]) == ("Other", 2)
 
 
 async def test_preview_refuses_another_currency_and_people_outside_the_group(

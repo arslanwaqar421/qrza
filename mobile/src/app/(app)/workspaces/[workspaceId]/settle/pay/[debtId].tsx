@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Text, View } from "react-native";
 
 import { getDebt } from "../../../../../../api/debts";
 import { AbortedError, ApiError, messageFor, SignedOutError } from "../../../../../../api/errors";
@@ -15,7 +15,7 @@ import {
   type Settlement,
   type SettlementMethod,
 } from "../../../../../../api/settlements";
-import { getWorkspace } from "../../../../../../api/workspaces";
+import { getGroupWorkspace } from "../../../../../../api/sharedGroups";
 import { useSession } from "../../../../../../auth/useSession";
 import { formatMinor } from "../../../../../../data/expenseForm";
 import { newIdempotencyKey } from "../../../../../../data/idempotency";
@@ -35,10 +35,11 @@ import { Choice } from "../../../../../../ui/Choice";
 import { Loadable } from "../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../ui/Notice";
 import { RevealNumber } from "../../../../../../ui/RevealNumber";
-import { Row } from "../../../../../../ui/Row";
+import { ProviderLogo } from "../../../../../../ui/ProviderLogo";
+import { Fact } from "../../../../../../ui/Row";
 import { Screen } from "../../../../../../ui/Screen";
 import { TextField } from "../../../../../../ui/TextField";
-import { colors, space } from "../../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../../ui/theme";
 
 const METHOD_OPTIONS = METHODS.map((value) => ({ value, label: METHOD_LABELS[value] }));
 
@@ -77,6 +78,7 @@ function resultText(settlement: Settlement): string {
 }
 
 export default function RecordPayment() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -88,7 +90,7 @@ export default function RecordPayment() {
   const load = useCallback(
     async (signal: AbortSignal) => {
       const [workspace, debt] = await Promise.all([
-        getWorkspace(workspaceId, signal),
+        getGroupWorkspace(workspaceId, signal),
         getDebt(workspaceId, debtId, signal),
       ]);
       // The group says whether it's archived. A group that can't be read is
@@ -231,15 +233,15 @@ export default function RecordPayment() {
               <Text style={styles.muted}>{debt.expense_title ?? "Expense"}</Text>
             </View>
             <View style={styles.list}>
-              <Row
-                title="Still owed"
-                detail={formatAmount(debt.outstanding.amount, currency)}
+              <Fact
+                label="Still owed"
+                value={formatAmount(debt.outstanding.amount, currency)}
               />
               {partlyPending && payable !== null ? (
-                <Row
-                  title="Left to pay"
-                  subtitle="After payments waiting to be confirmed"
-                  detail={formatAmount(formatMinor(payable, currency), currency)}
+                <Fact
+                  label="Left to pay"
+                  note="After payments waiting to be confirmed"
+                  value={formatAmount(formatMinor(payable, currency), currency)}
                 />
               ) : null}
             </View>
@@ -313,6 +315,7 @@ function PayeeAccounts({
   userId: string;
   name: string;
 }) {
+  const styles = useStyles();
   const load = useCallback(
     (signal: AbortSignal) => listAccountsOf(workspaceId, userId, signal),
     [workspaceId, userId],
@@ -335,10 +338,15 @@ function PayeeAccounts({
           const label = `${account.provider.name} ${account.masked_number}`;
           return (
             <View key={account.id} style={styles.account}>
-              <Text style={styles.body}>{account.account_title}</Text>
-              <Text style={styles.muted}>
-                {account.is_default ? `${label} · Default` : label}
-              </Text>
+              <View style={styles.payee}>
+                <ProviderLogo provider={account.provider} />
+                <View style={styles.names}>
+                  <Text style={styles.body}>{account.account_title}</Text>
+                  <Text style={styles.muted}>
+                    {account.is_default ? `${label} · Default` : label}
+                  </Text>
+                </View>
+              </View>
               <RevealNumber
                 label={label}
                 reveal={() => revealAccountOf(workspaceId, userId, account.id)}
@@ -351,14 +359,21 @@ function PayeeAccounts({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   form: { gap: space.md },
   subtitle: { fontSize: 17, fontWeight: "600", color: colors.text },
-  account: { gap: space.xs, padding: space.md, borderRadius: 8, backgroundColor: colors.surface },
+  account: {
+    gap: space.xs,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  payee: { flexDirection: "row", alignItems: "center", gap: 12 },
+  names: { flex: 1 },
   header: { gap: space.xs },
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
   body: { fontSize: 16, color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
   error: { fontSize: 13, color: colors.danger },
   list: { gap: space.xs },
-});
+}));

@@ -107,6 +107,7 @@ class WorkspaceResponse(BaseModel):
     role: Literal["owner", "admin", "member", "viewer"]
     # True once the workspace has an expense: base_currency can no longer change.
     currency_locked: bool
+    logo_id: uuid.UUID | None  # GET /pictures/{logo_id}
 
 
 class WorkspaceListResponse(BaseModel):

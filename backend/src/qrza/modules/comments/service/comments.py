@@ -60,6 +60,7 @@ def _view(row: repo.CommentRow) -> Comment:
         parent_id=row.parent_id,
         author_id=row.author_id,
         author_name=row.author_name,
+        author_avatar_id=row.author_avatar_id,
         body=row.body,
         deleted=row.deleted,
         created_at=row.created_at,

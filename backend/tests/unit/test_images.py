@@ -11,7 +11,9 @@ from qrza.modules.attachments.domain.files import MAX_FILE_BYTES as MAX
 from qrza.modules.attachments.domain.images import (
     MAX_JPEG_SCANS,
     MAX_PIXELS,
+    PICTURE_PIXELS,
     clean_image,
+    clean_picture,
     thumbnail_key,
 )
 
@@ -129,3 +131,65 @@ def test_a_low_quality_jpeg_may_grow_up_to_the_limit_it_is_given() -> None:
     original = low_quality_jpeg()
     clean = clean_image(original, "image/jpeg", MAX)
     assert clean is not None and len(clean.data) > len(original)
+
+
+def picture(size: tuple[int, int], mode: str = "RGB", **options: object) -> bytes:
+    out = io.BytesIO()
+    Image.new(mode, size).save(out, format="PNG", **options)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("content_type", sorted(FORMATS))
+def test_a_picture_becomes_one_small_square_without_metadata(content_type: str) -> None:
+    cleaned = clean_picture(image_bytes(content_type), content_type, crop=True)
+    assert cleaned is not None
+    assert SECRET.encode() not in cleaned
+    shown = opened(cleaned)
+    assert shown.format == "WEBP"
+    assert shown.size == (PICTURE_PIXELS, PICTURE_PIXELS)
+    assert "exif" not in shown.info
+
+
+def test_a_picture_is_cut_around_its_centre_the_right_way_up() -> None:
+    wide = Image.new("RGB", (900, 300), "red")
+    wide.paste("blue", (300, 0, 600, 300))
+    out = io.BytesIO()
+    exif = Image.Exif()
+    exif[0x0112] = 6  # turned a quarter: the picture is really 300 wide, 900 high
+    wide.save(out, format="PNG", exif=exif)
+    cut = clean_picture(out.getvalue(), "image/png", crop=True)
+    whole = clean_picture(out.getvalue(), "image/png", crop=False)
+    assert cut is not None and whole is not None
+    assert opened(cut).size == (300, 300)
+    red, _, blue = opened(cut).convert("RGB").getpixel((5, 150))
+    assert blue > 200 and red < 50
+    assert opened(whole).size == (128, 384)
+
+
+def test_a_logo_stays_whole_and_nothing_is_enlarged() -> None:
+    logo = clean_picture(picture((2000, 500)), "image/png", crop=False)
+    small = clean_picture(picture((60, 40)), "image/png", crop=False)
+    square = clean_picture(picture((60, 40)), "image/png", crop=True)
+    assert logo is not None and small is not None and square is not None
+    assert opened(logo).size == (384, 96)
+    assert opened(small).size == (60, 40)
+    assert opened(square).size == (40, 40)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(picture((20, 20), "RGBA"), id="alpha"),
+        pytest.param(picture((20, 20), "P", transparency=0), id="palette"),
+        pytest.param(picture((20, 20), "RGB", transparency=(0, 0, 0)), id="colour"),
+    ],
+)
+def test_a_see_through_logo_stays_see_through(data: bytes) -> None:
+    cleaned = clean_picture(data, "image/png", crop=False)
+    assert cleaned is not None
+    assert opened(cleaned).convert("RGBA").getpixel((0, 0))[3] == 0
+
+
+def test_a_picture_that_is_not_its_declared_type_is_refused() -> None:
+    assert clean_picture(image_bytes("image/png"), "image/jpeg", crop=True) is None
+    assert clean_picture(b"not an image", "image/png", crop=True) is None

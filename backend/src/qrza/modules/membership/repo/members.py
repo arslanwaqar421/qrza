@@ -17,7 +17,8 @@ from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
 
 _SELECT = (
     "SELECT m.user_id, u.display_name, m.role, m.status, m.joined_at,"
-    " app.user_is_deactivated(m.user_id) AS deactivated"
+    " app.user_is_deactivated(m.user_id) AS deactivated,"
+    " app.user_avatar(m.user_id) AS avatar_id"
     " FROM workspace_members m JOIN users u ON u.id = m.user_id"
     " WHERE m.workspace_id = app.current_workspace() AND m.status = 'active'"
 )
@@ -31,6 +32,7 @@ class MemberRow:
     status: str
     joined_at: datetime
     deactivated: bool
+    avatar_id: uuid.UUID | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +49,7 @@ def _member(row: Any) -> MemberRow:
         status=row.status,
         joined_at=row.joined_at,
         deactivated=bool(row.deactivated),
+        avatar_id=row.avatar_id,
     )
 
 

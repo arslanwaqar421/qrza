@@ -1,11 +1,11 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { type DebtView, isPayable, listMyOpenDebts, myBalances } from "../../../../../api/debts";
-import { ApiError, messageFor } from "../../../../../api/errors";
+import { messageFor } from "../../../../../api/errors";
 import type { PersonRef } from "../../../../../api/expenses";
-import { listGroups } from "../../../../../api/groups";
+import { listGroupNames } from "../../../../../api/groups";
 import {
   cancelSettlement,
   confirmSettlement,
@@ -15,11 +15,11 @@ import {
   rejectSettlement,
   type Settlement,
 } from "../../../../../api/settlements";
-import { getWorkspace } from "../../../../../api/workspaces";
+import { getGroupWorkspace } from "../../../../../api/sharedGroups";
 import { useSession } from "../../../../../auth/useSession";
 import { formatMoment } from "../../../../../data/dates";
 import { direction, formatAmount } from "../../../../../data/money";
-import {
+import { confirmError,
   GROUP_ARCHIVED_PAYMENTS,
   netsFromDebts,
   netWithText,
@@ -30,10 +30,13 @@ import { useQuery } from "../../../../../data/useQuery";
 import { Button } from "../../../../../ui/Button";
 import { Loadable } from "../../../../../ui/Loadable";
 import { Notice } from "../../../../../ui/Notice";
-import { Row } from "../../../../../ui/Row";
+import { Picture } from "../../../../../ui/Picture";
+import type { Tone } from "../../../../../ui/MoneyRow";
+import { Fact, Row } from "../../../../../ui/Row";
+import { TextButton } from "../../../../../ui/TextButton";
 import { Screen } from "../../../../../ui/Screen";
 import { TextField } from "../../../../../ui/TextField";
-import { colors, space } from "../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../ui/theme";
 
 const nameOf = (person: PersonRef) => person.display_name ?? "Former member";
 
@@ -48,10 +51,6 @@ function paymentLine(settlement: Settlement): string {
   return parts.join(" · ");
 }
 
-/** Confirming failed because the debt went down after the payment was recorded. */
-const EXCEEDS_ON_CONFIRM =
-  "The debt has gone down since this was recorded. Reject it and ask them to record it again.";
-
 /** A debt still to pay: open or partly paid, with something outstanding. */
 function stillOwed(debt: DebtView): boolean {
   return isPayable(debt) && direction(debt.outstanding.amount) === "owed";
@@ -62,16 +61,27 @@ function stillOwed(debt: DebtView): boolean {
  * and who owes you, the open debts with each person, and payments waiting for
  * an answer.
  */
+/** Someone settled up, or a balance that can't be read, points neither way. */
+function toneOf(net: string): Tone | undefined {
+  const way = direction(net);
+  return way === "owed" ? "owed" : way === "owes" ? "owe" : undefined;
+}
+
 export default function SettleUp() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
-  const params = useLocalSearchParams<{ workspaceId: string; groupId?: string }>();
+  const params = useLocalSearchParams<{
+    workspaceId: string;
+    groupId?: string;
+    personId?: string;
+  }>();
   const workspaceId = params.workspaceId ?? "";
   const groupId = params.groupId || undefined;
 
   const loadWorkspace = useCallback(
-    (signal: AbortSignal) => getWorkspace(workspaceId, signal),
+    (signal: AbortSignal) => getGroupWorkspace(workspaceId, signal),
     [workspaceId],
   );
   const query = useQuery(loadWorkspace);
@@ -89,7 +99,7 @@ export default function SettleUp() {
     async (signal: AbortSignal) => {
       const [debts, groups] = await Promise.all([
         listMyOpenDebts(workspaceId, signal, groupId ? { group_id: groupId } : {}),
-        listGroups(workspaceId, signal),
+        listGroupNames(workspaceId, signal),
       ]);
       return {
         debts: debts.filter((debt) => stillOwed(debt) && (!groupId || debt.group_id === groupId)),
@@ -106,7 +116,7 @@ export default function SettleUp() {
   );
   const pending = useQuery(loadPending);
 
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(params.personId || null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState<{ id: string; note: string; error?: string } | null>(
@@ -223,9 +233,7 @@ export default function SettleUp() {
           () => confirmSettlement(workspaceId, settlement.id),
           "Payment confirmed",
           (error) =>
-            error instanceof ApiError && error.code === "settlement_exceeds_outstanding"
-              ? EXCEEDS_ON_CONFIRM
-              : messageFor(error),
+            confirmError(error),
         ),
     );
   }
@@ -295,7 +303,6 @@ export default function SettleUp() {
         {workspace ? (
           <>
             <View style={styles.header}>
-              <Text style={styles.title}>Settle up</Text>
               <Text style={styles.muted}>
                 {groupId ? `In ${group?.name ?? "this group"}` : workspace.name}
               </Text>
@@ -326,6 +333,7 @@ export default function SettleUp() {
                       <Row
                         title={`${nameOf(settlement.payer)} paid you`}
                         subtitle={paymentLine(settlement)}
+                        tone="none"
                         detail={formatAmount(
                           settlement.amount.amount,
                           settlement.amount.currency,
@@ -367,19 +375,23 @@ export default function SettleUp() {
                       {canAct &&
                       !archivedGroups.has(settlement.group_id) &&
                       rejecting?.id !== settlement.id ? (
-                        <View style={styles.item}>
-                          <Button
-                            title="Confirm"
-                            onPress={() => askConfirm(settlement)}
-                            busy={busy === settlement.id}
-                            disabled={busy !== null}
-                          />
-                          <Button
-                            title="Reject"
-                            variant="danger"
-                            onPress={() => setRejecting({ id: settlement.id, note: "" })}
-                            disabled={busy !== null}
-                          />
+                        <View style={styles.answers}>
+                          <View style={styles.answer}>
+                            <Button
+                              title="Reject"
+                              variant="danger"
+                              onPress={() => setRejecting({ id: settlement.id, note: "" })}
+                              disabled={busy !== null}
+                            />
+                          </View>
+                          <View style={styles.answer}>
+                            <Button
+                              title="Confirm"
+                              onPress={() => askConfirm(settlement)}
+                              busy={busy === settlement.id}
+                              disabled={busy !== null}
+                            />
+                          </View>
                         </View>
                       ) : null}
                     </View>
@@ -396,6 +408,7 @@ export default function SettleUp() {
                       <Row
                         title={`You paid ${nameOf(settlement.recipient)}`}
                         subtitle={`Waiting for ${nameOf(settlement.recipient)} to confirm · ${paymentLine(settlement)}`}
+                        tone="none"
                         detail={formatAmount(
                           settlement.amount.amount,
                           settlement.amount.currency,
@@ -431,12 +444,13 @@ export default function SettleUp() {
               onRetry={peopleQuery.reload}
             >
               {!groupId && balances.data ? (
-                <View style={styles.list}>
-                  <Row
-                    title="Owed to you"
-                    detail={formatAmount(balances.data.owed_to_me, currency)}
+                <View>
+                  <Fact
+                    label="Owed to you"
+                    tone="owed"
+                    value={formatAmount(balances.data.owed_to_me, currency)}
                   />
-                  <Row title="You owe" detail={formatAmount(balances.data.i_owe, currency)} />
+                  <Fact label="You owe" tone="owe" value={formatAmount(balances.data.i_owe, currency)} />
                 </View>
               ) : null}
               {people && people.length === 0 ? (
@@ -446,12 +460,20 @@ export default function SettleUp() {
               ) : null}
               {people && people.length > 0 ? (
                 <>
-                  <View style={styles.list}>
+                  <View>
                     {people.map((item) => (
                       <Row
                         key={item.person.id}
+                        leading={
+                          <Picture
+                            name={item.person.display_name}
+                            id={item.person.avatar_id}
+                            kind="person"
+                          />
+                        }
                         title={nameOf(item.person)}
-                        detail={netWithText(item.net, currency)}
+                        subtitle={netWithText(item.net, currency)}
+                        tone={toneOf(item.net)}
                         onPress={() =>
                           setSelected((current) =>
                             current === item.person.id ? null : item.person.id,
@@ -482,7 +504,7 @@ export default function SettleUp() {
                     <Text style={styles.muted}>No open debts with them.</Text>
                   ) : null}
                   {[...byGroup.entries()].map(([id, list]) => (
-                    <View key={id} style={styles.list}>
+                    <View key={id} >
                       <Text style={styles.subheading}>{groupNames.get(id) ?? "A group"}</Text>
                       {list.map((debt) => (
                         <View key={debt.id} style={styles.item}>
@@ -493,6 +515,7 @@ export default function SettleUp() {
                                 ? `You owe ${nameOf(debt.creditor)}`
                                 : `${nameOf(debt.debtor)} owes you`
                             }
+                            tone={debt.debtor.id === myId ? "owe" : "owed"}
                             detail={formatAmount(
                               debt.outstanding.amount,
                               debt.outstanding.currency,
@@ -504,9 +527,8 @@ export default function SettleUp() {
                             <Text style={styles.muted}>{GROUP_ARCHIVED_PAYMENTS}</Text>
                           ) : null}
                           {canAct && !archivedGroups.has(debt.group_id) ? (
-                            <Button
+                            <TextButton
                               title="Record payment"
-                              variant="secondary"
                               onPress={() => pay(debt)}
                               disabled={busy !== null}
                             />
@@ -525,13 +547,13 @@ export default function SettleUp() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   header: { gap: space.xs },
-  title: { fontSize: 24, fontWeight: "700", color: colors.text },
-  heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
+  heading: { fontSize: 20, fontWeight: "700", color: colors.text, marginTop: space.md },
   subheading: { fontSize: 15, fontWeight: "600", color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
   archived: { fontSize: 14, color: colors.danger },
-  list: { gap: space.xs },
-  item: { gap: space.xs },
-});
+  item: { gap: space.sm },
+  answers: { flexDirection: "row", gap: space.sm },
+  answer: { flex: 1 },
+}));

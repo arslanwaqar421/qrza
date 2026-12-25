@@ -290,9 +290,9 @@ async def test_an_external_participant_sees_and_downloads_the_receipts(
 
     assert await listed(api, team, team.outsider, spent) == [file_id]
     assert await url_status(api, team, team.outsider, file_id) == 200
-    # Attaching stays with members (an external participant cannot upload yet).
+    # They attach only what they uploaded (see test_guests_api).
     refused = await attach(api, team, team.outsider, spent, file_id)
-    assert codes(refused) == [(404, "not_found")]
+    assert codes(refused) == [(404, "file_not_found")]
 
 
 # ---------------------------------------------------------------- settlements
@@ -452,7 +452,7 @@ async def test_leaving_the_group_ends_listing_downloading_and_attaching(
     assert codes(refused) == [(403, "forbidden")]
 
 
-async def test_an_external_participant_never_downloads_payment_proof(
+async def test_a_guest_never_sees_the_proof_of_other_peoples_payments(
     api: Api, team: Team, fakes: Fakes, app_sessions: Sessions, seed: AsyncEngine
 ) -> None:
     group, spent, debt = await owed(api, team)  # owner, member and other
@@ -468,6 +468,9 @@ async def test_an_external_participant_never_downloads_payment_proof(
 
     assert await url_status(api, team, team.outsider, receipt) == 200
     assert await url_status(api, team, team.outsider, proof) == 404
+    # The payment itself is the group's; its proof isn't even listed for them.
+    paid = await api.ok("GET", f"{team.path}/settlements/{made.json()['id']}", team.outsider)
+    assert paid["attachments"] == []
     assert await url_status(api, team, team.member, proof) == 200
 
 

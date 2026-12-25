@@ -1,5 +1,6 @@
 /**
- * Receipts and payment proofs (API spec 8.4): the upload request, the
+ * Receipts, payment proofs (API spec 8.4) and pictures (profile pictures,
+ * workspace logos, group images): the upload request, the
  * presigned POST straight to storage, completion, attaching, download links
  * and detaching. Nothing here logs, and no error carries a presigned URL, a
  * form field or a local path.
@@ -28,9 +29,19 @@ export type Attachment = {
   attached_at: string;
 };
 
-export type UploadPurpose = "expense_receipt" | "settlement_proof";
+export type UploadPurpose =
+  | "expense_receipt"
+  | "settlement_proof"
+  | "avatar"
+  | "workspace_logo"
+  | "group_image";
 /** What a file is attached to. */
 export type AttachTarget = { kind: "expenses" | "settlements"; id: string };
+/** What a picture shows: the signed-in person, a workspace, or a group in it. */
+export type PictureTarget =
+  | { kind: "avatar" }
+  | { kind: "logo"; workspaceId: string }
+  | { kind: "group"; workspaceId: string; groupId: string };
 /** An image on this device, already checked against the types and size above. */
 export type LocalImage = { uri: string; type: string; size: number };
 
@@ -44,7 +55,7 @@ export type Upload = {
 export type UploadStage = "uploading" | "checking";
 
 export type UploadOutcome =
-  | { status: "attached" }
+  | { status: "attached"; fileId: string }
   /** The worker's check did not accept the file. */
   | { status: "refused" }
   /**
@@ -91,12 +102,29 @@ export function getFileUrl(
   });
 }
 
+function picturePath(target: PictureTarget): string {
+  if (target.kind === "avatar") return "/me/avatar";
+  const workspace = workspacePath(target.workspaceId);
+  if (target.kind === "logo") return `${workspace}/logo`;
+  return `${workspace}/groups/${segment(target.groupId)}/image`;
+}
+
+const isPicture = (target: AttachTarget | PictureTarget): target is PictureTarget =>
+  target.kind === "avatar" || target.kind === "logo" || target.kind === "group";
+
 export function attachFile(
   workspaceId: string,
-  target: AttachTarget,
+  target: AttachTarget | PictureTarget,
   fileId: string,
   signal?: AbortSignal,
-): Promise<Attachment> {
+): Promise<unknown> {
+  if (isPicture(target)) {
+    return session.authorized(picturePath(target), {
+      method: "PUT",
+      body: { file_id: fileId },
+      signal,
+    });
+  }
   return session.authorized<Attachment>(attachmentsPath(workspaceId, target), {
     method: "POST",
     body: { file_id: fileId },
@@ -186,7 +214,7 @@ const isTransient = (error: unknown) =>
 /** True when attached, including by an earlier try whose answer was lost. */
 async function tryAttach(
   workspaceId: string,
-  target: AttachTarget,
+  target: AttachTarget | PictureTarget,
   fileId: string,
   signal?: AbortSignal,
 ): Promise<boolean> {
@@ -202,7 +230,7 @@ async function tryAttach(
 /** Attach an uploaded file, waiting for the worker to finish checking it. */
 export async function resumeAttach(
   workspaceId: string,
-  target: AttachTarget,
+  target: AttachTarget | PictureTarget,
   fileId: string,
   signal?: AbortSignal,
 ): Promise<UploadOutcome> {
@@ -210,7 +238,7 @@ export async function resumeAttach(
     for (let attempt = 0; ; attempt += 1) {
       try {
         await tryAttach(workspaceId, target, fileId, signal);
-        return { status: "attached" };
+        return { status: "attached", fileId };
       } catch (error) {
         if (!hasCode(error, "file_not_ready") && !(error instanceof NetworkError)) throw error;
       }
@@ -227,7 +255,7 @@ export async function resumeAttach(
     }
     try {
       await tryAttach(workspaceId, target, fileId, signal);
-      return { status: "attached" };
+      return { status: "attached", fileId };
     } catch (error) {
       if (hasCode(error, "file_not_ready")) return { status: "refused" };
       throw error;
@@ -242,7 +270,7 @@ export async function resumeAttach(
 export async function uploadAndAttach(options: {
   workspaceId: string;
   purpose: UploadPurpose;
-  target: AttachTarget;
+  target: AttachTarget | PictureTarget;
   image: LocalImage;
   signal?: AbortSignal;
   onStage?: (stage: UploadStage) => void;
@@ -264,4 +292,29 @@ export async function uploadAndAttach(options: {
   if (signal?.aborted) throw new AbortedError();
   onStage?.("checking");
   return resumeAttach(workspaceId, target, upload.file_id, signal);
+}
+
+/**
+ * Where a picture is uploaded and what for. A profile picture belongs to no
+ * organization, so it goes through the person's own workspace, which the API
+ * lists first.
+ */
+export async function pictureUpload(
+  target: PictureTarget,
+  signal?: AbortSignal,
+): Promise<{ workspaceId: string; purpose: UploadPurpose }> {
+  if (target.kind === "logo") return { workspaceId: target.workspaceId, purpose: "workspace_logo" };
+  if (target.kind === "group") return { workspaceId: target.workspaceId, purpose: "group_image" };
+  const page = await session.authorized<{ data: { id: string; type: string }[] }>("/workspaces", {
+    query: { limit: 1 },
+    signal,
+  });
+  const own = page.data[0];
+  if (own?.type !== "personal") throw new ApiError(200, "bad_response", null);
+  return { workspaceId: own.id, purpose: "avatar" };
+}
+
+/** Go back to showing initials. */
+export async function removePicture(target: PictureTarget, signal?: AbortSignal): Promise<void> {
+  await session.authorized(picturePath(target), { method: "DELETE", signal });
 }

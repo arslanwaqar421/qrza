@@ -21,6 +21,17 @@ export function formatAmount(amount: string, currency: string): string {
   return `${currency} ${whole}${decimals}`;
 }
 
+/** As `formatAmount`, without decimals that say nothing: "PKR 1,200", "PKR 0.50". */
+export function formatShort(amount: string, currency: string): string {
+  return formatAmount(amount, currency).replace(/\.00$/, "");
+}
+
+/** The currency and the figure apart, for an amount shown large. */
+export function splitShort(amount: string, currency: string): { code: string; figure: string } {
+  const text = formatShort(amount, currency);
+  return { code: currency, figure: text.slice(currency.length + 1) };
+}
+
 export type Direction = "owed" | "owes" | "settled" | "unknown";
 
 /**
