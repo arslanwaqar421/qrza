@@ -10,7 +10,6 @@
  * - Nothing here logs: links, paths and contents stay out of errors.
  */
 
-import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 
@@ -22,6 +21,7 @@ import {
   requestExport,
 } from "../api/exports";
 import { AbortedError, SignedOutError } from "../api/errors";
+import { useScreenFocus } from "../data/useScreenFocus";
 import { downloadExport, exportFileName, shareExport } from "./exportFile";
 import {
   DOWNLOAD_FAILED_TEXT,
@@ -102,7 +102,7 @@ export function useReportExport(target: ReportExportTarget): ReportExport {
       watchingRef.current = false;
     };
   }, []);
-  useFocusEffect(
+  useScreenFocus(
     useCallback(() => {
       setFocused(true);
       return () => setFocused(false);

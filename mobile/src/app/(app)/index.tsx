@@ -1,4 +1,4 @@
-import { Link, Stack, useFocusEffect, useRouter } from "expo-router";
+import { Link, Stack, useRouter } from "expo-router";
 import { useCallback, useState } from "react";
 import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
 
@@ -10,6 +10,7 @@ import { unreadText } from "../../notifications/targets";
 import { session } from "../../auth/session";
 import { useSession } from "../../auth/useSession";
 import { useQuery } from "../../data/useQuery";
+import { useScreenFocus } from "../../data/useScreenFocus";
 import { Button } from "../../ui/Button";
 import { Loadable } from "../../ui/Loadable";
 import { Notice } from "../../ui/Notice";
@@ -33,7 +34,7 @@ export default function Home() {
   const unread = useQuery(unreadCount);
   const badge = unreadText(unread.data);
 
-  useFocusEffect(
+  useScreenFocus(
     useCallback(() => {
       // An email verified elsewhere (another device, the browser) drops the banner.
       if (unverifiedEmail || onboardingUnknown) void session.refreshUser().catch(() => undefined);

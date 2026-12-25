@@ -102,6 +102,13 @@ describe("routing by session", () => {
     expect(screen.getByText("Salaam, Ayesha")).toBeTruthy();
   });
 
+  it("loads the workspaces right after signing in", async () => {
+    await renderRouter("src/app", { initialUrl: "/sign-in" });
+    await act(async () => mockSession.set({ status: "signedIn", user }));
+    expect(screen).toHavePathname("/");
+    expect(await screen.findByText(/No workspaces yet/)).toBeTruthy();
+  });
+
   it("sends a signed-out deep link to the account screen to sign in", async () => {
     await renderRouter("src/app", { initialUrl: "/account" });
     expect(screen).toHavePathname("/sign-in");

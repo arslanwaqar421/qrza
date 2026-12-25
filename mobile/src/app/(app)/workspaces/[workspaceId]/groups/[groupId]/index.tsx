@@ -1,4 +1,4 @@
-import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
 
@@ -37,6 +37,7 @@ import { formatDay, formatMoment } from "../../../../../../data/dates";
 import { myNetText } from "../../../../../../data/expenseText";
 import { direction, formatAmount, magnitude } from "../../../../../../data/money";
 import { useQuery } from "../../../../../../data/useQuery";
+import { useScreenFocus } from "../../../../../../data/useScreenFocus";
 import { Button } from "../../../../../../ui/Button";
 import { Loadable } from "../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../ui/Notice";
@@ -407,7 +408,7 @@ function GroupExpenses({
   const moreRequest = useRef<AbortController | null>(null);
 
   // A "Load more" still running when the screen leaves is cancelled.
-  useFocusEffect(
+  useScreenFocus(
     useCallback(
       () => () => {
         moreRequest.current?.abort();

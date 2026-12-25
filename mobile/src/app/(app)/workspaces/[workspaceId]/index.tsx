@@ -1,4 +1,4 @@
-import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
@@ -14,6 +14,7 @@ import { formatMoment } from "../../../../data/dates";
 import { direction, formatAmount, magnitude } from "../../../../data/money";
 import { useQuery } from "../../../../data/useQuery";
 import { POLICY_OPTIONS } from "../../../../data/workspaceForm";
+import { useScreenFocus } from "../../../../data/useScreenFocus";
 import { Button } from "../../../../ui/Button";
 import { Loadable } from "../../../../ui/Loadable";
 import { OwnershipOfferCard } from "../../../../ui/OwnershipOfferCard";
@@ -50,7 +51,7 @@ export default function WorkspaceHome() {
 
   // Once the workspace has loaded (so it is really one of the person's), it is
   // the one the app opens next time, also when coming back to it from another.
-  useFocusEffect(
+  useScreenFocus(
     useCallback(() => {
       if (openedId) void rememberWorkspace(openedId).catch(() => undefined);
     }, [openedId]),

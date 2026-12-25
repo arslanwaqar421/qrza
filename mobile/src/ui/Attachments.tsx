@@ -1,6 +1,5 @@
 /** A record's attached images: the list, adding one, viewing one and removing. */
 
-import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AccessibilityInfo,
@@ -28,6 +27,7 @@ import {
 } from "../api/files";
 import { formatMoment } from "../data/dates";
 import { pickImage, type PickSource } from "../data/pickImage";
+import { useScreenFocus } from "../data/useScreenFocus";
 import { Button } from "./Button";
 import { Notice } from "./Notice";
 import { Row } from "./Row";
@@ -95,7 +95,7 @@ export function Attachments({
   const work = useRef<AbortController | null>(null);
   const confirming = useRef(false);
 
-  useFocusEffect(
+  useScreenFocus(
     useCallback(
       () => () => {
         work.current?.abort();
