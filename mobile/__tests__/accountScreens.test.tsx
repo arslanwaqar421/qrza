@@ -38,6 +38,7 @@ const mockAccount = {
   resendVerification: jest.fn(async () => {}),
   forgotPassword: jest.fn(async (_email: string) => {}),
   resetPassword: jest.fn(async (_token: string, _password: string) => {}),
+  deactivateAccount: jest.fn(async () => {}),
 };
 jest.mock("../src/api/account", () => mockAccount);
 
@@ -370,5 +371,48 @@ describe("verify email retries", () => {
     });
     expect(await screen.findByText("Your email address is verified.")).toBeTruthy();
     expect(mockAccount.verifyEmail).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("deactivate account", () => {
+  /** Press "Deactivate account", check the alert's words, then press its destructive button. */
+  async function confirmDeactivate() {
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    await fireEvent.press(screen.getByRole("button", { name: "Deactivate account" }));
+    expect(alert.mock.calls[0]?.[1]).toMatch(/signed out everywhere.*signing in/);
+    const buttons = (alert.mock.calls[0]?.[2] ?? []) as AlertButton[];
+    await act(async () => {
+      buttons.find((button) => button.style === "destructive")?.onPress?.();
+    });
+  }
+
+  it("deactivates after confirming, then lands on sign-in", async () => {
+    mockAccount.deactivateAccount.mockImplementationOnce(async () => {
+      mockSession.set({ status: "signedOut" });
+    });
+    mockSession.set({ status: "signedIn", user });
+    await renderRouter("src/app", { initialUrl: "/account" });
+    await confirmDeactivate();
+    expect(mockAccount.deactivateAccount).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen).toHavePathname("/sign-in"));
+  });
+
+  it("does nothing when the dialog is cancelled", async () => {
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    mockSession.set({ status: "signedIn", user });
+    await renderRouter("src/app", { initialUrl: "/account" });
+    await fireEvent.press(screen.getByRole("button", { name: "Deactivate account" }));
+    expect(alert).toHaveBeenCalledTimes(1);
+    expect(mockAccount.deactivateAccount).not.toHaveBeenCalled();
+  });
+
+  it("says to settle balances first and stays signed in on open_balances", async () => {
+    mockAccount.deactivateAccount.mockRejectedValueOnce(new ApiError(409, "open_balances", "x"));
+    mockSession.set({ status: "signedIn", user });
+    await renderRouter("src/app", { initialUrl: "/account" });
+    await confirmDeactivate();
+    expect(await screen.findByText(/Settle them first/)).toBeTruthy();
+    expect(screen).toHavePathname("/account");
+    expect(screen.getByRole("button", { name: "Deactivate account" })).toBeEnabled();
   });
 });

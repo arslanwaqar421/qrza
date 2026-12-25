@@ -2,7 +2,8 @@ import { Stack, useRouter } from "expo-router";
 import { useState } from "react";
 import { Alert, StyleSheet, Text, View } from "react-native";
 
-import { SignedOutError } from "../../api/errors";
+import { deactivateAccount } from "../../api/account";
+import { ApiError, messageFor, SignedOutError } from "../../api/errors";
 import { session } from "../../auth/session";
 import { useSession } from "../../auth/useSession";
 import { Button } from "../../ui/Button";
@@ -10,12 +11,14 @@ import { Notice } from "../../ui/Notice";
 import { Screen } from "../../ui/Screen";
 import { colors, space } from "../../ui/theme";
 
+const OPEN_BALANCES =
+  "You still have open balances. Settle them first, then deactivate your account.";
 const EVERYWHERE_FAILED = "Couldn't sign out your other devices. Check your connection and try again.";
 
 export default function Account() {
   const router = useRouter();
   const state = useSession();
-  const [busy, setBusy] = useState<"signOut" | "everywhere" | null>(null);
+  const [busy, setBusy] = useState<"signOut" | "everywhere" | "deactivate" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   if (state.status !== "signedIn") return null;
   const { user } = state;
@@ -32,6 +35,34 @@ export default function Account() {
       setNotice(EVERYWHERE_FAILED);
       setBusy(null);
     }
+  }
+
+  async function deactivate() {
+    setBusy("deactivate");
+    setNotice(null);
+    try {
+      // The router leaves this screen once the session ends.
+      await deactivateAccount();
+    } catch (error) {
+      if (error instanceof SignedOutError) return;
+      setNotice(
+        error instanceof ApiError && error.code === "open_balances"
+          ? OPEN_BALANCES
+          : messageFor(error),
+      );
+      setBusy(null);
+    }
+  }
+
+  function confirmDeactivate() {
+    Alert.alert(
+      "Deactivate your account?",
+      "You'll be signed out everywhere. You can come back any time by signing in again.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Deactivate", style: "destructive", onPress: () => void deactivate() },
+      ],
+    );
   }
 
   function confirmEverywhere() {
@@ -103,6 +134,13 @@ export default function Account() {
         busy={busy === "everywhere"}
         disabled={busy !== null}
         onPress={confirmEverywhere}
+      />
+      <Button
+        title="Deactivate account"
+        variant="danger"
+        busy={busy === "deactivate"}
+        disabled={busy !== null}
+        onPress={confirmDeactivate}
       />
     </Screen>
   );

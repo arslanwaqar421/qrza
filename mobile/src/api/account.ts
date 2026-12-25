@@ -31,3 +31,12 @@ export function resetPassword(token: string, newPassword: string): Promise<void>
     body: { token, new_password: newPassword },
   });
 }
+
+/**
+ * Deactivate the signed-in person's own account. Resolves once the API has
+ * accepted (202) and this device is signed out; an `open_balances` refusal
+ * (409) leaves the session as it was.
+ */
+export function deactivateAccount(): Promise<void> {
+  return session.deactivate();
+}

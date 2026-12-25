@@ -25,6 +25,7 @@ const mockSession = (() => {
     restore: jest.fn(async () => {}),
     refreshUser: jest.fn(async () => {}),
     signIn: jest.fn(async () => {}),
+    reactivate: jest.fn(async (_ticket: string) => {}),
     register: jest.fn(async () => {}),
     signOut: jest.fn(async () => {}),
     signOutEverywhere: jest.fn(async () => {}),
@@ -242,6 +243,82 @@ describe("sign in", () => {
     await fireEvent.changeText(screen.getByLabelText("Password"), "correct horse battery");
     await fireEvent.press(screen.getByRole("button", { name: "Sign in" }));
     expect(await screen.findByText("Salaam, Ayesha")).toBeTruthy();
+  });
+});
+
+describe("reactivating a deactivated account", () => {
+  const TICKET = "ticket-123";
+  const deactivated = () => {
+    const error = new ApiError(409, "account_deactivated", "x", [], null, TICKET);
+    return error;
+  };
+
+  async function signInWithPassword() {
+    await renderRouter("src/app", { initialUrl: "/sign-in" });
+    await fireEvent.changeText(screen.getByLabelText("Email"), "ayesha@example.com");
+    await fireEvent.changeText(screen.getByLabelText("Password"), "correct horse battery");
+    await fireEvent.press(screen.getByRole("button", { name: "Sign in" }));
+  }
+
+  /** The prompt's buttons, once it is shown. */
+  async function promptButtons(alert: jest.SpyInstance): Promise<AlertButton[]> {
+    await waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
+    expect(alert.mock.calls[0]?.[0]).toBe("Reactivate your account?");
+    return (alert.mock.calls[0]?.[2] ?? []) as AlertButton[];
+  }
+
+  it("asks, then reactivates with the ticket and moves to the app", async () => {
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    mockSession.signIn.mockRejectedValueOnce(deactivated());
+    mockSession.reactivate.mockImplementationOnce(async () => {
+      mockSession.set({ status: "signedIn", user });
+    });
+    await signInWithPassword();
+    const buttons = await promptButtons(alert);
+    expect(mockSession.reactivate).not.toHaveBeenCalled();
+    await act(async () => {
+      buttons.find((button) => button.text === "Reactivate")?.onPress?.();
+    });
+    expect(mockSession.reactivate).toHaveBeenCalledWith(TICKET);
+    await waitFor(() => expect(screen).toHavePathname("/"));
+  });
+
+  it("drops the ticket when the prompt is cancelled", async () => {
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    mockSession.signIn.mockRejectedValueOnce(deactivated());
+    await signInWithPassword();
+    const buttons = await promptButtons(alert);
+    expect(buttons.find((button) => button.style === "cancel")?.onPress).toBeUndefined();
+    expect(mockSession.reactivate).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
+  });
+
+  it("asks to sign in again when the ticket has expired", async () => {
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    mockSession.signIn.mockRejectedValueOnce(deactivated());
+    mockSession.reactivate.mockRejectedValueOnce(new ApiError(410, "token_invalid", "x"));
+    await signInWithPassword();
+    const buttons = await promptButtons(alert);
+    await act(async () => {
+      buttons.find((button) => button.text === "Reactivate")?.onPress?.();
+    });
+    expect(await screen.findByText("That took too long. Sign in again.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
+    expect(screen).toHavePathname("/sign-in");
+  });
+
+  it("offers the same prompt after Google sign-in", async () => {
+    mockGoogle.clientId = "123-abc.apps.googleusercontent.com";
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    mockGoogle.signIn.mockRejectedValueOnce(deactivated());
+    await renderRouter("src/app", { initialUrl: "/sign-in" });
+    await fireEvent.press(screen.getByRole("button", { name: "Continue with Google" }));
+    const buttons = await promptButtons(alert);
+    await act(async () => {
+      buttons.find((button) => button.text === "Reactivate")?.onPress?.();
+    });
+    expect(mockSession.reactivate).toHaveBeenCalledWith(TICKET);
+    mockGoogle.clientId = null;
   });
 });
 
