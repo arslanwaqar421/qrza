@@ -5,14 +5,15 @@ import type {
   RecurringStatus,
   SettlementMethod,
   SettlementStatus,
-  WorkspaceRole,
+  WorkspaceAccess,
 } from "./types";
 
-export const ROLE_LABEL: Record<WorkspaceRole, string> = {
+export const ROLE_LABEL: Record<WorkspaceAccess, string> = {
   owner: "Owner",
   admin: "Admin",
   member: "Member",
   viewer: "Viewer",
+  external: "Guest",
 };
 
 export const SETTLEMENT_METHOD_LABEL: Record<SettlementMethod, string> = {

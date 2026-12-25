@@ -74,6 +74,15 @@ describe("group view", () => {
     expect(screen.queryByRole("link", { name: "Recurring" })).toBeNull();
   });
 
+  it("shows a guest only what they can open", async () => {
+    stubFetch({ [`GET ${URL_BASE}`]: () => Response.json(group({ is_manager: false })) });
+    renderAs(workspace({ role: "external" }));
+    expect(await screen.findByRole("link", { name: "Activity" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Report" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Recurring" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "All groups" })).toBeNull();
+  });
+
   it("shows a participant the Recurring tab", async () => {
     stubFetch({ [`GET ${URL_BASE}`]: () => Response.json(group()) });
     renderAs(workspace({ role: "member" }));

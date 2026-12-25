@@ -58,12 +58,17 @@ interface Preview {
   expires_at: string;
 }
 
+interface JoinedGroup {
+  workspace_id: string;
+  group_id: string;
+}
+
 type State =
   | { kind: "loading" }
   | { kind: "no-token" }
   | { kind: "unusable"; message: string; final: boolean }
   | { kind: "open"; token: string; preview: Preview; account: Account | null }
-  | { kind: "accepted"; preview: Preview }
+  | { kind: "accepted"; preview: Preview; group: JoinedGroup }
   | { kind: "declined" };
 
 const NEXT = encodeURIComponent("/group-invite");
@@ -126,13 +131,13 @@ export function GroupInvite() {
     setBusy(true);
     setError(null);
     try {
-      await api(`/group-invitations/${accept ? "accept" : "reject"}`, {
+      const group = await api<JoinedGroup>(`/group-invitations/${accept ? "accept" : "reject"}`, {
         method: "POST",
         body: { token: state.token },
       });
       forget();
       finished.current = true;
-      setState(accept ? { kind: "accepted", preview: state.preview } : { kind: "declined" });
+      setState(accept ? { kind: "accepted", preview: state.preview, group } : { kind: "declined" });
     } catch (caught) {
       if (caught instanceof ApiError && caught.code === "invitation_invalid") {
         forget();
@@ -198,9 +203,11 @@ export function GroupInvite() {
           <p role="status" className="ok">
             You&apos;ve joined {state.preview.group_name} in {state.preview.workspace_name}.
           </p>
-          <p className="muted">Open the QRZA app to see the group&apos;s expenses and balances.</p>
+          <p className="muted">See what you owe, add expenses and settle up. You&apos;ll find it on your home page too.</p>
           <p>
-            <Link href="/">Continue to QRZA Admin</Link>
+            <Link className="button" href={`/workspaces/${state.group.workspace_id}/groups/${state.group.group_id}`}>
+              Open the group
+            </Link>
           </p>
         </>
       );

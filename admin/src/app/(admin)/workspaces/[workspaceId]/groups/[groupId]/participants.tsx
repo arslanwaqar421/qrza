@@ -8,8 +8,9 @@ import { ShowMore } from "@/components/show-more";
 import { useAllPages } from "@/lib/client/all-pages";
 import { api } from "@/lib/client/api";
 import { useCanManageGroup, useGroup } from "@/lib/client/group";
+import { isGuest } from "@/lib/client/permissions";
 import { useAccount } from "@/lib/client/session";
-import type { DirectoryEntry, Participant, WorkspaceRole } from "@/lib/client/types";
+import type { DirectoryEntry, Participant, WorkspaceAccess } from "@/lib/client/types";
 import { useCursorList } from "@/lib/client/use-cursor-list";
 import { type Load } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
@@ -18,10 +19,10 @@ const ROLE_LABEL: Record<Participant["role"], string> = {
   manager: "Manager",
   member: "Member",
   viewer: "Viewer",
-  external: "External",
+  external: "Guest",
 };
 
-const OVERSIGHT_ROLES: readonly (WorkspaceRole | undefined)[] = ["owner", "admin"];
+const OVERSIGHT_ROLES: readonly (WorkspaceAccess | undefined)[] = ["owner", "admin"];
 
 /**
  * A group's participants. Mirrors backend groups/service/participants.py: a
@@ -67,7 +68,8 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
       setError(caught);
       return;
     }
-    router.replace(`/workspaces/${workspace.id}/groups`);
+    // A guest who leaves has nothing left to see in this workspace.
+    router.replace(isGuest(workspace) ? "/" : `/workspaces/${workspace.id}/groups`);
   };
 
   const active = items.filter((p) => p.status === "active");
