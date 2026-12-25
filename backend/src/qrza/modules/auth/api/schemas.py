@@ -242,6 +242,9 @@ class SessionResponse(BaseModel):
     platform: str | None
     user_agent: str | None
     ip_address: str | None
+    # Roughly where that address is (English names), null when unknown.
+    city: str | None
+    country: str | None
     created_at: datetime
     last_used_at: datetime
     current: bool

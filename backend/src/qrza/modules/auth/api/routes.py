@@ -63,6 +63,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.errors import ApiError
+from qrza.core.ip_location import IpCities
 from qrza.core.logging import get_logger
 from qrza.core.mail import AppLinks, Mailer
 from qrza.core.rate_limit import RateRule, enforce, refund, reserve, within_limits
@@ -72,6 +73,7 @@ from qrza.modules.auth.api.dependencies import (
     app_links,
     client_info,
     client_ip,
+    ip_cities,
     mailer,
     password_work,
     session_factory,
@@ -168,6 +170,7 @@ Sessions = Annotated[async_sessionmaker[AsyncSession], Depends(session_factory)]
 Keys = Annotated[SigningKeys, Depends(signing_keys)]
 Client = Annotated[accounts.ClientInfo, Depends(client_info)]
 ClientIp = Annotated[str, Depends(client_ip)]
+Cities = Annotated[IpCities, Depends(ip_cities)]
 Work = Annotated[PasswordWork, Depends(password_work)]
 Mail = Annotated[Mailer, Depends(mailer)]
 Links = Annotated[AppLinks, Depends(app_links)]
@@ -713,12 +716,19 @@ async def logout(user: CurrentUser, sessions: Sessions) -> Response:
 
 @router.get("/sessions", response_model=SessionListResponse)
 async def list_sessions(
-    user: CurrentUser, sessions: Sessions, response: Response
+    user: CurrentUser, sessions: Sessions, cities: Cities, response: Response
 ) -> SessionListResponse:
     live = await accounts.list_sessions(sessions, user)
     response.headers.update(NO_STORE)
     return SessionListResponse(
-        items=[SessionResponse(**asdict(item), current=item.id == user.session_id) for item in live]
+        items=[
+            SessionResponse(
+                **asdict(item),
+                **asdict(cities.locate(item.ip_address)),
+                current=item.id == user.session_id,
+            )
+            for item in live
+        ]
     )
 
 

@@ -2,6 +2,7 @@
 
 import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -11,6 +12,7 @@ from structlog.testing import capture_logs
 
 from qrza.core.config import Settings
 from qrza.main import create_app
+from tests.mmdb import place, write_mmdb
 
 from .test_auth_api import Api, execute, new_email, random_ip
 
@@ -69,6 +71,8 @@ async def test_list_shows_each_device_with_one_current(api: Api) -> None:
         "platform",
         "user_agent",
         "ip_address",
+        "city",
+        "country",
         "created_at",
         "last_used_at",
         "current",
@@ -78,6 +82,54 @@ async def test_list_shows_each_device_with_one_current(api: Api) -> None:
     # The phone's own view marks the other one.
     from_phone = await listed(api, phone["access_token"])
     assert next(item for item in from_phone if item["current"])["id"] == other["id"]
+
+
+async def test_list_shows_the_city_each_device_was_last_seen_in(
+    db_settings: Settings, seed: AsyncEngine, tmp_path: Path
+) -> None:
+    path = tmp_path / "ip-city.mmdb"
+    write_mmdb(
+        path,
+        {
+            "39.32.0.0/16": place("Lahore", "Pakistan"),
+            "39.33.0.0/16": place(None, "Pakistan"),
+            "2400:adc5::/32": place("Multan", "Pakistan"),
+        },
+    )
+    app = create_app(db_settings.model_copy(update={"ip_city_db": path}))
+    async with app.router.lifespan_context(app):
+        transport = httpx2.ASGITransport(app=app, client=("39.32.1.2", 40000))
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as http:
+            api = Api(app=app, http=http)
+            phone, laptop = await two_devices(api)
+            here = await listed(api, laptop["access_token"])
+            assert [(item["city"], item["country"]) for item in here] == [
+                ("Lahore", "Pakistan")
+            ] * 2
+
+            # The phone moves: refreshing its sign-in from a new address moves its city.
+            transport.client = ("2400:adc5::1", 40000)
+            assert (await api.refresh(phone["refresh_token"])).status_code == 200
+            moved = await listed(api, laptop["access_token"])
+            assert {item["current"]: item["city"] for item in moved} == {
+                True: "Lahore",
+                False: "Multan",
+            }
+
+            for address, expected in (
+                ("39.33.1.2", (None, "Pakistan")),
+                ("10.0.0.5", (None, None)),
+                (None, (None, None)),
+            ):
+                await execute(
+                    seed,
+                    "UPDATE qrza.auth_sessions SET ip_address = CAST(:ip AS inet)"
+                    " WHERE user_id = :u",
+                    ip=address,
+                    u=laptop["user"]["id"],
+                )
+                items = await listed(api, laptop["access_token"])
+                assert {(item["city"], item["country"]) for item in items} == {expected}
 
 
 async def test_list_hides_revoked_and_expired_sessions(api: Api, seed: AsyncEngine) -> None:
