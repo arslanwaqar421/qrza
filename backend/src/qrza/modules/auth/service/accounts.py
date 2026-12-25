@@ -23,10 +23,11 @@ from qrza.core.db import (
 )
 from qrza.core.ids import uuid7
 from qrza.core.logging import get_logger
-from qrza.core.mail import AppLinks, Mailer
+from qrza.core.mail import AppLinks, EmailMessage, Mailer
 from qrza.core.signing_keys import SigningKeys
 from qrza.modules.auth.domain.errors import (
     AccountDeactivatedError,
+    AccountDeletionRequestedError,
     AccountExistsLinkRequiredError,
     AccountNotActiveError,
     EmailTakenError,
@@ -35,7 +36,9 @@ from qrza.modules.auth.domain.errors import (
     InvalidSingleUseTokenError,
     NotAuthenticatedError,
     OpenBalancesError,
+    OwnsActiveWorkspaceError,
     ProviderEmailNotVerifiedError,
+    ReauthenticationRequiredError,
     SessionNotFoundError,
     WrongCurrentPasswordError,
 )
@@ -60,6 +63,8 @@ USER_AGENT_MAX = 512
 # How long a just-rotated refresh token may be presented again and get the same
 # successor back, instead of counting as reuse.
 REFRESH_GRACE_SECONDS = 30
+# Asking for the account to be deleted needs a sign-in on this session this recent.
+DELETION_REAUTH_SECONDS = 300
 
 log = get_logger(__name__)
 
@@ -124,18 +129,42 @@ async def _start_session(
     return signed_in, session_id
 
 
-async def _issue_reactivation_ticket(
-    sessions: Sessions, user_id: uuid.UUID
+async def _issue_ticket(
+    session: AsyncSession, purpose: tokens_repo.Purpose
 ) -> tuple[str, datetime]:
-    """A reactivation ticket for a deactivated user, replacing their earlier ones.
+    """A ticket of this purpose for the context user, replacing their earlier ones.
     The database sets its expiry (10 minutes)."""
     ticket, ticket_hash = tokens.new_single_use_token()
-    async with tenant_session(sessions, _context(user_id)) as session:
-        await accounts_repo.lock_own_row(session)
-        await tokens_repo.retire_live(session, tokens_repo.REACTIVATION)
-        await tokens_repo.insert(session, ticket_hash, tokens_repo.REACTIVATION, email=None)
-        expires_at = await tokens_repo.expiry(session, ticket_hash)
-    return ticket, expires_at
+    await accounts_repo.lock_own_row(session)
+    await tokens_repo.retire_live(session, purpose)
+    await tokens_repo.insert(session, ticket_hash, purpose, email=None)
+    return ticket, await tokens_repo.expiry(session, ticket_hash)
+
+
+async def _refuse_inactive(sessions: Sessions, user_id: uuid.UUID, status: str) -> None:
+    """Called only once the credentials proved right, so a wrong password reveals
+    nothing. A deactivated account, or one whose deletion can still be cancelled,
+    gets the ticket that brings it back; any other that is not active is refused
+    like a wrong password."""
+    if status == "active":
+        return
+    if status == "deactivated":
+        async with tenant_session(sessions, _context(user_id)) as session:
+            ticket, expires_at = await _issue_ticket(session, tokens_repo.REACTIVATION)
+        log.info("login_deactivated", user_id=str(user_id))
+        raise AccountDeactivatedError(ticket, expires_at)
+    if status == "deletion_requested":
+        issued = None
+        async with tenant_session(sessions, _context(user_id)) as session:
+            deletion_at = await accounts_repo.own_deletion_at(session)
+            if deletion_at is not None and deletion_at > datetime.now(UTC):
+                issued = await _issue_ticket(session, tokens_repo.DELETION_CANCELLATION)
+        # Raised only once the ticket is committed.
+        if issued is not None and deletion_at is not None:
+            log.info("login_deletion_requested", user_id=str(user_id))
+            raise AccountDeletionRequestedError(*issued, deletion_at)
+    log.info("login_failed")
+    raise InvalidCredentialsError
 
 
 async def register(
@@ -186,14 +215,7 @@ async def login(
     if found is None or password_hash is None or not matches:
         log.info("login_failed")
         raise InvalidCredentialsError
-    if found.status == "deactivated":
-        # Only after the password is right, so a wrong one reveals nothing.
-        ticket, expires_at = await _issue_reactivation_ticket(sessions, found.user_id)
-        log.info("login_deactivated", user_id=str(found.user_id))
-        raise AccountDeactivatedError(ticket, expires_at)
-    if found.status != "active":
-        log.info("login_failed")
-        raise InvalidCredentialsError
+    await _refuse_inactive(sessions, found.user_id, found.status)
     new_hash = await work.hash(password) if needs_rehash(password_hash) else None
     async with tenant_session(sessions, _context(found.user_id)) as session:
         if new_hash is not None:
@@ -231,10 +253,8 @@ async def sign_in_with_provider(
         if user_id is not None:
             async with tenant_session(sessions, _context(user_id)) as session:
                 profile = await accounts_repo.own_profile(session)
-            if profile is not None and profile.status == "deactivated":
-                ticket, expires_at = await _issue_reactivation_ticket(sessions, user_id)
-                log.info("provider_login_deactivated", user_id=str(user_id))
-                raise AccountDeactivatedError(ticket, expires_at)
+            if profile is not None:
+                await _refuse_inactive(sessions, user_id, profile.status)
             async with tenant_session(sessions, _context(user_id)) as session:
                 signed_in, session_id = await _start_session(session, keys, client)
             log.info(
@@ -509,6 +529,44 @@ async def signed_in_recently(
     return await sessions_repo.signed_in_since(session, user.session_id, within_seconds)
 
 
+async def _end_every_sign_in(session: AsyncSession, profile: OwnProfile) -> None:
+    """Every access token already issued stops working, every session is revoked and
+    no reset link or ticket stays usable."""
+    await accounts_repo.set_token_version(session, profile.token_version + 1)
+    await sessions_repo.revoke_all(session, "deactivated")
+    for purpose in (
+        tokens_repo.PASSWORD_RESET,
+        tokens_repo.REACTIVATION,
+        tokens_repo.DELETION_CANCELLATION,
+    ):
+        await tokens_repo.retire_live(session, purpose)
+
+
+async def _closable_profile(session: AsyncSession) -> OwnProfile:
+    """The caller's own row, locked: active, and with nothing owed either way."""
+    await accounts_repo.lock_own_row(session)
+    profile = await accounts_repo.own_profile(session)
+    if profile is None:
+        raise NotAuthenticatedError
+    if profile.status != "active":
+        raise AccountNotActiveError
+    if await accounts_repo.has_open_balances(session):
+        raise OpenBalancesError
+    return profile
+
+
+def _closing_refused(error: DBAPIError) -> Exception | None:
+    """The database's own refusal to close an account (migrations 0052 and 0054)."""
+    message = db_message(error) or ""
+    if sqlstate(error) != "23514":
+        return None
+    if message.startswith("open_balances"):
+        return OpenBalancesError()
+    if message.startswith("last_owner"):
+        return OwnsActiveWorkspaceError()
+    return None
+
+
 async def deactivate(sessions: Sessions, user: AuthenticatedUser) -> None:
     """Deactivate the caller's own account: status ``deactivated``, every access token
     already issued stops working and every session (the current one too) is revoked.
@@ -519,47 +577,129 @@ async def deactivate(sessions: Sessions, user: AuthenticatedUser) -> None:
     created between the check and the write still refuses."""
     try:
         async with tenant_session(sessions, _context(user.user_id)) as session:
-            await accounts_repo.lock_own_row(session)
-            profile = await accounts_repo.own_profile(session)
-            if profile is None:
-                raise NotAuthenticatedError
-            if profile.status != "active":
-                raise AccountNotActiveError
-            if await accounts_repo.has_open_balances(session):
-                raise OpenBalancesError
+            profile = await _closable_profile(session)
             await accounts_repo.set_status(session, "deactivated")
-            await accounts_repo.set_token_version(session, profile.token_version + 1)
-            await sessions_repo.revoke_all(session, "deactivated")
-            await tokens_repo.retire_live(session, tokens_repo.PASSWORD_RESET)
-            await tokens_repo.retire_live(session, tokens_repo.REACTIVATION)
+            await _end_every_sign_in(session, profile)
     except DBAPIError as error:
-        if sqlstate(error) == "23514" and (db_message(error) or "").startswith("open_balances"):
-            raise OpenBalancesError from None
-        raise
+        refused = _closing_refused(error)
+        if refused is None:
+            raise
+        raise refused from None
     log.info("account_deactivated", user_id=str(user.user_id))
+
+
+def deletion_requested_email(to: str, deletion_at: datetime) -> EmailMessage:
+    """Fixed text and a date: no link, token or name the user typed."""
+    return EmailMessage(
+        to=to,
+        subject="Your QRZA account will be deleted",
+        body=(
+            "You asked for your QRZA account to be deleted.\n\n"
+            f"It will be deleted on {deletion_at.astimezone(UTC):%d %B %Y at %H:%M} UTC. Until"
+            " then you can keep it: sign in to QRZA and choose to cancel the deletion.\n\n"
+            "If you did not ask for this, sign in now, cancel the deletion and change your"
+            " password.\n"
+        ),
+    )
+
+
+async def request_deletion(sessions: Sessions, mailer: Mailer, user: AuthenticatedUser) -> datetime:
+    """Ask for the caller's own account to be deleted in 30 days; returns when. It
+    ends every sign-in like ``deactivate``; signing in before then only offers to
+    cancel (``cancel_deletion``). A mail says so; failing to queue it changes nothing.
+
+    ReauthenticationRequiredError without a sign-in on this session in the last five
+    minutes; OpenBalancesError and AccountNotActiveError as for ``deactivate``;
+    OwnsActiveWorkspaceError while they own an active organization workspace. A
+    refusal changes nothing."""
+    try:
+        async with tenant_session(sessions, _context(user.user_id)) as session:
+            if not await signed_in_recently(session, user, DELETION_REAUTH_SECONDS):
+                raise ReauthenticationRequiredError
+            profile = await _closable_profile(session)
+            if await accounts_repo.owns_active_organization(session):
+                raise OwnsActiveWorkspaceError
+            await accounts_repo.set_status(session, "deletion_requested")
+            await _end_every_sign_in(session, profile)
+            deletion_at = await accounts_repo.own_deletion_at(session)
+    except DBAPIError as error:
+        refused = _closing_refused(error)
+        if refused is None:
+            raise
+        raise refused from None
+    if deletion_at is None:  # pragma: no cover - the database stamps it with the status
+        raise AssertionError("a requested deletion has a date")
+    log.info("account_deletion_requested", user_id=str(user.user_id))
+    if profile.email is not None:
+        await verification.deliver(
+            mailer, deletion_requested_email(profile.email, deletion_at), "deletion_requested"
+        )
+    return deletion_at
+
+
+async def _redeem_ticket(
+    sessions: Sessions,
+    keys: SigningKeys,
+    *,
+    ticket: str,
+    purpose: tokens_repo.Purpose,
+    status: str,
+    client: ClientInfo,
+) -> SignedIn:
+    """Make an account of this status active again and start a session.
+    InvalidSingleUseTokenError for an unknown, used or expired ticket, one of another
+    purpose, or a user whose status has moved on."""
+    ticket_hash = tokens.single_use_token_hash(ticket)
+    if ticket_hash is None:
+        raise InvalidSingleUseTokenError
+    async with tenant_session(sessions, _context()) as session:
+        user_id = await tokens_repo.find_owner(session, ticket_hash, purpose)
+    if user_id is None:
+        raise InvalidSingleUseTokenError
+    async with tenant_session(sessions, _context(user_id)) as session:
+        await accounts_repo.lock_own_row(session)
+        if not await tokens_repo.redeem(session, ticket_hash, purpose):
+            raise InvalidSingleUseTokenError
+        profile = await accounts_repo.own_profile(session)
+        if profile is None or profile.status != status:
+            raise InvalidSingleUseTokenError
+        if status == "deletion_requested":
+            # Looked up before the lock: the 30 days may have ended since.
+            deletion_at = await accounts_repo.own_deletion_at(session)
+            if deletion_at is None or deletion_at <= datetime.now(UTC):
+                raise InvalidSingleUseTokenError
+        await accounts_repo.set_status(session, "active")
+        signed_in, session_id = await _start_session(session, keys, client)
+    log.info("account_restored", was=status, user_id=str(user_id), session_id=str(session_id))
+    return signed_in
 
 
 async def reactivate(
     sessions: Sessions, keys: SigningKeys, *, ticket: str, client: ClientInfo
 ) -> SignedIn:
     """Redeem a reactivation ticket: the account is active again and a new session
-    starts. InvalidSingleUseTokenError for an unknown, used or expired ticket, or
-    when the user is no longer deactivated."""
-    ticket_hash = tokens.single_use_token_hash(ticket)
-    if ticket_hash is None:
-        raise InvalidSingleUseTokenError
-    async with tenant_session(sessions, _context()) as session:
-        user_id = await tokens_repo.find_owner(session, ticket_hash, tokens_repo.REACTIVATION)
-    if user_id is None:
-        raise InvalidSingleUseTokenError
-    async with tenant_session(sessions, _context(user_id)) as session:
-        await accounts_repo.lock_own_row(session)
-        if not await tokens_repo.redeem(session, ticket_hash, tokens_repo.REACTIVATION):
-            raise InvalidSingleUseTokenError
-        profile = await accounts_repo.own_profile(session)
-        if profile is None or profile.status != "deactivated":
-            raise InvalidSingleUseTokenError
-        await accounts_repo.set_status(session, "active")
-        signed_in, session_id = await _start_session(session, keys, client)
-    log.info("account_reactivated", user_id=str(user_id), session_id=str(session_id))
-    return signed_in
+    starts. InvalidSingleUseTokenError when it cannot be redeemed."""
+    return await _redeem_ticket(
+        sessions,
+        keys,
+        ticket=ticket,
+        purpose=tokens_repo.REACTIVATION,
+        status="deactivated",
+        client=client,
+    )
+
+
+async def cancel_deletion(
+    sessions: Sessions, keys: SigningKeys, *, ticket: str, client: ClientInfo
+) -> SignedIn:
+    """Redeem a cancellation ticket within the 30 days: the account is active again,
+    otherwise unchanged, and a new session starts. InvalidSingleUseTokenError when it
+    cannot be redeemed."""
+    return await _redeem_ticket(
+        sessions,
+        keys,
+        ticket=ticket,
+        purpose=tokens_repo.DELETION_CANCELLATION,
+        status="deletion_requested",
+        client=client,
+    )

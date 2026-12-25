@@ -11,7 +11,10 @@ cached. Every failed sign-in or refresh gets the same response whatever the caus
 
 A deactivated account's correct password (or linked Google identity) gets 409
 ``account_deactivated`` with a ten-minute ``reactivation_ticket``; ``/reactivate``
-redeems it for a new session. A wrong password stays the generic 401.
+redeems it for a new session. An account whose deletion was requested gets 409
+``account_deletion_requested`` with a ``cancellation_ticket`` for
+``/cancel-deletion`` in the same way, until its 30 days are over (then 401). A
+wrong password stays the generic 401.
 
 Asking for a password reset answers 202 with no body before anything is looked
 up (the work runs after the response), so neither the answer nor its timing says
@@ -82,6 +85,7 @@ from qrza.modules.auth.api.schemas import (
     SINGLE_USE_TOKEN_PATTERN,
     AccountResponse,
     AuthorizationUrlResponse,
+    CancelDeletionRequest,
     ChangePasswordRequest,
     FinishWebLinkRequest,
     ForgotPasswordRequest,
@@ -103,6 +107,7 @@ from qrza.modules.auth.api.schemas import (
 )
 from qrza.modules.auth.domain.errors import (
     AccountDeactivatedError,
+    AccountDeletionRequestedError,
     AccountExistsLinkRequiredError,
     EmailTakenError,
     IdentityAlreadyLinkedError,
@@ -225,6 +230,20 @@ def _account_deactivated(error: AccountDeactivatedError) -> ApiError:
     )
 
 
+def _account_deletion_requested(error: AccountDeletionRequestedError) -> ApiError:
+    return ApiError(
+        409,
+        "account_deletion_requested",
+        "This account will be deleted. Confirm to cancel the deletion.",
+        extensions={
+            "cancellation_ticket": error.ticket,
+            "cancellation_expires_at": error.expires_at.isoformat(),
+            "deletion_at": error.deletion_at.isoformat(),
+        },
+        headers=NO_STORE,
+    )
+
+
 def _busy() -> ApiError:
     return ApiError(503, "service_unavailable", "Try again shortly.", headers={"Retry-After": "1"})
 
@@ -308,6 +327,8 @@ async def login(
     except AccountDeactivatedError as deactivated:
         # The password was right, so this is not a failed attempt.
         raise _account_deactivated(deactivated) from None
+    except AccountDeletionRequestedError as leaving:
+        raise _account_deletion_requested(leaving) from None
     except PasswordHashingBusyError:
         raise _busy() from None
     finally:
@@ -332,6 +353,28 @@ async def reactivate(
     await enforce(_redis(request), [RateRule("reactivate:ip", ip, LOGIN_PER_IP)])
     try:
         signed_in = await accounts.reactivate(sessions, keys, ticket=body.ticket, client=client)
+    except InvalidSingleUseTokenError:
+        raise _invalid_token() from None
+    response.headers.update(NO_STORE)
+    return _sign_in_response(signed_in)
+
+
+@router.post("/cancel-deletion", response_model=SignInResponse)
+async def cancel_deletion(
+    *,
+    body: CancelDeletionRequest,
+    request: Request,
+    response: Response,
+    sessions: Sessions,
+    keys: Keys,
+    client: Client,
+    ip: ClientIp,
+) -> SignInResponse:
+    await enforce(_redis(request), [RateRule("cancel_deletion:ip", ip, LOGIN_PER_IP)])
+    try:
+        signed_in = await accounts.cancel_deletion(
+            sessions, keys, ticket=body.ticket, client=client
+        )
     except InvalidSingleUseTokenError:
         raise _invalid_token() from None
     response.headers.update(NO_STORE)
@@ -378,6 +421,8 @@ async def _provider_sign_in(
         ) from None
     except AccountDeactivatedError as deactivated:
         raise _account_deactivated(deactivated) from None
+    except AccountDeletionRequestedError as leaving:
+        raise _account_deletion_requested(leaving) from None
     except ProviderEmailNotVerifiedError:
         raise ApiError(
             403, "email_not_verified", "The provider has not verified this email."

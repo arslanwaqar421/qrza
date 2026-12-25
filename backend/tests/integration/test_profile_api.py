@@ -409,15 +409,13 @@ async def test_the_app_cannot_set_other_statuses_or_reactivate_without_a_ticket(
 ) -> None:
     me = await api.person("Ayesha")
     sessions = api.app.state.session_factory
-    for status in ("deletion_requested", "anonymized"):
-        with pytest.raises(DBAPIError) as refused:
-            await run(
-                sessions,
-                "UPDATE users SET status = :status WHERE id = app.current_user_id()",
-                me.id,
-                status=status,
-            )
-        assert sqlstate(refused.value) == "42501"
+    with pytest.raises(DBAPIError) as refused:
+        await run(
+            sessions,
+            "UPDATE users SET status = 'anonymized' WHERE id = app.current_user_id()",
+            me.id,
+        )
+    assert sqlstate(refused.value) == "42501"
     assert (await api.call("POST", "/me/deactivate", me)).status_code == 202
     with pytest.raises(DBAPIError) as refused:
         await run(

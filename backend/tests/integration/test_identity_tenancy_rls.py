@@ -518,19 +518,15 @@ async def test_a_user_cannot_set_their_own_email(app_sessions: Sessions) -> None
         )
 
 
-@pytest.mark.parametrize("status", ["deletion_requested", "anonymized"])
-async def test_a_user_can_only_deactivate_or_reactivate_their_own_status(
-    app_sessions: Sessions, status: str
-) -> None:
-    """Only active <-> deactivated is writable, and back only with a ticket (0052)."""
+async def test_a_user_cannot_anonymize_themselves(app_sessions: Sessions) -> None:
+    """Only the erasing job does (0056)."""
     alice = await make_user(app_sessions)
-    with pytest.raises(DBAPIError, match="this status change is not allowed"):
+    with pytest.raises(DBAPIError, match="an account is anonymized only by its deletion"):
         await run(
             app_sessions,
-            "UPDATE users SET status = :status WHERE id = :id",
+            "UPDATE users SET status = 'anonymized' WHERE id = :id",
             user=alice,
             id=alice,
-            status=status,
         )
 
 

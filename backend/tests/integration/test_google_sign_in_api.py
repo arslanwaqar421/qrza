@@ -220,6 +220,28 @@ async def test_a_deactivated_account_gets_a_reactivation_ticket_from_google(
     assert "access_token" not in body
 
 
+async def test_an_account_being_deleted_gets_a_cancellation_ticket_from_google(
+    api: Api, seed: AsyncEngine
+) -> None:
+    subject = new_subject()
+    first = await api.sign_in(sub=subject, email=new_email())
+    async with seed.begin() as conn:
+        await conn.execute(
+            text("UPDATE qrza.users SET status = 'deletion_requested' WHERE id = :id"),
+            {"id": first.json()["user"]["id"]},
+        )
+    response = await api.sign_in(sub=subject)
+    assert response.status_code == 409
+    body = response.json()
+    assert body["code"] == "account_deletion_requested"
+    assert body["deletion_at"]
+    back = await api.http.post(
+        "/api/v1/auth/cancel-deletion", json={"ticket": body["cancellation_ticket"]}
+    )
+    assert back.status_code == 200, back.text
+    assert back.json()["user"]["id"] == first.json()["user"]["id"]
+
+
 async def test_only_configured_providers_answer(api: Api) -> None:
     nonce = await api.nonce()
     apple = await api.http.post("/api/v1/auth/oauth/apple", json={"id_token": "x", "nonce": nonce})

@@ -66,8 +66,8 @@ class AccountExistsLinkRequiredError(AuthError):
 
 
 class ReauthenticationRequiredError(AuthError):
-    """Linking or unlinking a provider without a sign-in on this session in the
-    last five minutes."""
+    """Linking or unlinking a provider, or asking for the account to be deleted,
+    without a sign-in on this session in the last five minutes."""
 
 
 class IdentityAlreadyLinkedError(AuthError):
@@ -96,9 +96,26 @@ class AccountDeactivatedError(AuthError):
         self.expires_at = expires_at
 
 
+class AccountDeletionRequestedError(AuthError):
+    """Correct credentials for an account waiting to be deleted. Carries the
+    single-use ticket (and when it expires) that cancels the deletion, and when the
+    deletion takes effect."""
+
+    def __init__(self, ticket: str, expires_at: datetime, deletion_at: datetime) -> None:
+        super().__init__("account deletion requested")
+        self.ticket = ticket
+        self.expires_at = expires_at
+        self.deletion_at = deletion_at
+
+
+class OwnsActiveWorkspaceError(AuthError):
+    """The user owns an active organization workspace, which would be left without
+    an Owner who can act."""
+
+
 class OpenBalancesError(AuthError):
     """The user still owes or is owed on an open debt, or has a pending settlement."""
 
 
 class AccountNotActiveError(AuthError):
-    """Deactivation of an account that is not active (e.g. deletion requested)."""
+    """Deactivating or deleting an account that is not active (any more)."""

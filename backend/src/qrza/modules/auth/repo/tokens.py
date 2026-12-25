@@ -19,22 +19,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.ids import uuid7
 
-Purpose = Literal["email_verification", "password_reset", "reactivation"]
+Purpose = Literal["email_verification", "password_reset", "reactivation", "deletion_cancellation"]
 EMAIL_VERIFICATION: Purpose = "email_verification"
 PASSWORD_RESET: Purpose = "password_reset"  # noqa: S105 - a purpose, not a secret
 REACTIVATION: Purpose = "reactivation"
+DELETION_CANCELLATION: Purpose = "deletion_cancellation"
+
+# Tickets belong to users who are not active, so each has its own lookup.
+_TICKET_OWNER: dict[Purpose, str] = {
+    REACTIVATION: "SELECT app.reactivation_ticket_owner(:hash)",
+    DELETION_CANCELLATION: "SELECT app.deletion_ticket_owner(:hash)",
+}
 
 
 async def find_owner(
     session: AsyncSession, token_hash: bytes, purpose: Purpose
 ) -> uuid.UUID | None:
     """The user a live token of this purpose belongs to, if any: an active user for
-    a verification or reset, a deactivated one for a reactivation ticket."""
-    if purpose == REACTIVATION:
+    a verification or reset, a deactivated one for a reactivation ticket, one whose
+    deletion can still be cancelled for a cancellation ticket."""
+    if purpose in _TICKET_OWNER:
         found: uuid.UUID | None = (
-            await session.execute(
-                text("SELECT app.reactivation_ticket_owner(:hash)"), {"hash": token_hash}
-            )
+            await session.execute(text(_TICKET_OWNER[purpose]), {"hash": token_hash})
         ).scalar_one_or_none()
         return found
     owner: uuid.UUID | None = (
