@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams } from "expo-router";
 import { useCallback, useState } from "react";
-import { Alert, StyleSheet, Text } from "react-native";
+import { Alert, Text } from "react-native";
 
 import { listMembers, type Member } from "../../../../api/members";
 import {
@@ -21,13 +21,14 @@ import { Choice } from "../../../../ui/Choice";
 import { Loadable } from "../../../../ui/Loadable";
 import { Notice } from "../../../../ui/Notice";
 import { Screen } from "../../../../ui/Screen";
-import { colors } from "../../../../ui/theme";
+import { makeStyles } from "../../../../ui/theme";
 
 // Not canOfferOwnership: an archived workspace's pending offer can still be cancelled.
 const ownsOrganization = (workspace: Workspace) =>
   workspace.type === "organization" && workspace.role === "owner";
 
 export default function Ownership() {
+  const styles = useStyles();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
   const { workspaceId = "" } = useLocalSearchParams<{ workspaceId: string }>();
@@ -150,7 +151,7 @@ export default function Ownership() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   text: { fontSize: 15, color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
-});
+}));

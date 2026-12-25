@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
-import { type AccessibilityState, Pressable, StyleSheet, Text, View } from "react-native";
+import { type AccessibilityState, Pressable, Text, View } from "react-native";
 
-import { colors, space } from "./theme";
+import { makeStyles, radius, space } from "./theme";
 
 type Props = {
   title: string;
@@ -29,6 +29,7 @@ export function Row({
   accessibilityLabel,
   accessibilityState,
 }: Props) {
+  const styles = useStyles();
   const body = (
     <>
       {leading}
@@ -69,7 +70,7 @@ export function Row({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   row: {
     minHeight: 56,
     flexDirection: "row",
@@ -77,7 +78,7 @@ const styles = StyleSheet.create({
     gap: space.md,
     paddingVertical: 12,
     paddingHorizontal: space.md,
-    borderRadius: 8,
+    borderRadius: radius.md,
     backgroundColor: colors.surface,
   },
   pressed: { opacity: 0.7 },
@@ -85,4 +86,4 @@ const styles = StyleSheet.create({
   title: { fontSize: 16, fontWeight: "600", color: colors.text },
   subtitle: { fontSize: 14, color: colors.muted },
   detail: { fontSize: 14, color: colors.muted },
-});
+}));

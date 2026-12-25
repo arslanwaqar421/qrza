@@ -1,6 +1,6 @@
 import { Stack, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, ActivityIndicator, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, ActivityIndicator, Alert, Text, View } from "react-native";
 
 import { resendVerification } from "../api/account";
 import { AbortedError, ApiError, messageFor, SignedOutError } from "../api/errors";
@@ -20,7 +20,7 @@ import { pendingLinks, useLinkToken } from "../links/pendingLinks";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { Screen } from "../ui/Screen";
-import { colors, space } from "../ui/theme";
+import { makeStyles, radius, space } from "../ui/theme";
 
 const INVALID = "This invitation is no longer valid. Ask the person who invited you for a new one.";
 
@@ -45,6 +45,7 @@ const WRONG_ACCOUNT = "invitation_email_mismatch";
  * forgotten once answered or refused.
  */
 export default function GroupInvite() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const token = useLinkToken("group-invite");
@@ -332,11 +333,11 @@ export default function GroupInvite() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
   body: { fontSize: 16, color: colors.text },
   strong: { fontWeight: "700" },
   muted: { fontSize: 15, color: colors.muted },
   box: { gap: space.xs },
-  card: { gap: space.xs, padding: space.md, borderRadius: 8, backgroundColor: colors.surface },
-});
+  card: { gap: space.xs, padding: space.md, borderRadius: radius.md, backgroundColor: colors.surface },
+}));

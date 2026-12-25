@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { messageFor } from "../../../../../api/errors";
 import {
@@ -20,9 +20,10 @@ import { Loadable } from "../../../../../ui/Loadable";
 import { Notice } from "../../../../../ui/Notice";
 import { Picture } from "../../../../../ui/Picture";
 import { Screen } from "../../../../../ui/Screen";
-import { colors, space } from "../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../ui/theme";
 
 export default function MemberScreen() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -159,8 +160,8 @@ export default function MemberScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   title: { fontSize: 22, fontWeight: "700", color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
   danger: { marginTop: space.lg },
-});
+}));

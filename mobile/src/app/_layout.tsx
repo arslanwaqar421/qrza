@@ -1,7 +1,14 @@
+import { Figtree_400Regular } from "@expo-google-fonts/figtree/400Regular";
+import { Figtree_500Medium } from "@expo-google-fonts/figtree/500Medium";
+import { Figtree_600SemiBold } from "@expo-google-fonts/figtree/600SemiBold";
+import { Figtree_700Bold } from "@expo-google-fonts/figtree/700Bold";
+import { Gabarito_500Medium } from "@expo-google-fonts/gabarito/500Medium";
+import { Gabarito_600SemiBold } from "@expo-google-fonts/gabarito/600SemiBold";
+import { useFonts } from "expo-font";
 import { Stack, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Text, View } from "react-native";
 
 import { session } from "../auth/session";
 import { useSession } from "../auth/useSession";
@@ -9,12 +16,22 @@ import { startExportCleanup } from "../exports/exportFile";
 import { pendingLinks } from "../links/pendingLinks";
 import { enablePush, startPush } from "../notifications/push";
 import { Button } from "../ui/Button";
-import { colors, space } from "../ui/theme";
+import { headerStyle, makeStyles, space, useColors } from "../ui/theme";
 
-const linkScreen = { headerShown: true, headerBackButtonDisplayMode: "minimal" } as const;
+const FONT_FILES = {
+  Figtree_400Regular,
+  Figtree_500Medium,
+  Figtree_600SemiBold,
+  Figtree_700Bold,
+  Gabarito_500Medium,
+  Gabarito_600SemiBold,
+};
 
 export default function RootLayout() {
+  const styles = useStyles();
+  const colors = useColors();
   const state = useSession();
+  const [fontsLoaded, fontsError] = useFonts(FONT_FILES);
   const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
@@ -45,7 +62,9 @@ export default function RootLayout() {
     }
   }
 
-  if (state.status === "loading") {
+  // Without the fonts (a file that can't be read) the app still opens, in the phone's own.
+  const waitingForFonts = !fontsLoaded && !fontsError;
+  if (state.status === "loading" || waitingForFonts) {
     return (
       <View style={styles.center}>
         <ActivityIndicator accessibilityLabel="Loading" />
@@ -65,9 +84,10 @@ export default function RootLayout() {
     );
   }
 
+  const linkScreen = { headerShown: true } as const;
   return (
     <>
-      <Stack screenOptions={{ headerShown: false }}>
+      <Stack screenOptions={{ ...headerStyle(colors), headerShown: false }}>
         <Stack.Protected guard={signedIn} redirectTo="sign-in">
           <Stack.Screen name="(app)" />
         </Stack.Protected>
@@ -87,7 +107,7 @@ export default function RootLayout() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   center: {
     flex: 1,
     alignItems: "stretch",
@@ -98,4 +118,4 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 22, fontWeight: "700", color: colors.text, textAlign: "center" },
   muted: { fontSize: 15, color: colors.muted, textAlign: "center" },
-});
+}));

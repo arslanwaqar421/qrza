@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Text, View } from "react-native";
 
 import { messageFor } from "../api/errors";
 import { Button } from "./Button";
 import { Notice } from "./Notice";
-import { colors, space } from "./theme";
+import { makeStyles, space } from "./theme";
 
 type Props = {
   loading: boolean;
@@ -19,6 +19,7 @@ type Props = {
  * A failed refetch keeps the content and shows the error with a retry above it.
  */
 export function Loadable({ loading, error, hasData, onRetry, children }: Props) {
+  const styles = useStyles();
   if (!hasData && loading) {
     return (
       <View style={styles.box}>
@@ -50,8 +51,8 @@ export function Loadable({ loading, error, hasData, onRetry, children }: Props) 
   return <>{children}</>;
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   box: { paddingVertical: space.lg, gap: space.md, alignItems: "stretch" },
   stale: { gap: space.xs, marginBottom: space.md },
   message: { fontSize: 15, color: colors.muted, textAlign: "center" },
-});
+}));

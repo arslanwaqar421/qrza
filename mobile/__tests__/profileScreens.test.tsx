@@ -4,6 +4,7 @@ import { ApiError } from "../src/api/errors";
 import type { RequestOptions } from "../src/api/http";
 import type { Profile } from "../src/api/types";
 import type { Workspace } from "../src/api/workspaces";
+import { emptyHome } from "./emptyHome";
 
 type Handler = (path: string, options: RequestOptions) => unknown;
 
@@ -192,7 +193,7 @@ describe("change password", () => {
 });
 
 describe("workspace switcher", () => {
-  it("lists workspaces with unread counts and the last one opened", async () => {
+  it("lists workspaces with the role and unread counts", async () => {
     mockApi.handler = (path, options) => {
       if (path === "/me/workspaces" && !options.method) {
         return {
@@ -203,12 +204,12 @@ describe("workspace switcher", () => {
           next_cursor: null,
         };
       }
-      if (path === "/notifications/unread-count") return { count: 0, more: false };
+      if (path === "/me/home") return emptyHome;
       throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
     };
-    await renderRouter("src/app", { initialUrl: "/" });
-    expect(await screen.findByText("PKR · 3 unread · Last opened")).toBeTruthy();
-    expect(screen.getByText("PKR · 99+ unread")).toBeTruthy();
+    await renderRouter("src/app", { initialUrl: "/groups" });
+    expect(await screen.findByText("Owner · 3 unread")).toBeTruthy();
+    expect(screen.getByText("Viewer · 99+ unread")).toBeTruthy();
   });
 
   it("remembers a workspace once it opens", async () => {
@@ -230,7 +231,7 @@ describe("workspace switcher", () => {
   it("keeps the welcome and says so when recording it fails", async () => {
     mockState.user.onboarding_completed_at = null;
     mockApi.handler = (path, options) => {
-      if (path === "/me/workspaces") return { data: [], next_cursor: null };
+      if (path === "/me/home") return emptyHome;
       if (path === "/notifications/unread-count") return { count: 0, more: false };
       if (path === "/me/onboarding/complete") throw new ApiError(503, "service_unavailable", null);
       throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
@@ -258,7 +259,7 @@ describe("workspace switcher", () => {
 describe("first run", () => {
   function serveHome() {
     mockApi.handler = (path, options) => {
-      if (path === "/me/workspaces") return { data: [], next_cursor: null };
+      if (path === "/me/home") return emptyHome;
       if (path === "/notifications/unread-count") return { count: 0, more: false };
       if (path === "/me/onboarding/complete" && options.method === "POST") return undefined;
       throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
@@ -283,7 +284,7 @@ describe("first run", () => {
     mockState.user.onboarding_completed_at = undefined;
     serveHome();
     await renderRouter("src/app", { initialUrl: "/" });
-    await screen.findByText(/No workspaces yet/);
+    await screen.findByText(/No groups yet/);
     expect(screen.queryByText("Welcome to QRZA")).toBeNull();
     expect(mockSession.refreshUser).toHaveBeenCalled();
   });

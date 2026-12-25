@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { ApiError, messageFor } from "../../../../../../../../api/errors";
 import {
@@ -37,7 +37,7 @@ import { Notice } from "../../../../../../../../ui/Notice";
 import { Row } from "../../../../../../../../ui/Row";
 import { Screen } from "../../../../../../../../ui/Screen";
 import { TextField } from "../../../../../../../../ui/TextField";
-import { colors, space } from "../../../../../../../../ui/theme";
+import { makeStyles, radius, space } from "../../../../../../../../ui/theme";
 
 /** What the split method took from this person, when it takes anything. */
 function splitInput(line: SplitLine, currency: string): string | undefined {
@@ -48,6 +48,7 @@ function splitInput(line: SplitLine, currency: string): string | undefined {
 }
 
 export default function ExpenseScreen() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -424,6 +425,7 @@ export default function ExpenseScreen() {
 }
 
 function ExpenseHeader({ expense }: { expense: Expense }) {
+  const styles = useStyles();
   return (
     <View style={styles.header}>
       <Text style={styles.title}>{expense.title}</Text>
@@ -439,7 +441,7 @@ function ExpenseHeader({ expense }: { expense: Expense }) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   header: { gap: space.xs },
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
   amount: { fontSize: 20, fontWeight: "600", color: colors.text },
@@ -453,8 +455,8 @@ const styles = StyleSheet.create({
     gap: 2,
     paddingVertical: 12,
     paddingHorizontal: space.md,
-    borderRadius: 8,
+    borderRadius: radius.md,
     backgroundColor: colors.surface,
   },
   revisionTitle: { fontSize: 16, fontWeight: "600", color: colors.text },
-});
+}));

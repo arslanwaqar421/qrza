@@ -1,6 +1,6 @@
 import { Stack } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Text, View } from "react-native";
 
 import { failedFields, messageFor, SignedOutError } from "../../api/errors";
 import { getProfile, LOCALE_OPTIONS, type ProfileChanges, updateProfile } from "../../api/profile";
@@ -16,7 +16,7 @@ import { Notice } from "../../ui/Notice";
 import { PictureEditor } from "../../ui/PictureEditor";
 import { Screen } from "../../ui/Screen";
 import { TextField } from "../../ui/TextField";
-import { colors, space } from "../../ui/theme";
+import { makeStyles, radius, space } from "../../ui/theme";
 
 /** The signed-in person's own profile: name, an unverified phone, and language. */
 export default function ProfileScreen() {
@@ -41,6 +41,7 @@ export default function ProfileScreen() {
 type Errors = { name?: string; phone?: string };
 
 function ProfileForm({ profile: loaded }: { profile: Profile }) {
+  const styles = useStyles();
   // What the API last said, so each save sends only what differs from it.
   const [profile, setProfile] = useState(loaded);
   const [name, setName] = useState(profile.display_name);
@@ -160,15 +161,15 @@ function ProfileForm({ profile: loaded }: { profile: Profile }) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   card: {
     gap: space.xs,
     padding: space.md,
-    borderRadius: 8,
+    borderRadius: radius.md,
     backgroundColor: colors.surface,
   },
   label: { fontSize: 14, fontWeight: "600", color: colors.text },
   value: { fontSize: 15, color: colors.text },
   muted: { fontSize: 13, color: colors.muted },
   ok: { fontSize: 14, color: colors.primary },
-});
+}));

@@ -1,7 +1,7 @@
 /** What the personal and group report screens share: the period picker and the rows. */
 
 import { type ReactNode, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Text, View } from "react-native";
 
 import type { ReportPeriod } from "../api/reports";
 import { formatDay } from "../data/dates";
@@ -15,13 +15,14 @@ import {
 import { Button } from "./Button";
 import { Choice } from "./Choice";
 import { TextField } from "./TextField";
-import { colors, space } from "./theme";
+import { makeStyles, radius, space } from "./theme";
 
 /**
  * The period picker with the report under it. The report is keyed by the
  * period, so a new period starts from nothing and never shows old figures.
  */
 export function ReportByPeriod({ report }: { report: (period: ReportPeriod) => ReactNode }) {
+  const styles = useStyles();
   const [choice, setChoice] = useState<PeriodChoice>("year");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -78,10 +79,12 @@ export function ReportByPeriod({ report }: { report: (period: ReportPeriod) => R
 
 /** The days the answer covers, as the server said them. */
 export function PeriodLine({ from, to }: { from: string; to: string }) {
+  const styles = useStyles();
   return <Text style={styles.muted}>{`${formatDay(from)} to ${formatDay(to)}`}</Text>;
 }
 
 export function Section({ title, children }: { title: string; children: ReactNode }) {
+  const styles = useStyles();
   return (
     <View style={styles.list}>
       <Text style={styles.heading} accessibilityRole="header">
@@ -102,6 +105,7 @@ export function ReportRow({
   lines: string[];
   label: string;
 }) {
+  const styles = useStyles();
   return (
     <View style={styles.row} accessible accessibilityLabel={label}>
       <Text style={styles.title}>{title}</Text>
@@ -112,6 +116,11 @@ export function ReportRow({
       ))}
     </View>
   );
+}
+
+/** A quiet line between a report's sections. */
+export function ReportNote({ children }: { children: ReactNode }) {
+  return <Text style={useStyles().muted}>{children}</Text>;
 }
 
 /**
@@ -126,7 +135,7 @@ export function shareText(net: string, currency: string, whose: "your" | "their"
   return `Paid ${amount} ${way === "owed" ? "more" : "less"} than ${whose} share`;
 }
 
-export const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   custom: { gap: space.xs },
   report: { gap: space.md },
   list: { gap: space.xs },
@@ -136,9 +145,9 @@ export const styles = StyleSheet.create({
     gap: 2,
     paddingVertical: 12,
     paddingHorizontal: space.md,
-    borderRadius: 8,
+    borderRadius: radius.md,
     backgroundColor: colors.surface,
   },
   title: { fontSize: 16, fontWeight: "600", color: colors.text },
   line: { fontSize: 14, color: colors.muted },
-});
+}));

@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { Image, StyleSheet, Text, View } from "react-native";
+import { Image, Text, View } from "react-native";
 
 import { getPicture } from "../api/pictures";
-import { colors } from "./theme";
+import { LOGO_PAPER, makeStyles } from "./theme";
 
 /** "Ayesha Khan" → "AK"; one word gives one letter. */
 export function initials(name: string | null | undefined): string {
@@ -18,6 +18,8 @@ type Props = {
   /** People are round; workspaces and groups are square. */
   kind: "person" | "workspace" | "group";
   size?: number;
+  /** The colours behind and of the initials, where people are told apart by colour. */
+  tone?: { fill: string; ink: string };
 };
 
 /**
@@ -25,7 +27,8 @@ type Props = {
  * when there is none, while it loads, or when it can't be loaded. It always
  * stands beside the name, so screen readers skip it.
  */
-export function Picture({ name, id, kind, size = 36 }: Props) {
+export function Picture({ name, id, kind, size = 36, tone }: Props) {
+  const styles = useStyles();
   const [loaded, setLoaded] = useState<{ id: string; uri: string } | null>(null);
 
   useEffect(() => {
@@ -47,7 +50,8 @@ export function Picture({ name, id, kind, size = 36 }: Props) {
     <View
       style={[
         styles.box,
-        { width: size, height: size, borderRadius: kind === "person" ? size / 2 : size / 5 },
+        { width: size, height: size, borderRadius: kind === "person" ? size / 2 : size / 3 },
+        tone ? { backgroundColor: tone.fill } : null,
       ]}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
@@ -63,7 +67,7 @@ export function Picture({ name, id, kind, size = 36 }: Props) {
           onError={() => setLoaded(null)}
         />
       ) : (
-        <Text style={[styles.initials, { fontSize: size * 0.4 }]} allowFontScaling={false}>
+        <Text style={[styles.initials, { fontSize: size * 0.36 }, tone ? { color: tone.ink } : null]} allowFontScaling={false}>
           {initials(name)}
         </Text>
       )}
@@ -71,14 +75,14 @@ export function Picture({ name, id, kind, size = 36 }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   box: {
     overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#e5e7eb",
+    backgroundColor: colors.surface,
   },
   image: { width: "100%", height: "100%" },
-  logo: { backgroundColor: colors.background },
-  initials: { fontWeight: "600", color: colors.text },
-});
+  logo: { backgroundColor: LOGO_PAPER.background },
+  initials: { fontSize: 14, fontWeight: "700", color: colors.text },
+}));

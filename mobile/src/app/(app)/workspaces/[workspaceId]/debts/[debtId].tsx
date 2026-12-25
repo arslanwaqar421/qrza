@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, AppState, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, AppState, Text, View } from "react-native";
 
 import { type DebtDetail, getDebt, writeOffDebt } from "../../../../../api/debts";
 import { AbortedError, ApiError, messageFor, SignedOutError } from "../../../../../api/errors";
@@ -25,7 +25,7 @@ import { Loadable } from "../../../../../ui/Loadable";
 import { Notice } from "../../../../../ui/Notice";
 import { Row } from "../../../../../ui/Row";
 import { Screen } from "../../../../../ui/Screen";
-import { colors, space } from "../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../ui/theme";
 
 /**
  * Refusals of a write-off after which the debt, the workspace and the group
@@ -63,6 +63,7 @@ function signedAmount(amount: string, currency: string): string {
  * payments against it. The workspace Owner can write it off from here.
  */
 export default function DebtScreen() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -311,11 +312,11 @@ export default function DebtScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   header: { gap: space.xs },
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
   heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
   muted: { fontSize: 15, color: colors.muted },
   list: { gap: space.xs },
   danger: { marginTop: space.lg, gap: space.xs },
-});
+}));

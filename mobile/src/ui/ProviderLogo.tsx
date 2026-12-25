@@ -1,6 +1,6 @@
-import { Image, type ImageSourcePropType, StyleSheet, Text, View } from "react-native";
+import { Image, type ImageSourcePropType, Text, View } from "react-native";
 
-import { colors } from "./theme";
+import { LOGO_PAPER, makeStyles } from "./theme";
 
 /** Where each came from is in assets/providers/SOURCES.md. */
 const LOGOS: Readonly<Record<string, ImageSourcePropType>> = {
@@ -46,6 +46,7 @@ function shortName(provider: { code: string; name: string }): string {
 
 /** A bank's or wallet's logo, or its short name where we have none. Its full name stands beside it. */
 export function ProviderLogo({ provider }: { provider: { code: string; name: string } }) {
+  const styles = useStyles();
   const logo = LOGOS[provider.code];
   return (
     <View
@@ -65,7 +66,7 @@ export function ProviderLogo({ provider }: { provider: { code: string; name: str
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   tile: {
     width: 64,
     height: 32,
@@ -75,8 +76,8 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     borderWidth: 1,
     borderColor: colors.border,
-    backgroundColor: "#ffffff",
+    backgroundColor: LOGO_PAPER.background,
   },
   image: { width: "100%", height: "100%" },
-  name: { fontSize: 12, fontWeight: "600", color: "#111827" },
-});
+  name: { fontSize: 12, fontWeight: "600", color: LOGO_PAPER.text },
+}));

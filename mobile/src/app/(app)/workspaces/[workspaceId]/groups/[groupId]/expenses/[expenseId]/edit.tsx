@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useState } from "react";
-import { StyleSheet, Text } from "react-native";
+import { Text } from "react-native";
 
 import { type Category, listCategories } from "../../../../../../../../api/categories";
 import { ApiError } from "../../../../../../../../api/errors";
@@ -25,7 +25,7 @@ import { ExpenseEditor } from "../../../../../../../../ui/ExpenseEditor";
 import { Loadable } from "../../../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../../../ui/Notice";
 import { Screen } from "../../../../../../../../ui/Screen";
-import { colors } from "../../../../../../../../ui/theme";
+import { makeStyles } from "../../../../../../../../ui/theme";
 
 /**
  * The categories to pick from: the workspace's own, and the expense's category
@@ -47,6 +47,7 @@ function categoryOptions(categories: Category[], expense: Expense): Category[] {
 }
 
 export default function EditExpense() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -187,6 +188,6 @@ export default function EditExpense() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   muted: { fontSize: 15, color: colors.muted },
-});
+}));

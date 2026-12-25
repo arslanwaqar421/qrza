@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { Alert, Text, View } from "react-native";
 
 import {
   acceptTransfer,
@@ -14,7 +14,7 @@ import { useQuery } from "../data/useQuery";
 import { useTransferAction } from "../data/useTransferAction";
 import { Button } from "./Button";
 import { Notice } from "./Notice";
-import { colors, space } from "./theme";
+import { makeStyles, radius, space } from "./theme";
 
 type Props = { workspace: Workspace; myId: string | null; onAccepted: () => void };
 
@@ -23,6 +23,7 @@ type Props = { workspace: Workspace; myId: string | null; onAccepted: () => void
  * or if it can't be read: it stays pending and shows on the next visit.
  */
 export function OwnershipOfferCard({ workspace, myId, onAccepted }: Props) {
+  const styles = useStyles();
   const load = useCallback(
     async (signal: AbortSignal) => ({ transfer: await getPendingTransfer(workspace.id, signal) }),
     [workspace.id],
@@ -75,13 +76,13 @@ export function OwnershipOfferCard({ workspace, myId, onAccepted }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   card: {
     gap: space.xs,
     padding: space.md,
-    borderRadius: 8,
+    borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.primary,
   },
   text: { fontSize: 15, color: colors.text },
-});
+}));

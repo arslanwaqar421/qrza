@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 
-import { colors, space } from "./theme";
+import { makeStyles, space } from "./theme";
 
 type Option<T extends string> = { value: T; label: string; leading?: ReactNode };
 
@@ -15,6 +15,7 @@ type Props<T extends string> = {
 
 /** Pick one of a few options, shown as chips. */
 export function Choice<T extends string>({ label, options, value, onChange, disabled }: Props<T>) {
+  const styles = useStyles();
   return (
     <View style={styles.field} accessibilityRole="radiogroup" accessibilityLabel={label}>
       <Text style={styles.label} accessible={false} importantForAccessibility="no">
@@ -45,10 +46,10 @@ export function Choice<T extends string>({ label, options, value, onChange, disa
   );
 }
 
-const styles = StyleSheet.create({
-  field: { gap: space.xs },
+const useStyles = makeStyles((colors) => ({
+  field: { gap: space.sm },
   label: { fontSize: 14, fontWeight: "600", color: colors.text },
-  chips: { flexDirection: "row", flexWrap: "wrap", gap: space.xs },
+  chips: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
   chip: {
     minHeight: 44,
     flexDirection: "row",
@@ -56,12 +57,12 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
     paddingHorizontal: 14,
-    borderRadius: 22,
+    borderRadius: 15,
     borderWidth: 1,
     borderColor: colors.border,
   },
-  selected: { backgroundColor: colors.primary, borderColor: colors.primary },
+  selected: { backgroundColor: colors.button, borderColor: colors.button },
   off: { opacity: 0.6 },
   chipText: { fontSize: 15, color: colors.text },
-  selectedText: { color: colors.onPrimary, fontWeight: "600" },
-});
+  selectedText: { color: colors.onButton, fontWeight: "600" },
+}));

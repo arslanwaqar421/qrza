@@ -1,9 +1,9 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { type DebtView, isPayable, listMyOpenDebts, myBalances } from "../../../../../api/debts";
-import { ApiError, messageFor } from "../../../../../api/errors";
+import { messageFor } from "../../../../../api/errors";
 import type { PersonRef } from "../../../../../api/expenses";
 import { listGroupNames } from "../../../../../api/groups";
 import {
@@ -19,7 +19,7 @@ import { getGroupWorkspace } from "../../../../../api/sharedGroups";
 import { useSession } from "../../../../../auth/useSession";
 import { formatMoment } from "../../../../../data/dates";
 import { direction, formatAmount } from "../../../../../data/money";
-import {
+import { confirmError,
   GROUP_ARCHIVED_PAYMENTS,
   netsFromDebts,
   netWithText,
@@ -34,7 +34,7 @@ import { Picture } from "../../../../../ui/Picture";
 import { Row } from "../../../../../ui/Row";
 import { Screen } from "../../../../../ui/Screen";
 import { TextField } from "../../../../../ui/TextField";
-import { colors, space } from "../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../ui/theme";
 
 const nameOf = (person: PersonRef) => person.display_name ?? "Former member";
 
@@ -50,8 +50,6 @@ function paymentLine(settlement: Settlement): string {
 }
 
 /** Confirming failed because the debt went down after the payment was recorded. */
-const EXCEEDS_ON_CONFIRM =
-  "The debt has gone down since this was recorded. Reject it and ask them to record it again.";
 
 /** A debt still to pay: open or partly paid, with something outstanding. */
 function stillOwed(debt: DebtView): boolean {
@@ -64,6 +62,7 @@ function stillOwed(debt: DebtView): boolean {
  * an answer.
  */
 export default function SettleUp() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -224,9 +223,7 @@ export default function SettleUp() {
           () => confirmSettlement(workspaceId, settlement.id),
           "Payment confirmed",
           (error) =>
-            error instanceof ApiError && error.code === "settlement_exceeds_outstanding"
-              ? EXCEEDS_ON_CONFIRM
-              : messageFor(error),
+            confirmError(error),
         ),
     );
   }
@@ -533,7 +530,7 @@ export default function SettleUp() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   header: { gap: space.xs },
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
   heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
@@ -542,4 +539,4 @@ const styles = StyleSheet.create({
   archived: { fontSize: 14, color: colors.danger },
   list: { gap: space.xs },
   item: { gap: space.xs },
-});
+}));

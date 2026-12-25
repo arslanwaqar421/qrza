@@ -1,6 +1,6 @@
 import { Link, Stack } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text } from "react-native";
+import { AccessibilityInfo, Text } from "react-native";
 
 import { forgotPassword } from "../api/account";
 import { messageFor } from "../api/errors";
@@ -9,13 +9,14 @@ import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { Screen } from "../ui/Screen";
 import { TextField } from "../ui/TextField";
-import { colors } from "../ui/theme";
+import { makeStyles } from "../ui/theme";
 
 /**
  * Ask for a password reset link by email. The answer is the same whether or
  * not an account uses the address, so the screen never says which.
  */
 export default function ForgotPassword() {
+  const styles = useStyles();
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | undefined>(undefined);
   const [notice, setNotice] = useState<string | null>(null);
@@ -86,7 +87,7 @@ export default function ForgotPassword() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
   body: { fontSize: 16, color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
@@ -98,4 +99,4 @@ const styles = StyleSheet.create({
     textAlign: "center",
     textAlignVertical: "center",
   },
-});
+}));

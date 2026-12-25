@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { ApiError, messageFor } from "../../../../../../api/errors";
 import { loadGroupWithWorkspace } from "../../../../../../api/groups";
@@ -26,7 +26,7 @@ import { Button } from "../../../../../../ui/Button";
 import { Loadable } from "../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../ui/Notice";
 import { Screen } from "../../../../../../ui/Screen";
-import { colors, space } from "../../../../../../ui/theme";
+import { makeStyles, radius, space } from "../../../../../../ui/theme";
 
 const ACTION_LABELS: Record<RecurringAction, string> = {
   pause: "Pause",
@@ -40,6 +40,7 @@ const STALE = new Set([403, 404, 409]);
 
 /** The group's recurring and scheduled expenses, with what can be done to each. */
 export default function GroupRecurring() {
+  const styles = useStyles();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
   const { workspaceId = "", groupId = "" } = useLocalSearchParams<{
@@ -195,10 +196,10 @@ export default function GroupRecurring() {
   );
 }
 
-const styles = StyleSheet.create({
-  item: { gap: space.xs, padding: space.md, borderRadius: 8, backgroundColor: colors.surface },
+const useStyles = makeStyles((colors) => ({
+  item: { gap: space.xs, padding: space.md, borderRadius: radius.md, backgroundColor: colors.surface },
   title: { fontSize: 16, fontWeight: "600", color: colors.text },
   text: { fontSize: 14, color: colors.text },
   muted: { fontSize: 14, color: colors.muted },
   error: { fontSize: 14, color: colors.danger },
-});
+}));

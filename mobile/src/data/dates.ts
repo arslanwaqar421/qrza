@@ -13,6 +13,32 @@ export function formatDay(day: string): string {
   return `${Number(match[3])} ${month} ${match[1]}`;
 }
 
+/** The device's local calendar day, as YYYY-MM-DD (not the UTC day). */
+export function localToday(now: Date = new Date()): string {
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${String(now.getFullYear()).padStart(4, "0")}-${month}-${day}`;
+}
+
+/** A YYYY-MM-DD day moved by whole days, counted on the calendar alone. */
+export function shiftDay(day: string, by: number): string {
+  const match = DAY.exec(day);
+  if (!match) return day;
+  const moved = new Date(0);
+  // setUTCFullYear, unlike Date.UTC, never reads a year below 100 as 19xx.
+  moved.setUTCFullYear(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + by);
+  const month = String(moved.getUTCMonth() + 1).padStart(2, "0");
+  const date = String(moved.getUTCDate()).padStart(2, "0");
+  return `${String(moved.getUTCFullYear()).padStart(4, "0")}-${month}-${date}`;
+}
+
+/** A calendar day as a list's heading: "Today", "Yesterday", then the date. */
+export function dayHeading(day: string, today: string): string {
+  if (day === today) return "Today";
+  if (day === shiftDay(today, -1)) return "Yesterday";
+  return formatDay(day);
+}
+
 /** How long ago a moment was: "just now", "5 min ago", "3 h ago", "2 d ago", then the date. */
 export function formatAgo(iso: string, now: number = Date.now()): string {
   const then = new Date(iso).getTime();

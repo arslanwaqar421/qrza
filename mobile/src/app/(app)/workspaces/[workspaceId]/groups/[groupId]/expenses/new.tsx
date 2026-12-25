@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useState } from "react";
-import { StyleSheet, Text } from "react-native";
+import { Text } from "react-native";
 
 import { listCategories } from "../../../../../../../api/categories";
 import { ApiError, NetworkError } from "../../../../../../../api/errors";
@@ -25,9 +25,10 @@ import { useQuery } from "../../../../../../../data/useQuery";
 import { ExpenseEditor } from "../../../../../../../ui/ExpenseEditor";
 import { Loadable } from "../../../../../../../ui/Loadable";
 import { Screen } from "../../../../../../../ui/Screen";
-import { colors } from "../../../../../../../ui/theme";
+import { makeStyles } from "../../../../../../../ui/theme";
 
 export default function NewExpense() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -157,6 +158,6 @@ export default function NewExpense() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   muted: { fontSize: 15, color: colors.muted },
-});
+}));

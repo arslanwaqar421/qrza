@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { messageFor } from "../../../../../../api/errors";
 import {
@@ -20,9 +20,10 @@ import { Notice } from "../../../../../../ui/Notice";
 import { PictureEditor } from "../../../../../../ui/PictureEditor";
 import { Screen } from "../../../../../../ui/Screen";
 import { TextField } from "../../../../../../ui/TextField";
-import { colors, space } from "../../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../../ui/theme";
 
 export default function GroupSettings() {
+  const styles = useStyles();
   const router = useRouter();
   const { workspaceId = "", groupId = "" } = useLocalSearchParams<{
     workspaceId: string;
@@ -182,7 +183,7 @@ export default function GroupSettings() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   muted: { fontSize: 15, color: colors.muted },
   danger: { marginTop: space.lg },
-});
+}));

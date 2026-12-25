@@ -7,6 +7,7 @@ import { canChange, whyCantAddExpense, whyCantEditExpense } from "../src/api/exp
 import { canInviteToGroup, type Group, listGroupNames } from "../src/api/groups";
 import type { RequestOptions } from "../src/api/http";
 import { getGroupWorkspace, type SharedGroup } from "../src/api/sharedGroups";
+import { emptyHome } from "./emptyHome";
 
 type Handler = (path: string, options: RequestOptions) => unknown;
 
@@ -96,6 +97,16 @@ function serveGuest(shared: SharedGroup[] = [trip], extra?: Handler) {
     switch (what) {
       case "GET /me/workspaces":
         return page([]);
+      case "GET /me/home":
+        return {
+          ...emptyHome,
+          groups: shared.map((group) => ({
+            ...group,
+            role: "external",
+            image_id: null,
+            last_activity_at: group.joined_at,
+          })),
+        };
       case "GET /me/shared-groups":
         return page(shared);
       case "GET /me/notifications/unread-count":
@@ -189,33 +200,33 @@ describe("what a guest is offered", () => {
   });
 });
 
-describe("home", () => {
+describe("the Groups tab", () => {
   it("lists the groups shared with the person and opens one", async () => {
     serveGuest();
-    await renderRouter("./src/app", { initialUrl: "/" });
+    await renderRouter("./src/app", { initialUrl: "/groups" });
     expect(await screen.findByText("Shared with you")).toBeOnTheScreen();
-    const row = screen.getByLabelText("Hunza trip, Shared by Ayesha, You owe PKR 500.00");
+    const row = screen.getByLabelText("Hunza trip, Shared by Ayesha, you owe PKR 500");
     await fireEvent.press(row);
     await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1"));
   });
 
   it("says nothing about sharing when nothing is shared", async () => {
     serveGuest([]);
-    await renderRouter("./src/app", { initialUrl: "/" });
+    await renderRouter("./src/app", { initialUrl: "/groups" });
     expect(await screen.findByText(/No workspaces yet/)).toBeOnTheScreen();
-    await waitFor(() => expect(asked()).toContain("GET /me/shared-groups"));
+    await waitFor(() => expect(asked()).toContain("GET /me/home"));
     expect(screen.queryByText("Shared with you")).toBeNull();
   });
 });
 
-describe("home when the API fails", () => {
+describe("the Groups tab when the API fails", () => {
   it("says it once, and trying again brings both lists back", async () => {
     let fail = true;
     serveGuest([trip], (path) => {
       if (fail && path.startsWith("/me/")) throw new ApiError(503, "service_unavailable", null);
       return undefined;
     });
-    await renderRouter("./src/app", { initialUrl: "/" });
+    await renderRouter("./src/app", { initialUrl: "/groups" });
     expect(await screen.findAllByRole("button", { name: "Try again" })).toHaveLength(1);
     fail = false;
     await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
@@ -258,7 +269,7 @@ describe("a guest's group", () => {
     expect(asked()).toContain("POST /workspaces/w1/groups/g1/leave");
   });
 
-  it("says beside the button why they can't leave yet", async () => {
+  it("says why they can't leave yet", async () => {
     serveGuest([trip], (path) => {
       if (path.endsWith("/leave")) throw new ApiError(409, "open_balances", null);
       return undefined;
@@ -269,16 +280,12 @@ describe("a guest's group", () => {
     await renderRouter("./src/app", { initialUrl: "/workspaces/w1/groups/g1" });
     await fireEvent.press(await screen.findByText("Leave group"));
     await screen.findByText(/Open balances have to be settled/);
-    const shown = JSON.stringify(screen.toJSON());
-    expect(shown.indexOf("Open balances have to be settled")).toBeGreaterThan(
-      shown.indexOf("No payments recorded"),
-    );
   });
 
   it("opens in place of the workspace, which a notification may point at", async () => {
     serveGuest();
     await renderRouter("./src/app", { initialUrl: "/" });
-    await screen.findByText("Shared with you");
+    await screen.findByText("Hunza trip");
     await act(async () => router.push("/workspaces/w1"));
     await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1"));
   });

@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { messageFor } from "../../../../api/errors";
 import {
@@ -32,11 +32,12 @@ import { Notice } from "../../../../ui/Notice";
 import { PictureEditor } from "../../../../ui/PictureEditor";
 import { Screen } from "../../../../ui/Screen";
 import { TextField } from "../../../../ui/TextField";
-import { colors, space } from "../../../../ui/theme";
+import { makeStyles, space } from "../../../../ui/theme";
 
 const CURRENCY_OPTIONS = CURRENCIES.map((code) => ({ value: code, label: code }));
 
 export default function WorkspaceSettings() {
+  const styles = useStyles();
   const router = useRouter();
   const { workspaceId = "" } = useLocalSearchParams<{ workspaceId: string }>();
   const load = useCallback((signal: AbortSignal) => getWorkspace(workspaceId, signal), [workspaceId]);
@@ -261,7 +262,7 @@ export default function WorkspaceSettings() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   muted: { fontSize: 15, color: colors.muted },
   danger: { marginTop: space.lg },
-});
+}));

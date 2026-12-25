@@ -4,6 +4,7 @@
  * without a screen. Money stays in whole minor units (BigInt) or decimal text.
  */
 
+import { ApiError, messageFor } from "../api/errors";
 import type { DebtDetail, DebtView, PersonNet } from "../api/debts";
 import { NOTE_MAX, type NewSettlement, type SettlementMethod } from "../api/settlements";
 import { currencyDecimals, formatMinor, parseMoney } from "./expenseForm";
@@ -103,6 +104,13 @@ export function checkPayment(
       note: cleanMultiline(form.note) || null,
     },
   };
+}
+
+/** Why saying a payment arrived was refused, in words. */
+export function confirmError(error: unknown): string {
+  return error instanceof ApiError && error.code === "settlement_exceeds_outstanding"
+    ? "The debt has gone down since this was recorded. Reject it and ask them to record it again."
+    : messageFor(error);
 }
 
 /** A rejection's optional note: the same rules as a payment's. */

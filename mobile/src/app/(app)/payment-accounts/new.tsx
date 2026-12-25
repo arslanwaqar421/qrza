@@ -1,6 +1,6 @@
 import { Stack, useRouter } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Text, View } from "react-native";
 
 import { messageFor } from "../../../api/errors";
 import {
@@ -20,7 +20,7 @@ import { Notice } from "../../../ui/Notice";
 import { ProviderLogo } from "../../../ui/ProviderLogo";
 import { Screen } from "../../../ui/Screen";
 import { TextField } from "../../../ui/TextField";
-import { space } from "../../../ui/theme";
+import { makeStyles, space } from "../../../ui/theme";
 
 function announce(message: string) {
   AccessibilityInfo.announceForAccessibility(message);
@@ -30,6 +30,7 @@ type Errors = { provider?: string; title?: string; number?: string; iban?: strin
 
 /** Add a bank account (by its IBAN) or a mobile wallet (by its number). */
 export default function AddPaymentAccount() {
+  const styles = useStyles();
   const router = useRouter();
   const query = useQuery(listProviders);
   const providers = query.data;
@@ -165,6 +166,6 @@ export default function AddPaymentAccount() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(() => ({
   form: { gap: space.md },
-});
+}));

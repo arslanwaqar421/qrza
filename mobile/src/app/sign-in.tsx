@@ -1,6 +1,6 @@
 import { Link } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text } from "react-native";
+import { AccessibilityInfo, Alert, Text } from "react-native";
 
 import { ApiError, messageFor } from "../api/errors";
 import { googleClientId, GoogleSignInError, signInWithGoogle } from "../auth/google";
@@ -11,7 +11,7 @@ import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { Screen } from "../ui/Screen";
 import { TextField } from "../ui/TextField";
-import { colors } from "../ui/theme";
+import { makeStyles } from "../ui/theme";
 
 const GOOGLE_FAILED = "Signing in with Google didn't work. Try again.";
 // The API's email_not_verified means something else elsewhere (answering an invitation).
@@ -29,6 +29,7 @@ function googleMessage(error: unknown): string {
 const RETURN_EXPIRED = "That took too long. Sign in again.";
 
 export default function SignIn() {
+  const styles = useStyles();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [errors, setErrors] = useState<{ email?: string; password?: string }>({});
@@ -210,7 +211,7 @@ export default function SignIn() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   title: { fontSize: 26, fontWeight: "700", color: colors.text },
   link: {
     minHeight: 44,
@@ -220,4 +221,4 @@ const styles = StyleSheet.create({
     textAlign: "center",
     textAlignVertical: "center",
   },
-});
+}));

@@ -7,7 +7,6 @@ import {
   Alert,
   Image,
   Modal,
-  StyleSheet,
   Text,
   View,
 } from "react-native";
@@ -31,7 +30,7 @@ import { useScreenFocus } from "../data/useScreenFocus";
 import { Button } from "./Button";
 import { Notice } from "./Notice";
 import { Row } from "./Row";
-import { colors, space } from "./theme";
+import { makeStyles, space } from "./theme";
 
 type Props = {
   workspaceId: string;
@@ -83,6 +82,7 @@ export function Attachments({
   nameOf,
   onChanged,
 }: Props) {
+  const styles = useStyles();
   const [choosing, setChoosing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState<UploadStage | null>(null);
@@ -330,6 +330,7 @@ function ImageViewer({
   label: string;
   onClose: () => void;
 }) {
+  const styles = useStyles();
   // Each attempt asks for a fresh link.
   const [attempt, setAttempt] = useState(0);
   const [url, setUrl] = useState<string | null>(null);
@@ -391,7 +392,7 @@ function ImageViewer({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   list: { gap: space.xs },
   heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
   muted: { fontSize: 15, color: colors.muted },
@@ -400,4 +401,4 @@ const styles = StyleSheet.create({
   stage: { flex: 1, justifyContent: "center", gap: space.md },
   image: { flex: 1 },
   spinner: { position: "absolute", alignSelf: "center" },
-});
+}));

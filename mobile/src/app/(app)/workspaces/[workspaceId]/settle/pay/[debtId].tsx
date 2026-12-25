@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Text, View } from "react-native";
 
 import { getDebt } from "../../../../../../api/debts";
 import { AbortedError, ApiError, messageFor, SignedOutError } from "../../../../../../api/errors";
@@ -39,7 +39,7 @@ import { ProviderLogo } from "../../../../../../ui/ProviderLogo";
 import { Row } from "../../../../../../ui/Row";
 import { Screen } from "../../../../../../ui/Screen";
 import { TextField } from "../../../../../../ui/TextField";
-import { colors, space } from "../../../../../../ui/theme";
+import { makeStyles, radius, space } from "../../../../../../ui/theme";
 
 const METHOD_OPTIONS = METHODS.map((value) => ({ value, label: METHOD_LABELS[value] }));
 
@@ -78,6 +78,7 @@ function resultText(settlement: Settlement): string {
 }
 
 export default function RecordPayment() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -314,6 +315,7 @@ function PayeeAccounts({
   userId: string;
   name: string;
 }) {
+  const styles = useStyles();
   const load = useCallback(
     (signal: AbortSignal) => listAccountsOf(workspaceId, userId, signal),
     [workspaceId, userId],
@@ -357,10 +359,10 @@ function PayeeAccounts({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   form: { gap: space.md },
   subtitle: { fontSize: 17, fontWeight: "600", color: colors.text },
-  account: { gap: space.xs, padding: space.md, borderRadius: 8, backgroundColor: colors.surface },
+  account: { gap: space.xs, padding: space.md, borderRadius: radius.md, backgroundColor: colors.surface },
   payee: { flexDirection: "row", alignItems: "center", gap: 12 },
   names: { flex: 1 },
   header: { gap: space.xs },
@@ -369,4 +371,4 @@ const styles = StyleSheet.create({
   muted: { fontSize: 15, color: colors.muted },
   error: { fontSize: 13, color: colors.danger },
   list: { gap: space.xs },
-});
+}));

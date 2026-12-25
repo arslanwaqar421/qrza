@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { AbortedError, messageFor } from "../../../../../../api/errors";
 import {
@@ -45,7 +45,7 @@ import { Notice } from "../../../../../../ui/Notice";
 import { Picture } from "../../../../../../ui/Picture";
 import { Row } from "../../../../../../ui/Row";
 import { Screen } from "../../../../../../ui/Screen";
-import { colors, space } from "../../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../../ui/theme";
 
 function balanceText(balance: Balance, currency: string): string {
   const way = direction(balance.net);
@@ -56,6 +56,7 @@ function balanceText(balance: Balance, currency: string): string {
 }
 
 export default function GroupHome() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -411,6 +412,7 @@ function GroupExpenses({
   /** Given only when the signed-in person can add an expense here. */
   onAdd?: () => void;
 }) {
+  const styles = useStyles();
   // How many rows "Load more" has brought in, so coming back to the screen
   // reloads them in one request (up to the API's largest page) instead of
   // dropping them.
@@ -541,6 +543,7 @@ function GroupPayments({
   groupId: string;
   myId: string | null;
 }) {
+  const styles = useStyles();
   const router = useRouter();
   const load = useCallback(
     (signal: AbortSignal) => listSettlementsPage(workspaceId, { group_id: groupId }, signal),
@@ -598,7 +601,7 @@ function GroupPayments({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   header: { gap: space.xs },
   name: { flexDirection: "row", alignItems: "center", gap: 12 },
   title: { flex: 1, fontSize: 24, fontWeight: "700", color: colors.text },
@@ -607,4 +610,4 @@ const styles = StyleSheet.create({
   archived: { fontSize: 14, color: colors.danger },
   list: { gap: space.xs },
   danger: { marginTop: space.lg, gap: space.xs },
-});
+}));

@@ -28,6 +28,7 @@ import {
   type Schedule,
   START_AHEAD_DAYS,
 } from "../api/recurring";
+import { localToday, shiftDay } from "./dates";
 import { formatAmount } from "./money";
 import { cleanMultiline, expenseNotesError, expenseTitleError } from "./textRules";
 
@@ -47,6 +48,8 @@ const HUNDRED_PERCENT = BigInt(100) * TEN ** BigInt(WEIGHT_DECIMALS);
 export const EARLIEST_DAY = "2000-01-01";
 
 export type Parsed = { value: bigint; error?: undefined } | { value?: undefined; error: string };
+
+export { localToday, shiftDay };
 
 /** Decimal places of a currency's minor unit: none for JPY, two for the others. */
 export function currencyDecimals(currency: string): number {
@@ -153,25 +156,6 @@ export function formatWeight(scaled: bigint): string {
 // ---------------------------------------------------------------- dates
 
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
-
-/** The device's local calendar day, as YYYY-MM-DD (not the UTC day). */
-export function localToday(now: Date = new Date()): string {
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return `${String(now.getFullYear()).padStart(4, "0")}-${month}-${day}`;
-}
-
-/** A YYYY-MM-DD day moved by whole days, counted on the calendar alone. */
-export function shiftDay(day: string, by: number): string {
-  const match = DAY.exec(day);
-  if (!match) return day;
-  const moved = new Date(0);
-  // setUTCFullYear, unlike Date.UTC, never reads a year below 100 as 19xx.
-  moved.setUTCFullYear(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + by);
-  const month = String(moved.getUTCMonth() + 1).padStart(2, "0");
-  const date = String(moved.getUTCDate()).padStart(2, "0");
-  return `${String(moved.getUTCFullYear()).padStart(4, "0")}-${month}-${date}`;
-}
 
 function daysIn(year: number, month: number): number {
   if (month === 2) {

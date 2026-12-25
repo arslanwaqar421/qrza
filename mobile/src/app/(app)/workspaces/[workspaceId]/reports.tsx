@@ -1,6 +1,5 @@
 import { Stack, useLocalSearchParams } from "expo-router";
 import { useCallback } from "react";
-import { Text } from "react-native";
 
 import {
   getPersonalReport,
@@ -15,10 +14,10 @@ import { Loadable } from "../../../../ui/Loadable";
 import {
   PeriodLine,
   ReportByPeriod,
+  ReportNote,
   ReportRow,
   Section,
   shareText,
-  styles,
 } from "../../../../ui/Report";
 import { Screen } from "../../../../ui/Screen";
 
@@ -105,7 +104,7 @@ function Figures({
     <>
       <PeriodLine from={report.from} to={report.to} />
       {report.by_month.length === 0 ? (
-        <Text style={styles.muted}>No expenses in this period.</Text>
+        <ReportNote>No expenses in this period.</ReportNote>
       ) : (
         <>
           <Section title="Totals">
@@ -150,9 +149,9 @@ function Figures({
         )}
       </Section>
       <Section title="Open now">
-        <Text style={styles.muted}>
+        <ReportNote>
           This is today&apos;s balance, not the period&apos;s.
-        </Text>
+        </ReportNote>
         {figure(
           "Owed to you",
           money(outstanding.owed_to_me),

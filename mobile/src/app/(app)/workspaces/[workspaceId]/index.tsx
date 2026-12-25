@@ -23,9 +23,10 @@ import { OwnershipOfferCard } from "../../../../ui/OwnershipOfferCard";
 import { Picture } from "../../../../ui/Picture";
 import { Row } from "../../../../ui/Row";
 import { Screen } from "../../../../ui/Screen";
-import { colors, space } from "../../../../ui/theme";
+import { makeStyles, space } from "../../../../ui/theme";
 
 export default function WorkspaceHome() {
+  const styles = useStyles();
   const router = useRouter();
   const { workspaceId = "" } = useLocalSearchParams<{ workspaceId: string }>();
   const loadWorkspace = useCallback(
@@ -269,6 +270,7 @@ function plural(count: number, one: string, many: string): string {
 
 /** What you're owed and owe across your groups, and payments waiting on a confirmation. */
 function Totals({ dashboard }: { dashboard: Dashboard }) {
+  const styles = useStyles();
   const { currency, outstanding, pending_to_confirm, pending_awaiting } = dashboard;
   return (
     <View style={styles.list}>
@@ -291,7 +293,7 @@ function Totals({ dashboard }: { dashboard: Dashboard }) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   header: { gap: space.xs },
   name: { flexDirection: "row", alignItems: "center", gap: 12 },
   title: { flex: 1, fontSize: 24, fontWeight: "700", color: colors.text },
@@ -309,4 +311,4 @@ const styles = StyleSheet.create({
   },
   summary: { fontSize: 15, color: colors.text },
   meta: { fontSize: 13, color: colors.muted },
-});
+}));

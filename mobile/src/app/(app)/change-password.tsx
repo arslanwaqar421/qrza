@@ -1,6 +1,6 @@
 import { Stack } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text } from "react-native";
+import { AccessibilityInfo, Text } from "react-native";
 
 import { ApiError, failedFields, messageFor, SignedOutError } from "../../api/errors";
 import { changePassword } from "../../api/profile";
@@ -9,7 +9,7 @@ import { Button } from "../../ui/Button";
 import { Notice } from "../../ui/Notice";
 import { Screen } from "../../ui/Screen";
 import { TextField } from "../../ui/TextField";
-import { colors } from "../../ui/theme";
+import { makeStyles } from "../../ui/theme";
 
 type Errors = { current?: string; password?: string; confirm?: string };
 
@@ -18,6 +18,7 @@ type Errors = { current?: string; password?: string; confirm?: string };
  * other device; this one stays signed in.
  */
 export default function ChangePassword() {
+  const styles = useStyles();
   const [current, setCurrent] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -136,8 +137,8 @@ export default function ChangePassword() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   title: { fontSize: 22, fontWeight: "700", color: colors.text },
   body: { fontSize: 15, color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
-});
+}));

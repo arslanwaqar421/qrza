@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import {
   canChangeComment,
@@ -22,7 +22,7 @@ import { Button } from "./Button";
 import { Notice } from "./Notice";
 import { TextField } from "./TextField";
 import { Picture } from "./Picture";
-import { colors, space } from "./theme";
+import { makeStyles, radius, space } from "./theme";
 
 type Props = {
   workspaceId: string;
@@ -48,6 +48,7 @@ export function ExpenseComments({
   myId,
   refreshToken,
 }: Props) {
+  const styles = useStyles();
   const expenseId = expense.id;
   const [items, setItems] = useState<Comment[]>([]);
   const [next, setNext] = useState<string | null>(null);
@@ -339,7 +340,7 @@ export function ExpenseComments({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   section: { gap: space.xs },
   heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
   muted: { fontSize: 15, color: colors.muted },
@@ -349,7 +350,7 @@ const styles = StyleSheet.create({
     gap: space.xs,
     paddingVertical: 12,
     paddingHorizontal: space.md,
-    borderRadius: 8,
+    borderRadius: radius.md,
     backgroundColor: colors.surface,
   },
   reply: { marginLeft: space.lg },
@@ -358,4 +359,4 @@ const styles = StyleSheet.create({
   body: { fontSize: 15, color: colors.text },
   actions: { gap: space.xs },
   composer: { gap: space.xs, marginTop: space.xs },
-});
+}));

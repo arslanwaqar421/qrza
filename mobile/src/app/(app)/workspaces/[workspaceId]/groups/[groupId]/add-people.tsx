@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { ApiError, messageFor } from "../../../../../../api/errors";
 import {
@@ -23,9 +23,10 @@ import { Picture } from "../../../../../../ui/Picture";
 import { Row } from "../../../../../../ui/Row";
 import { Screen } from "../../../../../../ui/Screen";
 import { TextField } from "../../../../../../ui/TextField";
-import { colors, space } from "../../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../../ui/theme";
 
 export default function AddPeople() {
+  const styles = useStyles();
   const { workspaceId = "", groupId = "" } = useLocalSearchParams<{
     workspaceId: string;
     groupId: string;
@@ -178,6 +179,7 @@ function InviteByEmail({
   groupId: string;
   groupName: string;
 }) {
+  const styles = useStyles();
   const load = useCallback(
     (signal: AbortSignal) => listPendingGroupInvitations(workspaceId, groupId, signal),
     [workspaceId, groupId],
@@ -309,8 +311,8 @@ function whyNot(workspace: GroupWorkspace, group: Group): string {
   return "Only the group's managers can add people.";
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
   muted: { fontSize: 15, color: colors.muted },
   list: { gap: space.xs },
-});
+}));

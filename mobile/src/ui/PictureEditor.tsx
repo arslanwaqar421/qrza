@@ -1,7 +1,7 @@
 /** A picture shown large, with buttons to choose another or remove it. Saves as soon as one is picked. */
 
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Text, View } from "react-native";
 
 import { AbortedError, messageFor, SignedOutError } from "../api/errors";
 import {
@@ -17,7 +17,7 @@ import { useScreenFocus } from "../data/useScreenFocus";
 import { Button } from "./Button";
 import { Notice } from "./Notice";
 import { Picture } from "./Picture";
-import { colors, space } from "./theme";
+import { makeStyles, space } from "./theme";
 
 type Props = {
   target: PictureTarget;
@@ -34,6 +34,7 @@ const REFUSED = "This image couldn't be accepted. Try another one.";
 const STILL_CHECKING = "The image is still being checked. Try again in a moment.";
 
 export function PictureEditor({ target, name, id, noun, hint, onChanged }: Props) {
+  const styles = useStyles();
   const [choosing, setChoosing] = useState(false);
   const [busy, setBusy] = useState<"saving" | "removing" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -181,9 +182,9 @@ export function PictureEditor({ target, name, id, noun, hint, onChanged }: Props
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   box: { gap: space.xs },
   row: { flexDirection: "row", alignItems: "center", gap: space.md },
   actions: { flex: 1, gap: space.xs },
   hint: { fontSize: 13, color: colors.muted },
-});
+}));

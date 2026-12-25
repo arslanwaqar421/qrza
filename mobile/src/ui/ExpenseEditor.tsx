@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Text, View } from "react-native";
 
 import type { Category } from "../api/categories";
 import { AbortedError, messageFor } from "../api/errors";
@@ -31,7 +31,7 @@ import { Choice } from "./Choice";
 import { Notice } from "./Notice";
 import { Row } from "./Row";
 import { TextField } from "./TextField";
-import { colors, space } from "./theme";
+import { makeStyles, space } from "./theme";
 
 const PAYER_MODES = [
   { value: "me", label: "I paid" },
@@ -110,6 +110,7 @@ export function ExpenseEditor({
   onSchedule,
   onSaveError,
 }: Props) {
+  const styles = useStyles();
   const [attempted, setAttempted] = useState(false);
   const [checking, setChecking] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -461,6 +462,7 @@ export function ExpenseEditor({
 }
 
 function FieldError({ message }: { message?: string }) {
+  const styles = useStyles();
   if (!message) return null;
   return (
     <Text style={styles.error} accessibilityLiveRegion="polite">
@@ -469,11 +471,11 @@ function FieldError({ message }: { message?: string }) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   form: { gap: space.md },
   heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
   muted: { fontSize: 15, color: colors.muted },
   error: { fontSize: 13, color: colors.danger },
   person: { gap: space.xs },
   list: { gap: space.xs },
-});
+}));
