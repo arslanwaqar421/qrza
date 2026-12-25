@@ -148,6 +148,12 @@ export default function Account() {
         disabled={busy !== null}
         onPress={confirmDeactivate}
       />
+      <Button
+        title="Delete account"
+        variant="danger"
+        disabled={busy !== null}
+        onPress={() => router.push("/delete-account")}
+      />
     </Screen>
   );
 }

@@ -207,6 +207,18 @@ export class Session {
     await this.begin(response);
   }
 
+  /**
+   * Redeem the ticket that cancels a requested deletion (`POST
+   * /auth/cancel-deletion`) and sign in, as `reactivate` does.
+   */
+  async cancelDeletion(ticket: string): Promise<void> {
+    const response = await this.http<SignInResponse>("/auth/cancel-deletion", {
+      method: "POST",
+      body: { ticket },
+    });
+    await this.begin(response);
+  }
+
   /** A single-use nonce for a provider sign-in (`POST /auth/oauth/nonce`). */
   async oauthNonce(): Promise<string> {
     const response = await this.http<{ nonce?: unknown }>("/auth/oauth/nonce", {
@@ -351,16 +363,7 @@ export class Session {
    * session had already ended).
    */
   async signOutEverywhere(): Promise<void> {
-    const generation = this.generation;
-    await this.authorized<void>("/auth/logout-all", { method: "POST" });
-    if (generation === this.generation) {
-      // Every sign-in has ended already, and the API removed their devices.
-      const finishes = this.startSignOutTasks();
-      await this.finishSignOutTasks(finishes, null, {
-        superseded: () => this.generation !== generation,
-      });
-      await this.endLocally();
-    }
+    await this.close<void>("/auth/logout-all");
   }
 
   /**
@@ -369,8 +372,23 @@ export class Session {
    * ends here only once it confirms; any failure keeps the session and throws.
    */
   async deactivate(): Promise<void> {
+    await this.close<void>("/me/deactivate");
+  }
+
+  /**
+   * Ask for the signed-in person's account to be deleted (`POST
+   * /me/deletion-request`); the session ends as in `deactivate`. Returns when
+   * the account will be deleted.
+   */
+  async requestDeletion(): Promise<string> {
+    const answer = await this.close<{ deletion_at: string }>("/me/deletion-request");
+    return answer.deletion_at;
+  }
+
+  /** A call after which the API has already ended every sign-in. */
+  private async close<T>(path: string): Promise<T> {
     const generation = this.generation;
-    await this.authorized<void>("/me/deactivate", { method: "POST" });
+    const answer = await this.authorized<T>(path, { method: "POST" });
     if (generation === this.generation) {
       const finishes = this.startSignOutTasks();
       await this.finishSignOutTasks(finishes, null, {
@@ -378,6 +396,7 @@ export class Session {
       });
       await this.endLocally();
     }
+    return answer;
   }
 
   private async endThenRevoke(path: string): Promise<void> {

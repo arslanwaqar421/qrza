@@ -6,6 +6,7 @@ import { ApiError, messageFor } from "../api/errors";
 import { googleClientId, GoogleSignInError, signInWithGoogle } from "../auth/google";
 import { session } from "../auth/session";
 import { EMAIL_MAX, emailError, normaliseEmail, SIGN_IN_PASSWORD_MAX } from "../auth/validation";
+import { formatMoment } from "../data/dates";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { Screen } from "../ui/Screen";
@@ -25,7 +26,7 @@ function googleMessage(error: unknown): string {
   return messageFor(error);
 }
 
-const REACTIVATE_EXPIRED = "That took too long. Sign in again.";
+const RETURN_EXPIRED = "That took too long. Sign in again.";
 
 export default function SignIn() {
   const [email, setEmail] = useState("");
@@ -38,20 +39,48 @@ export default function SignIn() {
   // Set at once, unlike state, so a second tap or Enter can't send twice.
   const inFlight = useRef(false);
 
-  /** Ask whether to bring a deactivated account back; the ticket lives only in this call. */
-  function offerReactivation(ticket: string) {
-    Alert.alert(
-      "Reactivate your account?",
-      "Your account is deactivated. Reactivate it to sign in.",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Reactivate", onPress: () => void reactivate(ticket) },
-      ],
-      { cancelable: true },
-    );
+  /**
+   * Whether the person left QRZA and can come back: ask them, for a deactivated
+   * account or one waiting to be deleted. The ticket lives only in this call.
+   */
+  function offerReturn(error: unknown): boolean {
+    if (!(error instanceof ApiError)) return false;
+    const { reactivationTicket, cancellation } = error;
+    if (reactivationTicket !== null) {
+      Alert.alert(
+        "Reactivate your account?",
+        "Your account is deactivated. Reactivate it to sign in.",
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Reactivate",
+            onPress: () => void comeBack(() => session.reactivate(reactivationTicket)),
+          },
+        ],
+        { cancelable: true },
+      );
+      return true;
+    }
+    if (cancellation !== null) {
+      const when = cancellation.deletionAt ? ` on ${formatMoment(cancellation.deletionAt)}` : "";
+      Alert.alert(
+        "Keep your account?",
+        `Your account will be deleted${when}. Cancel the deletion to sign in.`,
+        [
+          { text: "Not now", style: "cancel" },
+          {
+            text: "Cancel deletion",
+            onPress: () => void comeBack(() => session.cancelDeletion(cancellation.ticket)),
+          },
+        ],
+        { cancelable: true },
+      );
+      return true;
+    }
+    return false;
   }
 
-  async function reactivate(ticket: string) {
+  async function comeBack(redeem: () => Promise<void>) {
     if (inFlight.current) return;
     inFlight.current = true;
     setNotice(null);
@@ -59,11 +88,11 @@ export default function SignIn() {
     let signedIn = false;
     try {
       // The router moves to the app once the session is signed in.
-      await session.reactivate(ticket);
+      await redeem();
       signedIn = true;
     } catch (error) {
       const expired = error instanceof ApiError && error.code === "token_invalid";
-      const message = expired ? REACTIVATE_EXPIRED : messageFor(error);
+      const message = expired ? RETURN_EXPIRED : messageFor(error);
       if (expired) setPassword("");
       setNotice(message);
       AccessibilityInfo.announceForAccessibility(message);
@@ -96,10 +125,8 @@ export default function SignIn() {
       await session.signIn(normaliseEmail(email), password);
       signedIn = true;
     } catch (error) {
-      if (error instanceof ApiError && error.reactivationTicket) {
+      if (offerReturn(error)) {
         setBusy(false);
-        inFlight.current = false;
-        offerReactivation(error.reactivationTicket);
         return;
       }
       const message = messageFor(error);
@@ -122,10 +149,7 @@ export default function SignIn() {
       // The router moves to the app once the session is signed in.
       signedIn = (await signInWithGoogle()) === "signedIn";
     } catch (error) {
-      if (error instanceof ApiError && error.reactivationTicket) {
-        offerReactivation(error.reactivationTicket);
-        return;
-      }
+      if (offerReturn(error)) return;
       const message = googleMessage(error);
       setNotice(message);
       AccessibilityInfo.announceForAccessibility(message);

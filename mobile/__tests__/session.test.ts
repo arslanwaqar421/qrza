@@ -463,6 +463,43 @@ describe("Session", () => {
     expect(store.value).toBe("refresh-1");
   });
 
+  it("ends the session once a deletion is accepted, with no logout call, and says when", async () => {
+    const { session, store, calls } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      return { deletion_at: "2027-01-24T10:00:00Z" };
+    });
+    const ended = jest.fn();
+    session.onSignOut(ended);
+    await session.signIn("a@example.com", "pw");
+    await expect(session.requestDeletion()).resolves.toBe("2027-01-24T10:00:00Z");
+    expect(calls.map((call) => call.path)).toEqual(["/auth/login", "/me/deletion-request"]);
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect(session.getState()).toEqual({ status: "signedOut" });
+    expect(store.value).toBeNull();
+  });
+
+  it("keeps the session when a deletion is refused", async () => {
+    const { session, store } = setup(({ path }) => {
+      if (path === "/auth/login") return { ...tokens(1), user };
+      throw new ApiError(409, "last_owner", null);
+    });
+    await session.signIn("a@example.com", "pw");
+    await expect(session.requestDeletion()).rejects.toMatchObject({ code: "last_owner" });
+    expect(session.getState()).toEqual({ status: "signedIn", user });
+    expect(store.value).toBe("refresh-1");
+  });
+
+  it("signs in with a cancellation ticket", async () => {
+    const { session, store, calls } = setup(() => ({ ...tokens(1), user }));
+    await session.cancelDeletion("ticket-456");
+    expect(calls[0]).toEqual({
+      path: "/auth/cancel-deletion",
+      options: { method: "POST", body: { ticket: "ticket-456" } },
+    });
+    expect(session.getState()).toEqual({ status: "signedIn", user });
+    expect(store.value).toBe("refresh-1");
+  });
+
   it("signs in with a reactivation ticket", async () => {
     const { session, store, calls } = setup(() => ({ ...tokens(1), user }));
     await session.reactivate("ticket-123");

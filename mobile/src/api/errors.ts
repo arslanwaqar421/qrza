@@ -5,6 +5,9 @@
 
 export type FieldError = { pointer: string; message: string };
 
+/** What a 409 `account_deletion_requested` carries: how to cancel, and until when. */
+export type Cancellation = { ticket: string; deletionAt: string | null };
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -15,6 +18,8 @@ export class ApiError extends Error {
    * never logged or stored.
    */
   readonly reactivationTicket: string | null;
+  /** The same for a 409 `account_deletion_requested`: a single-use ticket, only in memory. */
+  readonly cancellation: Cancellation | null;
 
   constructor(
     status: number,
@@ -23,6 +28,7 @@ export class ApiError extends Error {
     fieldErrors: FieldError[] = [],
     requestId: string | null = null,
     reactivationTicket: string | null = null,
+    cancellation: Cancellation | null = null,
   ) {
     super(detail ?? code);
     this.name = "ApiError";
@@ -31,6 +37,7 @@ export class ApiError extends Error {
     this.fieldErrors = fieldErrors;
     this.requestId = requestId;
     this.reactivationTicket = reactivationTicket;
+    this.cancellation = cancellation;
   }
 }
 
@@ -129,6 +136,11 @@ const MESSAGES = new Map<string, string>(
     idempotency_key_reused:
       "A payment from this screen was already saved. Check Settle up before recording another.",
     account_deactivated: "This account is deactivated.",
+    account_deletion_requested: "This account is going to be deleted.",
+    member_has_open_balances:
+      "Settle all your balances and pending payments first, in every workspace.",
+    last_owner: "You still own a workspace. Hand it over to someone else or archive it first.",
+    user_deactivated: "Someone here has a deactivated account, so they can't be added.",
     token_invalid: "This link is invalid or has expired. Ask for a new one.",
     email_not_verified: "Verify your email address first, then answer the invitation.",
     invitation_email_mismatch:

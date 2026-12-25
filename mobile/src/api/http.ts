@@ -151,5 +151,12 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     problem.code === "account_deactivated" && typeof problem.reactivation_ticket === "string"
       ? problem.reactivation_ticket
       : null,
+    problem.code === "account_deletion_requested" &&
+      typeof problem.cancellation_ticket === "string"
+      ? {
+          ticket: problem.cancellation_ticket,
+          deletionAt: typeof problem.deletion_at === "string" ? problem.deletion_at : null,
+        }
+      : null,
   );
 }
