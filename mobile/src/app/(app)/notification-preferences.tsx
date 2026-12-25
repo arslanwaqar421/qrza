@@ -13,7 +13,7 @@ import { Button } from "../../ui/Button";
 import { Loadable } from "../../ui/Loadable";
 import { Notice } from "../../ui/Notice";
 import { Screen } from "../../ui/Screen";
-import { makeStyles, radius, space } from "../../ui/theme";
+import { KNOB, makeStyles, space, useColors } from "../../ui/theme";
 
 const NAMES: Record<string, string> = {
   expense_added: "Expense added",
@@ -38,6 +38,8 @@ function nameOf(category: string): string {
 }
 
 /** Which notification types reach this person by push and by email. */
+const CHANNELS = ["push", "email"] as const;
+
 export default function NotificationPreferencesScreen() {
   const query = useQuery(getNotificationPreferences);
   const loaded = query.data;
@@ -123,30 +125,38 @@ function PreferencesForm({ loaded }: { loaded: NotificationPreference[] }) {
           Notification settings saved
         </Text>
       ) : null}
-      {draft.map((row) => {
-        const name = nameOf(row.category);
-        const locked = row.mandatory || busy;
-        return (
-          <View key={row.category} style={styles.card}>
-            <Text style={styles.name}>{name}</Text>
-            {row.mandatory ? <Text style={styles.muted}>Always on</Text> : null}
-            <ChannelSwitch
-              label="Push"
-              name={name}
-              value={row.mandatory ? true : row.channels.push}
-              disabled={locked}
-              onChange={(value) => toggle(row.category, "push", value)}
-            />
-            <ChannelSwitch
-              label="Email"
-              name={name}
-              value={row.mandatory ? true : row.channels.email}
-              disabled={locked}
-              onChange={(value) => toggle(row.category, "email", value)}
-            />
-          </View>
-        );
-      })}
+      <View>
+        {/* Each switch says its own name and channel. */}
+        <View
+          style={styles.columns}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
+          <Text style={styles.column}>Push</Text>
+          <Text style={styles.column}>Email</Text>
+        </View>
+        {draft.map((row) => {
+          const name = nameOf(row.category);
+          const locked = row.mandatory || busy;
+          return (
+            <View key={row.category} style={styles.row}>
+              <View style={styles.names}>
+                <Text style={styles.name}>{name}</Text>
+                {row.mandatory ? <Text style={styles.muted}>Always on</Text> : null}
+              </View>
+              {CHANNELS.map((channel) => (
+                <ChannelSwitch
+                  key={channel}
+                  label={`${name}, ${channel}`}
+                  value={row.mandatory ? true : row.channels[channel]}
+                  disabled={locked}
+                  onChange={(value) => toggle(row.category, channel, value)}
+                />
+              ))}
+            </View>
+          );
+        })}
+      </View>
       <Button
         title="Save"
         onPress={() => void save()}
@@ -157,23 +167,29 @@ function PreferencesForm({ loaded }: { loaded: NotificationPreference[] }) {
   );
 }
 
-function ChannelSwitch(props: {
+function ChannelSwitch({
+  label,
+  value,
+  disabled,
+  onChange,
+}: {
   label: string;
-  name: string;
   value: boolean;
   disabled: boolean;
   onChange: (value: boolean) => void;
 }) {
   const styles = useStyles();
-  const { label, name, value, disabled, onChange } = props;
+  const colors = useColors();
   return (
-    <View style={styles.row}>
-      <Text style={styles.label}>{label}</Text>
+    <View style={styles.switch}>
       <Switch
         value={value}
         disabled={disabled}
         onValueChange={onChange}
-        accessibilityLabel={`${name}, ${label.toLowerCase()}`}
+        trackColor={{ false: colors.border, true: colors.button }}
+        ios_backgroundColor={colors.border}
+        thumbColor={KNOB}
+        accessibilityLabel={label}
         accessibilityState={{ checked: value, disabled }}
       />
     </View>
@@ -181,15 +197,19 @@ function ChannelSwitch(props: {
 }
 
 const useStyles = makeStyles((colors) => ({
-  card: {
-    gap: space.xs,
-    padding: space.md,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
+  columns: { flexDirection: "row", justifyContent: "flex-end", paddingBottom: space.xs },
+  column: { width: 64, fontSize: 14, fontWeight: "600", textAlign: "center", color: colors.muted },
+  row: {
+    minHeight: 58,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: space.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
   },
+  names: { flex: 1, gap: 2 },
   name: { fontSize: 16, fontWeight: "600", color: colors.text },
-  row: { minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  label: { fontSize: 15, color: colors.text },
-  muted: { fontSize: 13, color: colors.muted },
-  ok: { fontSize: 14, color: colors.primary },
+  switch: { width: 64, alignItems: "center" },
+  muted: { fontSize: 14, color: colors.muted },
+  ok: { fontSize: 15, color: colors.primary },
 }));

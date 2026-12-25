@@ -123,11 +123,12 @@ export default function SignUp() {
 }
 
 const useStyles = makeStyles((colors) => ({
-  title: { fontSize: 26, fontWeight: "700", color: colors.text },
+  title: { fontSize: 32, fontWeight: "700", color: colors.text, marginTop: 40, marginBottom: 8 },
   link: {
     minHeight: 44,
     paddingVertical: 12,
     fontSize: 15,
+    fontWeight: "600",
     color: colors.primary,
     textAlign: "center",
     textAlignVertical: "center",

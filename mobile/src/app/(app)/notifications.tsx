@@ -18,6 +18,7 @@ import { Button } from "../../ui/Button";
 import { Loadable } from "../../ui/Loadable";
 import { Notice } from "../../ui/Notice";
 import { Row } from "../../ui/Row";
+import { TextButton } from "../../ui/TextButton";
 import { Screen } from "../../ui/Screen";
 import { makeStyles, radius, space } from "../../ui/theme";
 
@@ -183,15 +184,14 @@ export default function Notifications() {
           <Text style={styles.muted}>No notifications yet.</Text>
         ) : null}
         {anyUnread ? (
-          <Button
+          <TextButton
             title="Mark all as read"
-            variant="secondary"
             onPress={() => void readAll()}
             busy={busy === "all"}
             disabled={busy !== null}
           />
         ) : null}
-        <View style={styles.list}>
+        <View>
           {items.map((item) => {
             const unread = isUnread(item);
             return (
@@ -199,7 +199,8 @@ export default function Notifications() {
                 key={item.id}
                 title={item.title}
                 subtitle={`${item.body} · ${formatMoment(item.created_at)}`}
-                detail={unread ? "New" : undefined}
+                dot={unread}
+                acts
                 onPress={() => open(item)}
                 accessibilityLabel={`${unread ? "Unread. " : ""}${item.title}. ${item.body}. ${formatMoment(item.created_at)}`}
               />
@@ -224,5 +225,4 @@ const useStyles = makeStyles((colors) => ({
   card: { gap: space.xs, padding: space.md, borderRadius: radius.md, backgroundColor: colors.surface },
   body: { fontSize: 15, color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
-  list: { gap: space.xs },
 }));

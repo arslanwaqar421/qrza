@@ -20,9 +20,10 @@ import { Loadable } from "../../../ui/Loadable";
 import { Notice } from "../../../ui/Notice";
 import { RevealNumber } from "../../../ui/RevealNumber";
 import { ProviderLogo } from "../../../ui/ProviderLogo";
+import { TextButton } from "../../../ui/TextButton";
 import { Screen } from "../../../ui/Screen";
 import { TextField } from "../../../ui/TextField";
-import { makeStyles, radius, space } from "../../../ui/theme";
+import { makeStyles, space } from "../../../ui/theme";
 
 function announce(message: string) {
   AccessibilityInfo.announceForAccessibility(message);
@@ -130,23 +131,24 @@ function AccountCard({ account, onChanged }: { account: PaymentAccount; onChange
       ) : null}
       {active && !editing ? (
         <View style={styles.actions}>
-          <Button
-            title={`Edit ${name}`}
-            variant="secondary"
+          <TextButton
+            title="Edit"
+            accessibilityLabel={`Edit ${name}`}
             onPress={() => setEditing(true)}
             disabled={busy}
           />
           {!account.is_default ? (
-            <Button
-              title={`Make ${name} the default`}
-              variant="secondary"
+            <TextButton
+              title="Make default"
+              accessibilityLabel={`Make ${name} the default`}
               onPress={() => void run(() => setDefaultAccount(account.id), `${name} is the default`)}
               busy={busy}
             />
           ) : null}
-          <Button
-            title={`Deactivate ${name}`}
-            variant="danger"
+          <TextButton
+            title="Deactivate"
+            accessibilityLabel={`Deactivate ${name}`}
+            danger
             onPress={confirmDeactivate}
             disabled={busy}
           />
@@ -238,11 +240,16 @@ function EditAccount({
 }
 
 const useStyles = makeStyles((colors) => ({
-  card: { gap: space.xs, padding: space.md, borderRadius: radius.md, backgroundColor: colors.surface },
+  card: {
+    gap: space.xs,
+    paddingVertical: space.md,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
   account: { flexDirection: "row", alignItems: "center", gap: 12 },
   names: { flex: 1 },
   title: { fontSize: 17, fontWeight: "600", color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
-  actions: { gap: space.xs },
+  actions: { flexDirection: "row", flexWrap: "wrap", columnGap: space.lg },
   box: { gap: space.xs },
 }));

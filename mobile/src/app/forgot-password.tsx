@@ -95,6 +95,7 @@ const useStyles = makeStyles((colors) => ({
     minHeight: 44,
     paddingVertical: 12,
     fontSize: 15,
+    fontWeight: "600",
     color: colors.primary,
     textAlign: "center",
     textAlignVertical: "center",

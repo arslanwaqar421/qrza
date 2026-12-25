@@ -6,19 +6,30 @@ import { deactivateAccount } from "../../../api/account";
 import { ApiError, messageFor, SignedOutError } from "../../../api/errors";
 import { session } from "../../../auth/session";
 import { useSession } from "../../../auth/useSession";
-import { Button } from "../../../ui/Button";
 import { Heading } from "../../../ui/Heading";
+import type { IconName } from "../../../ui/Icon";
 import { Notice } from "../../../ui/Notice";
 import { Picture } from "../../../ui/Picture";
+import { Row } from "../../../ui/Row";
 import { Screen } from "../../../ui/Screen";
-import { makeStyles, radius, space } from "../../../ui/theme";
+import { makeStyles, space, useColors } from "../../../ui/theme";
 
 const OPEN_BALANCES =
   "You still have open balances. Settle them first, then deactivate your account.";
 const EVERYWHERE_FAILED = "Couldn't sign out your other devices. Check your connection and try again.";
 
+const SCREENS = [
+  { title: "Edit profile", icon: "person", href: "/profile" },
+  { title: "Payment accounts", icon: "wallet", href: "/payment-accounts" },
+  { title: "Notification settings", icon: "bell", href: "/notification-preferences" },
+  { title: "Change password", icon: "lock", href: "/change-password" },
+  { title: "Google sign-in", icon: "link", href: "/google-sign-in" },
+  { title: "Signed-in devices", icon: "phone", href: "/devices" },
+] as const satisfies readonly { title: string; icon: IconName; href: string }[];
+
 export default function Account() {
   const styles = useStyles();
+  const colors = useColors();
   const router = useRouter();
   const state = useSession();
   const [busy, setBusy] = useState<"signOut" | "everywhere" | "deactivate" | null>(null);
@@ -86,94 +97,76 @@ export default function Account() {
   return (
     <Screen tab>
       <Heading>You</Heading>
-      <View style={styles.card}>
-        <Picture name={user.display_name} id={user.avatar_id} kind="person" size={56} />
-        <View style={styles.who}>
+      <View style={styles.who}>
+        <Picture
+          name={user.display_name}
+          id={user.avatar_id}
+          kind="person"
+          size={64}
+          tone={colors.people[0]}
+        />
+        <View style={styles.names}>
           <Text style={styles.name}>{user.display_name}</Text>
           {user.email ? <Text style={styles.muted}>{user.email}</Text> : null}
         </View>
       </View>
       <Notice message={notice} />
-      <Button
-        title="Edit profile"
-        variant="secondary"
-        disabled={busy !== null}
-        onPress={() => router.push("/profile")}
-      />
-      <Button
-        title="Payment accounts"
-        variant="secondary"
-        disabled={busy !== null}
-        onPress={() => router.push("/payment-accounts")}
-      />
-      <Button
-        title="Notification settings"
-        variant="secondary"
-        disabled={busy !== null}
-        onPress={() => router.push("/notification-preferences")}
-      />
-      <Button
-        title="Change password"
-        variant="secondary"
-        disabled={busy !== null}
-        onPress={() => router.push("/change-password")}
-      />
-      <Button
-        title="Google sign-in"
-        variant="secondary"
-        disabled={busy !== null}
-        onPress={() => router.push("/google-sign-in")}
-      />
-      <Button
-        title="Signed-in devices"
-        variant="secondary"
-        disabled={busy !== null}
-        onPress={() => router.push("/devices")}
-      />
-      <Button
-        title="Sign out"
-        variant="secondary"
-        busy={busy === "signOut"}
-        disabled={busy !== null}
-        onPress={() => {
-          setBusy("signOut");
-          void session.signOut();
-        }}
-      />
-      <Button
-        title="Sign out everywhere"
-        variant="danger"
-        busy={busy === "everywhere"}
-        disabled={busy !== null}
-        onPress={confirmEverywhere}
-      />
-      <Button
-        title="Deactivate account"
-        variant="danger"
-        busy={busy === "deactivate"}
-        disabled={busy !== null}
-        onPress={confirmDeactivate}
-      />
-      <Button
-        title="Delete account"
-        variant="danger"
-        disabled={busy !== null}
-        onPress={() => router.push("/delete-account")}
-      />
+      <View>
+        {SCREENS.map(({ title, icon, href }) => (
+          <Row
+            key={title}
+            title={title}
+            icon={icon}
+            disabled={busy !== null}
+            onPress={() => router.push(href)}
+          />
+        ))}
+      </View>
+      <View>
+        <Row
+          title="Sign out"
+          icon="leave"
+          acts
+          busy={busy === "signOut"}
+          disabled={busy !== null}
+          onPress={() => {
+            setBusy("signOut");
+            void session.signOut();
+          }}
+        />
+        <Row
+          title="Sign out everywhere"
+          icon="leave"
+          acts
+          danger
+          busy={busy === "everywhere"}
+          disabled={busy !== null}
+          onPress={confirmEverywhere}
+        />
+        <Row
+          title="Deactivate account"
+          icon="pause"
+          acts
+          danger
+          busy={busy === "deactivate"}
+          disabled={busy !== null}
+          onPress={confirmDeactivate}
+        />
+        <Row
+          title="Delete account"
+          icon="trash"
+          danger
+          disabled={busy !== null}
+          onPress={() => router.push("/delete-account")}
+        />
+      </View>
     </Screen>
   );
 }
 
 const useStyles = makeStyles((colors) => ({
-  card: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.md,
-    padding: space.md,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-  },
-  who: { flex: 1, gap: space.xs },
-  name: { fontSize: 18, fontWeight: "600", color: colors.text },
-  muted: { fontSize: 14, color: colors.muted },
+  who: { flexDirection: "row", alignItems: "center", gap: space.md },
+  names: { flex: 1, gap: 2 },
+  name: { fontSize: 20, fontWeight: "700", color: colors.text },
+  muted: { fontSize: 15, color: colors.muted },
 }));

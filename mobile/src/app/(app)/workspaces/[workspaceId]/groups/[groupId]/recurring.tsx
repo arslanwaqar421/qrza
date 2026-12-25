@@ -22,11 +22,11 @@ import { useSession } from "../../../../../../auth/useSession";
 import { formatDay } from "../../../../../../data/dates";
 import { formatAmount } from "../../../../../../data/money";
 import { useQuery } from "../../../../../../data/useQuery";
-import { Button } from "../../../../../../ui/Button";
 import { Loadable } from "../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../ui/Notice";
+import { TextButton } from "../../../../../../ui/TextButton";
 import { Screen } from "../../../../../../ui/Screen";
-import { makeStyles, radius, space } from "../../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../../ui/theme";
 
 const ACTION_LABELS: Record<RecurringAction, string> = {
   pause: "Pause",
@@ -142,7 +142,12 @@ export default function GroupRecurring() {
       >
         <Notice message={notice} />
         {data && data.items.length === 0 ? (
-          <Text style={styles.muted}>No recurring or scheduled expenses yet.</Text>
+          <>
+            <Text style={styles.text}>No recurring or scheduled expenses yet.</Text>
+            <Text style={styles.muted}>
+              To make one, add an expense and choose Repeat under More.
+            </Text>
+          </>
         ) : null}
         {data?.items.map((item) => {
           const ended = item.status === "ended";
@@ -156,10 +161,12 @@ export default function GroupRecurring() {
           );
           return (
             <View key={item.id} style={styles.item}>
-              <Text style={styles.title}>{item.template.title}</Text>
-              <Text style={styles.text}>
-                {formatAmount(item.template.amount.amount, item.template.amount.currency)}
-              </Text>
+              <View style={styles.first}>
+                <Text style={styles.title}>{item.template.title}</Text>
+                <Text style={styles.amount}>
+                  {formatAmount(item.template.amount.amount, item.template.amount.currency)}
+                </Text>
+              </View>
               <Text style={styles.text}>{scheduleText(item.rule, item.interval)}</Text>
               {!ended && item.next_occurrence ? (
                 <Text style={styles.text}>{`Next: ${formatDay(item.next_occurrence)}`}</Text>
@@ -177,17 +184,21 @@ export default function GroupRecurring() {
               {item.last_error_code ? (
                 <Text style={styles.error}>{recurringFailureText(item.last_error_code)}</Text>
               ) : null}
-              {actions.map((action) => (
-                <Button
-                  key={action}
-                  title={ACTION_LABELS[action]}
-                  variant={action === "delete" ? "danger" : "secondary"}
-                  accessibilityLabel={`${ACTION_LABELS[action]} ${item.template.title}`}
-                  onPress={() => act(item, action)}
-                  busy={busy === `${item.id}:${action}`}
-                  disabled={busy !== null || query.loading}
-                />
-              ))}
+              {actions.length > 0 ? (
+                <View style={styles.actions}>
+                  {actions.map((action) => (
+                    <TextButton
+                      key={action}
+                      title={ACTION_LABELS[action]}
+                      danger={action === "delete"}
+                      accessibilityLabel={`${ACTION_LABELS[action]} ${item.template.title}`}
+                      onPress={() => act(item, action)}
+                      busy={busy === `${item.id}:${action}`}
+                      disabled={busy !== null || query.loading}
+                    />
+                  ))}
+                </View>
+              ) : null}
             </View>
           );
         })}
@@ -197,9 +208,17 @@ export default function GroupRecurring() {
 }
 
 const useStyles = makeStyles((colors) => ({
-  item: { gap: space.xs, padding: space.md, borderRadius: radius.md, backgroundColor: colors.surface },
-  title: { fontSize: 16, fontWeight: "600", color: colors.text },
-  text: { fontSize: 14, color: colors.text },
-  muted: { fontSize: 14, color: colors.muted },
+  item: {
+    gap: 2,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  first: { flexDirection: "row", gap: 12, marginBottom: 2 },
+  title: { flex: 1, fontSize: 17, fontWeight: "600", color: colors.text },
+  amount: { fontSize: 17, fontWeight: "700", color: colors.text, fontVariant: ["tabular-nums"] },
+  actions: { flexDirection: "row", flexWrap: "wrap", columnGap: space.lg },
+  text: { fontSize: 15, color: colors.text },
+  muted: { fontSize: 15, color: colors.muted },
   error: { fontSize: 14, color: colors.danger },
 }));

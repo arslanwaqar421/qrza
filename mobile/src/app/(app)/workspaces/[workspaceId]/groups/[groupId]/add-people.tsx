@@ -121,7 +121,7 @@ export default function AddPeople() {
                       : "Everyone in the workspace is already in this group."}
                   </Text>
                 ) : (
-                  <View style={styles.list}>
+                  <View>
                     {data.candidates.map((member) => {
                       const done = added.has(member.id);
                       return (
@@ -287,13 +287,14 @@ function InviteByEmail({
           <Text style={styles.heading} accessibilityRole="header">
             Waiting for an answer
           </Text>
-          <View style={styles.list}>
+          <View>
             {pending.data.map((invitation) => (
               <Row
                 key={invitation.id}
                 title={invitation.email}
                 subtitle={`Until ${formatMoment(invitation.expires_at)}`}
                 detail={busy === invitation.id ? "Withdrawing…" : "Withdraw"}
+                acts
                 onPress={busy === null ? () => confirmRevoke(invitation) : undefined}
                 accessibilityHint="Withdraws the invitation"
               />
@@ -312,7 +313,6 @@ function whyNot(workspace: GroupWorkspace, group: Group): string {
 }
 
 const useStyles = makeStyles((colors) => ({
-  heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
+  heading: { fontSize: 20, fontWeight: "700", color: colors.text, marginTop: space.md },
   muted: { fontSize: 15, color: colors.muted },
-  list: { gap: space.xs },
 }));
