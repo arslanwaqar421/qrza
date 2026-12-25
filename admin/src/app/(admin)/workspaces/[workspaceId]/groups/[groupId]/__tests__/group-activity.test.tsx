@@ -43,12 +43,12 @@ describe("group activity", () => {
     });
     renderWith();
     expect(await screen.findByText("Dinner was added")).toBeTruthy();
-    expect(screen.getByText(/Ayesha ·/)).toBeTruthy();
-    expect(screen.getByText(/A former member ·/)).toBeTruthy();
+    expect(screen.getByText(/^Ayesha,/)).toBeTruthy();
+    expect(screen.getByText(/^A former member,/)).toBeTruthy();
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Older" }));
     expect(await screen.findByText("Group created")).toBeTruthy();
-    expect(screen.getByText(/QRZA ·/)).toBeTruthy();
+    expect(screen.getByText(/^QRZA,/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Older" }) as HTMLButtonElement).disabled).toBe(true);
     await user.click(screen.getByRole("button", { name: "Newer" }));
     await waitFor(() => expect(calls.filter((c) => c.key.endsWith("limit=50"))).toHaveLength(2));

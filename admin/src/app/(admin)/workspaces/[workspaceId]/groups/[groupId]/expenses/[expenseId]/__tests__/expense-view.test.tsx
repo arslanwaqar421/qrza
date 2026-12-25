@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
 import { group, GROUP_ID } from "@/lib/client/__tests__/group-fixture";
+import { dialogs } from "@/lib/client/dialogs";
 import { GroupContext } from "@/lib/client/group";
 import type { Attachment, Expense, Group, Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
@@ -166,7 +167,7 @@ describe("expense view", () => {
   });
 
   it("reverses with the reason and the ETag it was read at", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     let reversed = false;
     const calls = stubFetch({
       ...routes(),
@@ -188,7 +189,7 @@ describe("expense view", () => {
   });
 
   it("asks for a reason when only spaces were typed, without calling the API", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const confirm = vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     const calls = stubFetch(routes());
     render(wrap(<ExpenseView />));
     const user = userEvent.setup();
@@ -307,9 +308,8 @@ describe("receipts", () => {
     expect(link.getAttribute("href")).toBe(`/api/files/${WORKSPACE_ID}/${FILE_A}`);
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toContain("noopener");
-    expect(screen.getByText("340 KB")).toBeTruthy();
-    expect(screen.getByText("2.1 MB")).toBeTruthy();
-    expect(await screen.findByText("· added by Sana", { exact: false })).toBeTruthy();
+    expect(screen.getByText(/^340 KB, added by/)).toBeTruthy();
+    expect(await screen.findByText("2.1 MB, added by Sana")).toBeTruthy();
   });
 
   it("passes oversight=true on in oversight views, and offers no changes there", async () => {
@@ -445,7 +445,7 @@ describe("receipts", () => {
   });
 
   it("removes a receipt after confirmation and takes it off the list", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const confirm = vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     let removed = false;
     const calls = stubFetch({
       ...routes(),
@@ -465,7 +465,7 @@ describe("receipts", () => {
   });
 
   it("does nothing when the confirmation is declined", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(false);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(false);
     const calls = stubFetch(routes(expense({ attachments: [receipt(FILE_A, "me")] })));
     render(wrap(<ExpenseView />));
     await userEvent.setup().click(await screen.findByRole("button", { name: "Remove receipt 1" }));

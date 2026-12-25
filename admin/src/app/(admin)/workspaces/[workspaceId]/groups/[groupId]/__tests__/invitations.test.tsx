@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
 import { group, GROUP_ID } from "@/lib/client/__tests__/group-fixture";
+import { dialogs } from "@/lib/client/dialogs";
 import { GroupContext } from "@/lib/client/group";
 import type { Group, GroupInvitation, Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
@@ -64,7 +65,7 @@ describe("group invitations", () => {
   });
 
   it("revokes only a pending invitation, after confirming", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     const calls = stubFetch({
       [LIST]: () => Response.json({ data: INVITATIONS, next_cursor: null }),
       [`DELETE ${BASE}/i1`]: () => new Response(null, { status: 204 }),
@@ -124,7 +125,7 @@ describe("group invitations", () => {
   });
 
   it("reads the list again after a refused revoke", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     let items = INVITATIONS;
     stubFetch({
       [LIST]: () => Response.json({ data: items, next_cursor: null }),

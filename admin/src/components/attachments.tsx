@@ -24,7 +24,7 @@ function Thumbnail({ src, label }: { src: string; label: string }) {
         loading="lazy"
         width={96}
         height={96}
-        style={{ objectFit: "cover" }}
+        className="thumb"
         onError={() => setBroken(true)}
       />
     </a>
@@ -62,16 +62,18 @@ export function AttachmentList({
       {attachments.map((attachment, index) => {
         const label = `${noun} ${index + 1}`;
         return (
-          <li key={attachment.file_id} className="row">
+          <li key={attachment.file_id} className="line">
             <Thumbnail src={fileUrl(workspaceId, attachment.file_id, oversight)} label={label} />
-            <span>
-              {formatSize(attachment.size_bytes)}
-              <span className="muted"> · added by {nameOf(attachment.attached_by)}</span>
+            <span className="grow">
+              <span className="title">{label}</span>
+              <span className="sub">
+                {formatSize(attachment.size_bytes)}, added by {nameOf(attachment.attached_by)}
+              </span>
             </span>
             {onRemove && canRemove?.(attachment) && (
               <button
                 type="button"
-                className="secondary"
+                className="link"
                 disabled={busy}
                 aria-label={`Remove ${label.toLowerCase()}`}
                 onClick={() => onRemove(attachment)}

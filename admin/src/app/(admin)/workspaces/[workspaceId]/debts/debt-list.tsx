@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { Loading } from "@/components/loading";
 import { ShowMore } from "@/components/show-more";
 import { useAllPages } from "@/lib/client/all-pages";
 import { localDate } from "@/lib/client/dates";
@@ -51,7 +52,8 @@ export function DebtList({ groupId, round = 0 }: { groupId?: string; round?: num
   const whom = (person: Person) => (person.id === account.id ? "you" : name(person));
 
   return (
-    <section className="stack">
+    <section className="stack" aria-label="Your debts">
+      <h2>{groupId ? "Your debts in this group" : "Each debt"}</h2>
       <div className="row">
         <label>
           Side
@@ -73,47 +75,35 @@ export function DebtList({ groupId, round = 0 }: { groupId?: string; round?: num
           </select>
         </label>
       </div>
-      {load.state === "loading" && <p className="muted">Loading…</p>}
+      {load.state === "loading" && <Loading />}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" && items.length === 0 && <p className="muted">No debts here.</p>}
       {items.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th>Debt</th>
-              <th>Still owed</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((debt) => {
-              const where = groupId ? null : groupName(debt.group_id);
-              return (
-                <tr key={debt.id}>
-                  <td>{localDate(debt.created_at)}</td>
-                  <td>
-                    <Link href={`/workspaces/${workspace.id}/debts/${debt.id}`}>
-                      {name(debt.debtor)} {debt.debtor.id === account.id ? "owe" : "owes"} {whom(debt.creditor)}
-                    </Link>
-                    <span className="muted">
-                      {" "}
-                      for {debt.expense_title ?? "an expense"}
-                      {where ? ` in ${where}` : ""}
-                    </span>
-                  </td>
-                  <td>
-                    {moneyText(debt.outstanding)}
-                    {debt.outstanding.amount !== debt.current.amount && (
-                      <span className="muted"> of {moneyText(debt.current)}</span>
-                    )}
-                  </td>
-                  <td>{DEBT_STATUS_LABEL[debt.status] ?? debt.status}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <ul className="list">
+          {items.map((debt) => {
+            const where = groupId ? null : groupName(debt.group_id);
+            return (
+              <li key={debt.id} className="line">
+                <span className="grow">
+                  <Link className="title cover" href={`/workspaces/${workspace.id}/debts/${debt.id}`}>
+                    {name(debt.debtor)} {debt.debtor.id === account.id ? "owe" : "owes"} {whom(debt.creditor)}
+                  </Link>
+                  <span className="sub">
+                    for {debt.expense_title ?? "an expense"}
+                    {where ? ` in ${where}` : ""}, <time>{localDate(debt.created_at)}</time>
+                  </span>
+                </span>
+                <span className="end">
+                  <span className="amount">{moneyText(debt.outstanding)}</span>
+                  <span className="sub">
+                    {DEBT_STATUS_LABEL[debt.status] ?? debt.status}
+                    {debt.outstanding.amount !== debt.current.amount && `, of ${moneyText(debt.current)}`}
+                  </span>
+                </span>
+              </li>
+            );
+          })}
+        </ul>
       )}
       <ShowMore list={list} />
     </section>

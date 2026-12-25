@@ -15,6 +15,10 @@ vi.mock("next/navigation", () => ({
   useParams: () => ({ workspaceId: WORKSPACE_ID }),
   usePathname: () => pathname,
 }));
+vi.mock("@/lib/client/notifications", async (original) => ({
+  ...(await original<typeof import("@/lib/client/notifications")>()),
+  useUnread: () => ({ load: { state: "loading" }, reload: () => {} }),
+}));
 vi.mock("@/lib/client/session", () => ({ useAccount: () => ({ id: "me", display_name: "Bilal" }) }));
 
 afterEach(cleanup);

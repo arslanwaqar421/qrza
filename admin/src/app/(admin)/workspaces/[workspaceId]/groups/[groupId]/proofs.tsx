@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { AttachmentList, UploadButton } from "@/components/attachments";
 import { ErrorText } from "@/components/error-text";
+import { Loading } from "@/components/loading";
 import { checkFile, uploadAndAttach } from "@/lib/client/files";
 import { useCanRecordExpense, useGroup, useParticipantNames } from "@/lib/client/group";
 import { canAddProof } from "@/lib/client/permissions";
@@ -51,7 +52,7 @@ export function Proofs({ settlement }: { settlement: Pick<Settlement, "id" | "st
 
   return (
     <section className="stack" aria-label="Proofs">
-      {load.state === "loading" && <p className="muted">Loading…</p>}
+      {load.state === "loading" && <Loading />}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" && (
         <>

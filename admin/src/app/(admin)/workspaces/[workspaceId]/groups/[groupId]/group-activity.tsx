@@ -1,9 +1,12 @@
 "use client";
 
 import { ErrorText } from "@/components/error-text";
+import { Loading } from "@/components/loading";
 import { isOversightOff, OversightOff } from "@/components/oversight-off";
 import { Pager, usePageTrail } from "@/components/pager";
-import { actorName, AUDIT_PAGE_SIZE, localDateTime } from "@/lib/client/audit";
+import { Picture } from "@/components/picture";
+import { When } from "@/components/when";
+import { actorName, AUDIT_PAGE_SIZE } from "@/lib/client/audit";
 import { useGroup } from "@/lib/client/group";
 import type { ActivityItem, CursorPage } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
@@ -21,8 +24,8 @@ export function GroupActivity() {
 
   return (
     <section className="stack" aria-label="Group activity">
-      <h3>Activity</h3>
-      {load.state === "loading" && <p className="muted">Loading…</p>}
+      <h2>Activity</h2>
+      {load.state === "loading" && <Loading />}
       {load.state === "failed" &&
         (isOversightOff(load.error) ? <OversightOff workspace={workspace} /> : <ErrorText error={load.error} />)}
       {load.state === "ready" &&
@@ -31,10 +34,13 @@ export function GroupActivity() {
         ) : (
           <ol className="list">
             {load.data.data.map((item) => (
-              <li key={item.id}>
-                <span>{item.summary}</span>{" "}
-                <span className="muted">
-                  {actorName(item)} · <time dateTime={item.created_at}>{localDateTime(item.created_at)}</time>
+              <li key={item.id} className="line">
+                <Picture name={actorName(item)} id={null} kind="person" size={2.4} />
+                <span className="grow">
+                  <span>{item.summary}</span>
+                  <span className="sub">
+                    {actorName(item)}, <When at={item.created_at} />
+                  </span>
                 </span>
               </li>
             ))}

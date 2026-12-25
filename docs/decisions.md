@@ -279,3 +279,20 @@ Recky approved the design (Home, Group and Add expense, light and dark).
 - The app follows the phone's light or dark setting. Recky picked the Orange colours.
   Each setting has five (background, text, buttons, "owed to you" and "you owe") in
   `mobile/src/ui/theme.ts`, and the app works out every other colour from those.
+
+## 2026-12-25: The admin site's new look
+
+Recky approved the design (light and dark, with the Orange colours of the mobile app).
+
+- Every colour is one CSS variable in `admin/src/app/globals.css`, written once as
+  `light-dark(light, dark)`. The site follows the system's setting; the switch in the
+  menu keeps another choice in a `qrza-theme` cookie, so the server's first paint is
+  already right. The cookie holds only `light` or `dark`.
+- No animation library. Movement is CSS and React's `<ViewTransition>`, and stops for
+  anyone who asks their system for less of it. Fonts are served by the site itself.
+- Questions and confirmations are in-page dialogs (`dialogs` in
+  `admin/src/lib/client/dialogs.ts`), never `window.confirm` or `window.prompt`.
+- A group's payments, people and settings have pages of their own. Notifications about
+  a payment open the payments page.
+- Home shows the payments waiting for the user to confirm. Its spending chart is only
+  for Owners and Admins, who may read the workspace's report.

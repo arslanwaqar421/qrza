@@ -131,9 +131,14 @@ describe("my balances", () => {
         }),
     });
     render(wrap(<MyBalancesCard />));
-    expect(await screen.findByText("You're owed PKR 1,500.00")).toBeTruthy();
-    expect(screen.getByText("owes you PKR 2,500.00")).toBeTruthy();
-    expect(screen.getByText("you owe PKR 1,000.00")).toBeTruthy();
+    const totals = await screen.findByRole("region", { name: "Your balances" });
+    expect(totals.textContent).toContain("Overall, you get back");
+    expect(totals.textContent).toContain("PKR 1,500");
+    const people = within(screen.getByRole("region", { name: "People" })).getAllByRole("listitem");
+    expect(people.map((row) => row.textContent)).toEqual([
+      expect.stringContaining("owes you PKR 2,500.00"),
+      expect.stringContaining("you owe PKR 1,000.00"),
+    ]);
   });
 });
 
@@ -205,7 +210,7 @@ describe("debt detail", () => {
   ])("offers no write-off for %s", async (_label, body) => {
     stubFetch({ [`GET ${API}/debts/${DEBT_ID}`]: () => Response.json(body) });
     render(wrap(<DebtView />));
-    await screen.findByRole("heading", { level: 2 });
+    await screen.findByRole("heading", { level: 1 });
     expect(screen.queryByRole("button", { name: /Write off/ })).toBeNull();
   });
 
@@ -245,7 +250,7 @@ describe("debt detail reused for another debt", () => {
     // Next.js shows the same page component for another debt id.
     debtId = OTHER_DEBT_ID;
     view.rerender(wrap(<DebtView />));
-    expect(await screen.findByText("PKR 300.00", { selector: "dd" })).toBeTruthy();
+    await waitFor(() => expect(document.querySelector(".hero")?.textContent).toBe("PKR 300"));
     expect(screen.getByRole("button", { name: "Write off this debt…" })).toBeTruthy();
     expect(screen.queryByLabelText(/I understand/)).toBeNull();
   });

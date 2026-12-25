@@ -3,7 +3,9 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { Loading } from "@/components/loading";
 import { api, ApiError } from "@/lib/client/api";
+import { dialogs } from "@/lib/client/dialogs";
 import { canAcceptOwnership, canOfferOwnership, mayBeOfferedOwnership } from "@/lib/client/permissions";
 import { useAccount } from "@/lib/client/session";
 import type { Member, OwnershipTransfer, PendingTransfer, TransferPerson } from "@/lib/client/types";
@@ -63,11 +65,14 @@ export function OwnershipOffer({ members, membersRead }: { members: Load<Member[
     }
   }
 
-  const offer = (member: Member) => {
-    const question =
-      `Offer ownership of ${workspace.name} to ${member.display_name}? ` +
-      "When they accept, they become the Owner and you become an Admin.";
-    if (!window.confirm(question)) return;
+  const offer = async (member: Member) => {
+    const sure = await dialogs.confirm({
+      title: `Offer ownership to ${member.display_name}?`,
+      text: `When they accept, they become the Owner of ${workspace.name} and you become an Admin.`,
+      action: "Offer ownership",
+      stop: true,
+    });
+    if (!sure) return;
     void run(() =>
       api<OwnershipTransfer>(`/workspaces/${workspace.id}/ownership-transfers`, {
         method: "POST",
@@ -76,8 +81,15 @@ export function OwnershipOffer({ members, membersRead }: { members: Load<Member[
     );
   };
 
-  const cancel = (transfer: OwnershipTransfer) => {
-    if (!window.confirm(`Cancel the ownership offer to ${personName(transfer.to_user)}?`)) return;
+  const cancel = async (transfer: OwnershipTransfer) => {
+    const sure = await dialogs.confirm({
+      title: "Cancel the ownership offer?",
+      text: `${personName(transfer.to_user)} can no longer accept it.`,
+      action: "Cancel offer",
+      dismiss: "Keep it",
+      stop: true,
+    });
+    if (!sure) return;
     void run(() =>
       api<OwnershipTransfer>(`/workspaces/${workspace.id}/ownership-transfers/${transfer.id}/cancel`, {
         method: "POST",
@@ -92,7 +104,7 @@ export function OwnershipOffer({ members, membersRead }: { members: Load<Member[
     <section className="stack card" aria-label="Transfer ownership">
       <h2>Transfer ownership</h2>
       {error !== null && <ErrorText error={error} />}
-      {load.state === "loading" && <p className="muted">Loading…</p>}
+      {load.state === "loading" && <Loading />}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {pending !== null && (
         <>
@@ -184,11 +196,21 @@ export function OwnershipOfferNotice() {
 
   async function respond(action: "accept" | "decline") {
     if (transfer === null) return;
-    const question =
+    const sure = await dialogs.confirm(
       action === "accept"
-        ? `Become the Owner of ${workspace.name}? ${from} becomes an Admin.`
-        : `Decline ownership of ${workspace.name}?`;
-    if (!window.confirm(question)) return;
+        ? {
+            title: `Become the Owner of ${workspace.name}?`,
+            text: `${from} becomes an Admin.`,
+            action: "Accept ownership",
+          }
+        : {
+            title: `Decline ownership of ${workspace.name}?`,
+            text: `${from} stays the Owner.`,
+            action: "Decline",
+            stop: true,
+          },
+    );
+    if (!sure) return;
     setBusy(true);
     setError(null);
     try {

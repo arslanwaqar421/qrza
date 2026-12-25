@@ -4,8 +4,9 @@ import { useState } from "react";
 
 import { ErrorText } from "@/components/error-text";
 import { ExportReport } from "@/components/export-report";
+import { PageLoading } from "@/components/loading";
 import { isOversightOff, OversightOff } from "@/components/oversight-off";
-import { amountText, PeriodForm, PeriodLine, ReportLinks, Spending, useReport } from "@/components/reports";
+import { amountText, PeriodPicker, PeriodLine, ReportLinks, Spending, useReport } from "@/components/reports";
 import { canReadWorkspaceReport } from "@/lib/client/permissions";
 import type { WorkspaceReport } from "@/lib/client/types";
 import { useWorkspace } from "@/lib/client/workspace";
@@ -26,9 +27,9 @@ function Report() {
   const oversight = include && workspace.oversight_enabled;
   const { load, apply } = useReport<WorkspaceReport>(`/workspaces/${workspace.id}/reports/workspace`, oversight);
   return (
-    <section className="stack">
+    <section className="stack wide">
+      <h1>Reports</h1>
       <ReportLinks />
-      <h2>Workspace report</h2>
       <p className="muted">
         {oversight ? "Covers every group in the workspace." : "Covers the groups you take part in."}
       </p>
@@ -48,14 +49,14 @@ function Report() {
           </p>
         </div>
       )}
-      <PeriodForm onApply={apply} />
-      {load.state === "loading" && <p className="muted">Loading…</p>}
+      <PeriodPicker onApply={apply} />
+      {load.state === "loading" && <PageLoading />}
       {load.state === "failed" &&
         (isOversightOff(load.error) ? <OversightOff workspace={workspace} /> : <ErrorText error={load.error} />)}
       {load.state === "ready" && (
         <>
-          <ExportReport scope="workspace" from={load.data.from} to={load.data.to} oversight={oversight} />
           <Figures report={load.data} />
+          <ExportReport scope="workspace" from={load.data.from} to={load.data.to} oversight={oversight} />
         </>
       )}
     </section>

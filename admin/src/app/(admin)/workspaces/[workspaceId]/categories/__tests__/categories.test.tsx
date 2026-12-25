@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
+import { dialogs } from "@/lib/client/dialogs";
 import type { Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
 
@@ -53,10 +54,10 @@ describe("categories page", () => {
     stubFetch({ [`GET ${BASE}?limit=100`]: () => Response.json({ data: ITEMS, next_cursor: null }) });
     renderAs(workspace({ role: "viewer" }));
     await screen.findByText("Fuel");
-    expect(screen.getByText("· built in")).toBeTruthy();
+    expect(screen.getByText("Built in")).toBeTruthy();
     const swatches = document.querySelectorAll<HTMLElement>(".swatch");
     expect(swatches[1].style.backgroundColor).toBe("transparent");
-    expect(screen.queryByRole("form", { name: "Add category" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New category" })).toBeNull();
   });
 
   it("adds a category", async () => {
@@ -66,7 +67,8 @@ describe("categories page", () => {
     });
     renderAs(workspace({ role: "member" }));
     const user = userEvent.setup();
-    await user.type(await screen.findByLabelText("Name"), "Fuel");
+    await user.click(await screen.findByRole("button", { name: "New category" }));
+    await user.type(screen.getByLabelText("Name"), "Fuel");
     await user.click(screen.getByRole("button", { name: "Add category" }));
     await waitFor(() => expect(calls.some((c) => c.key === `POST ${BASE}`)).toBe(true));
     expect(calls.find((c) => c.key === `POST ${BASE}`)?.body).toEqual({ name: "Fuel", color: "#64748B" });
@@ -155,12 +157,10 @@ describe("editing and archiving", () => {
         return Response.json({ ...ITEMS[1], status: "archived" });
       },
     });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const confirm = vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     renderAs(workspace());
     await userEvent.setup().click(await screen.findByRole("button", { name: "Archive Fuel" }));
-    expect(confirm).toHaveBeenCalledWith(
-      "Archive Fuel? It stays on existing expenses but can't be picked for new ones.",
-    );
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "Archive Fuel?" }));
     await waitFor(() => expect(screen.queryByText("Fuel")).toBeNull());
     expect(calls.some((c) => c.key === `POST ${BASE}/c2/archive`)).toBe(true);
     confirm.mockRestore();
@@ -168,7 +168,7 @@ describe("editing and archiving", () => {
 
   it("sends nothing when the archive confirmation is declined", async () => {
     const calls = stubFetch(listRoute);
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const confirm = vi.spyOn(dialogs, "confirm").mockResolvedValue(false);
     renderAs(workspace());
     await userEvent.setup().click(await screen.findByRole("button", { name: "Archive Fuel" }));
     expect(calls.every((c) => c.key.startsWith("GET"))).toBe(true);

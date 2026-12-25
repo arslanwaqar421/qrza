@@ -3,8 +3,12 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { Loading } from "@/components/loading";
+import { Modal } from "@/components/modal";
+import { PageHead } from "@/components/page-head";
 import { ShowMore } from "@/components/show-more";
 import { api, ApiError } from "@/lib/client/api";
+import { dialogs } from "@/lib/client/dialogs";
 import { canCreateCategory, canManageCategory } from "@/lib/client/permissions";
 import type { Category } from "@/lib/client/types";
 import { useCursorList } from "@/lib/client/use-cursor-list";
@@ -16,10 +20,29 @@ export default function CategoriesPage() {
   const { workspace } = useWorkspace();
   const list = useCursorList<Category>(`/workspaces/${workspace.id}/categories?limit=100`);
   const { load, reload, items } = list;
+  const [creating, setCreating] = useState(false);
 
   return (
     <section className="stack">
-      {load.state === "loading" && <p className="muted">Loading…</p>}
+      <PageHead title="Categories">
+        {canCreateCategory(workspace) && (
+          <button type="button" onClick={() => setCreating(true)}>
+            New category
+          </button>
+        )}
+      </PageHead>
+      {creating && (
+        <Modal title="New category" onClose={() => setCreating(false)}>
+          <CreateCategory
+            onCreated={() => {
+              setCreating(false);
+              dialogs.toast("Category added");
+              reload();
+            }}
+          />
+        </Modal>
+      )}
+      {load.state === "loading" && <Loading />}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" && (
         <ul className="list">
@@ -29,7 +52,6 @@ export default function CategoriesPage() {
         </ul>
       )}
       <ShowMore list={list} />
-      {canCreateCategory(workspace) && <CreateCategory onCreated={reload} />}
     </section>
   );
 }
@@ -37,11 +59,9 @@ export default function CategoriesPage() {
 function Swatch({ color }: { color: string }) {
   // Only a validated #RRGGBB value ever reaches the style attribute.
   return (
-    <span
-      className="swatch"
-      aria-hidden="true"
-      style={{ backgroundColor: HEX.test(color) ? color : "transparent" }}
-    />
+    <span className="tile-icon" aria-hidden="true">
+      <span className="swatch" style={{ backgroundColor: HEX.test(color) ? color : "transparent" }} />
+    </span>
   );
 }
 
@@ -107,10 +127,14 @@ function CategoryRow({ category: listed, onChanged }: { category: Category; onCh
     }, true);
   }
 
-  function archive() {
-    if (!window.confirm(`Archive ${category.name}? It stays on existing expenses but can't be picked for new ones.`)) {
-      return;
-    }
+  async function archive() {
+    const sure = await dialogs.confirm({
+      title: `Archive ${category.name}?`,
+      text: "It stays on existing expenses but can't be picked for new ones.",
+      action: "Archive",
+      stop: true,
+    });
+    if (!sure) return;
     void run(async () => {
       await api<Category>(`${path}/archive`, { method: "POST" });
       onChanged();
@@ -118,9 +142,9 @@ function CategoryRow({ category: listed, onChanged }: { category: Category; onCh
   }
 
   return (
-    <li className="row">
+    <li className="line">
       {editing ? (
-        <form onSubmit={save} className="stack" aria-label={`Edit ${category.name}`}>
+        <form onSubmit={save} className="stack form grow" aria-label={`Edit ${category.name}`}>
           <label>
             Name
             <input
@@ -145,7 +169,7 @@ function CategoryRow({ category: listed, onChanged }: { category: Category; onCh
             <button type="submit" disabled={busy || !changed}>
               {busy ? "Saving…" : "Save"}
             </button>
-            <button type="button" disabled={busy} onClick={() => setEditing(false)}>
+            <button type="button" className="secondary" disabled={busy} onClick={() => setEditing(false)}>
               Cancel
             </button>
           </div>
@@ -153,24 +177,32 @@ function CategoryRow({ category: listed, onChanged }: { category: Category; onCh
       ) : (
         <>
           <Swatch color={category.color} />
-          {category.name}
-          {category.system && <span className="muted"> · built in</span>}
+          <span className="grow">
+            <span className="title">{category.name}</span>
+            {category.system && <span className="sub">Built in</span>}
+            {conflict && (
+              <span role="alert" className="fail">
+                This category changed since you opened it
+              </span>
+            )}
+            {error !== null && <ErrorText error={error} />}
+          </span>
           {manageable && (
             <>
-              <button type="button" disabled={busy} onClick={open} aria-label={`Edit ${category.name}`}>
+              <button type="button" className="link" disabled={busy} onClick={open} aria-label={`Edit ${category.name}`}>
                 Edit
               </button>
-              <button type="button" disabled={busy} onClick={archive} aria-label={`Archive ${category.name}`}>
+              <button
+                type="button"
+                className="link"
+                disabled={busy}
+                onClick={archive}
+                aria-label={`Archive ${category.name}`}
+              >
                 Archive
               </button>
             </>
           )}
-          {conflict && (
-            <p role="alert" className="fail">
-              This category changed since you opened it
-            </p>
-          )}
-          {error !== null && <ErrorText error={error} />}
         </>
       )}
     </li>
@@ -203,8 +235,7 @@ function CreateCategory({ onCreated }: { onCreated: () => void }) {
   }
 
   return (
-    <form onSubmit={submit} className="stack card" aria-label="Add category">
-      <h2>Add a category</h2>
+    <form onSubmit={submit} className="stack" aria-label="Add category">
       <label>
         Name
         <input name="name" required maxLength={50} />
@@ -214,9 +245,11 @@ function CreateCategory({ onCreated }: { onCreated: () => void }) {
         <input name="color" type="color" defaultValue="#64748b" />
       </label>
       {error !== null && <ErrorText error={error} />}
-      <button type="submit" disabled={busy}>
-        {busy ? "Adding…" : "Add category"}
-      </button>
+      <div className="end-row">
+        <button type="submit" disabled={busy}>
+          {busy ? "Adding…" : "Add category"}
+        </button>
+      </div>
     </form>
   );
 }

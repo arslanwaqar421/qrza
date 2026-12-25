@@ -58,7 +58,8 @@ export function notificationHref(
   if (item.entity_type === "expense" && item.entity_id !== null && isUuid(item.entity_id)) {
     return `${group}/expenses/${item.entity_id}`;
   }
-  // Payments are listed on the group's page; there is no page for one alone.
+  // Payments are listed together; there is no page for one alone.
+  if (item.entity_type === "settlement") return `${group}/payments`;
   return group;
 }
 

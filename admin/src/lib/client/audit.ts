@@ -1,5 +1,5 @@
 import { isUuid } from "./ids";
-import type { ActivityItem } from "./types";
+import type { ActivityItem, AuditEvent } from "./types";
 
 /** How many events one page of the audit log or a group's activity shows. */
 export const AUDIT_PAGE_SIZE = 50;
@@ -95,4 +95,29 @@ export function auditQuery(filters: AuditFilters, cursor: string | null): string
   query.set("limit", String(AUDIT_PAGE_SIZE));
   if (cursor !== null) query.set("cursor", cursor);
   return query.toString();
+}
+
+export interface FieldChange {
+  /** "display_name" reads "Display name". */
+  field: string;
+  before: string;
+  after: string;
+}
+
+/** One recorded value in plain words. */
+function valueText(value: unknown): string {
+  if (value === undefined || value === null || value === "") return "None";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
+/** What an event changed, field by field; fields that stayed the same are left out. */
+export function fieldChanges({ before, after }: Pick<AuditEvent, "before" | "after">): FieldChange[] {
+  return [...new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])]
+    .map((key) => ({
+      field: actionLabel(key),
+      before: valueText(before?.[key]),
+      after: valueText(after?.[key]),
+    }))
+    .filter((change) => change.before !== change.after);
 }

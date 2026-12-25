@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
+import { dialogs } from "@/lib/client/dialogs";
 import type { Member, Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
 
@@ -75,12 +76,12 @@ describe("members page", () => {
     await screen.findByRole("cell", { name: "Bilal" });
     expect(screen.queryByLabelText("Role of Sana")).toBeNull();
     expect(screen.getByLabelText("Role of Bilal")).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /^Remove/ })).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Leave workspace" })).toBeTruthy();
   });
 
   it("removes a member after confirming and shows the API's refusal", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     stubFetch({
       [LIST]: () => Response.json({ data: MEMBERS, next_cursor: null }),
       [PENDING]: noOffer,
@@ -89,7 +90,7 @@ describe("members page", () => {
     });
     renderAs(workspace());
     await screen.findByRole("cell", { name: "Bilal" });
-    await userEvent.setup().click(screen.getAllByRole("button", { name: "Remove" })[1]);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Remove Bilal" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Bilal still owes or is owed money.");
   });
 

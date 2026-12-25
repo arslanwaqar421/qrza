@@ -4,10 +4,12 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
-import { Named } from "@/components/picture";
+import { Loading } from "@/components/loading";
+import { Picture } from "@/components/picture";
 import { ShowMore } from "@/components/show-more";
 import { useAllPages } from "@/lib/client/all-pages";
 import { api } from "@/lib/client/api";
+import { dialogs } from "@/lib/client/dialogs";
 import { useCanManageGroup, useGroup } from "@/lib/client/group";
 import { isGuest } from "@/lib/client/permissions";
 import { useAccount } from "@/lib/client/session";
@@ -30,7 +32,7 @@ const OVERSIGHT_ROLES: readonly (WorkspaceAccess | undefined)[] = ["owner", "adm
  * manager removes anyone but themselves, except that one who is a workspace
  * Member cannot remove an Owner or Admin; anyone leaves but the last manager.
  */
-export function Participants({ onChanged }: { onChanged: () => void }) {
+export function Participants() {
   const { workspace } = useWorkspace();
   const { group, oversight, readQuery } = useGroup();
   const account = useAccount();
@@ -49,19 +51,30 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
     try {
       await call();
       reload();
-      onChanged();
     } catch (caught) {
       setError(caught);
     }
   }
 
-  const remove = (person: Participant) => {
-    if (!window.confirm(`Remove ${person.display_name} from ${group.name}?`)) return;
+  const remove = async (person: Participant) => {
+    const sure = await dialogs.confirm({
+      title: `Remove ${person.display_name}?`,
+      text: `They will lose access to ${group.name}. Past expenses stay as they are.`,
+      action: "Remove",
+      stop: true,
+    });
+    if (!sure) return;
     void run(() => api(`${base}/participants/${person.user_id}`, { method: "DELETE" }));
   };
 
   const leave = async () => {
-    if (!window.confirm(`Leave ${group.name}?`)) return;
+    const sure = await dialogs.confirm({
+      title: `Leave ${group.name}?`,
+      text: "Someone who manages it can add you again.",
+      action: "Leave group",
+      stop: true,
+    });
+    if (!sure) return;
     setError(null);
     try {
       await api(`${base}/leave`, { method: "POST" });
@@ -86,21 +99,29 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
 
   return (
     <section className="stack">
-      <h3>Participants</h3>
+      <h2>People</h2>
       {error !== null && <ErrorText error={error} />}
-      {load.state === "loading" && <p className="muted">Loading…</p>}
+      {load.state === "loading" && <Loading />}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" && (
         <ul className="list">
           {active.map((person) => (
-            <li key={person.user_id} className="row">
-              <Named name={person.display_name} id={person.avatar_id} kind="person">
-                {person.display_name}
-                {person.user_id === account.id && <span className="muted"> (you)</span>}
-                <span className="muted"> · {ROLE_LABEL[person.role]}</span>
-              </Named>
+            <li key={person.user_id} className="line">
+              <Picture name={person.display_name} id={person.avatar_id} kind="person" size={2.4} />
+              <span className="grow">
+                <span className="title">
+                  {person.display_name}
+                  {person.user_id === account.id && <span className="muted"> (you)</span>}
+                </span>
+                <span className="sub">{ROLE_LABEL[person.role]}</span>
+              </span>
               {removable(person) && (
-                <button type="button" className="secondary" onClick={() => remove(person)}>
+                <button
+                  type="button"
+                  className="link"
+                  aria-label={`Remove ${person.display_name}`}
+                  onClick={() => remove(person)}
+                >
                   Remove
                 </button>
               )}
@@ -178,7 +199,7 @@ function AddParticipant({
           Find
         </button>
       </form>
-      {people.state === "loading" && <p className="muted">Loading…</p>}
+      {people.state === "loading" && <Loading />}
       {people.state === "failed" && <ErrorText error={people.error} />}
       {people.state === "ready" &&
         (candidates.length === 0 ? (

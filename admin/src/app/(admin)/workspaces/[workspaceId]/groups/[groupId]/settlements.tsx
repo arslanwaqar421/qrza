@@ -4,24 +4,29 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { Loading } from "@/components/loading";
 import { ShowMore } from "@/components/show-more";
-import { api } from "@/lib/client/api";
 import { localDate } from "@/lib/client/dates";
+import { dialogs } from "@/lib/client/dialogs";
 import { useCanRecordExpense, useGroup } from "@/lib/client/group";
 import { SETTLEMENT_METHOD_LABEL, SETTLEMENT_STATUS_LABEL } from "@/lib/client/labels";
-import { formatAmount } from "@/lib/client/money";
 import { useAccount } from "@/lib/client/session";
 import type { Settlement } from "@/lib/client/types";
 import { useCursorList } from "@/lib/client/use-cursor-list";
+import { answerSettlement, askWhyRejected, settlementText, useWaiting } from "@/lib/client/waiting";
 import { useWorkspace } from "@/lib/client/workspace";
 
 import { Proofs } from "./proofs";
 
 const LIMIT = 100;
-/** The longest note the API takes (settlements schemas.py). */
-const NOTE_MAX = 500;
 
 type Action = "confirm" | "reject" | "cancel";
+
+const DONE: Record<Action, string> = {
+  confirm: "Payment confirmed",
+  reject: "They will be told",
+  cancel: "Payment cancelled",
+};
 
 /**
  * Payments recorded in the group, newest first. The recipient confirms or
@@ -32,6 +37,7 @@ export function Settlements({ onChanged }: { onChanged: () => void }) {
   const { workspace } = useWorkspace();
   const { group, oversight, readQuery } = useGroup();
   const account = useAccount();
+  const waiting = useWaiting();
   const canWrite = useCanRecordExpense();
   const query = `?group_id=${group.id}&limit=${LIMIT}${readQuery ? `&${readQuery.slice(1)}` : ""}`;
   const path = `/workspaces/${workspace.id}/settlements`;
@@ -54,35 +60,37 @@ export function Settlements({ onChanged }: { onChanged: () => void }) {
   const whom = (person: Settlement["payer"]) => (person.id === account.id ? "you" : name(person));
 
   async function act(settlement: Settlement, action: Action) {
-    const text = `${settlement.amount.currency} ${formatAmount(settlement.amount.amount)?.text ?? "?"}`;
-    let body: { note: string } | undefined;
+    const text = settlementText(settlement);
+    let note: string | null = "";
     if (action === "reject") {
-      const note = window.prompt(`Reject the ${text} payment? You can say why (optional).`);
+      note = await askWhyRejected(settlement);
       if (note === null) return;
-      // The API counts characters (code points), so cut by those: a UTF-16 cut could
-      // split an emoji's surrogate pair and be refused.
-      const chars = Array.from(note.trim());
-      if (chars.length > NOTE_MAX) {
-        const keep = window.confirm(
-          `Your note is longer than ${NOTE_MAX} characters, so only the first ${NOTE_MAX} will be sent. Reject anyway?`,
-        );
-        if (!keep) return;
-      }
-      const kept = chars.slice(0, NOTE_MAX).join("").trim();
-      if (kept) body = { note: kept };
     } else {
-      const question =
+      const sure = await dialogs.confirm(
         action === "confirm"
-          ? `Confirm you received ${text} from ${name(settlement.payer)}? The debt goes down by that much.`
-          : `Cancel the ${text} payment you recorded?`;
-      if (!window.confirm(question)) return;
+          ? {
+              title: "Did the money arrive?",
+              text: `${name(settlement.payer)} says they paid you ${text}. Once you confirm, the debt goes down by that much.`,
+              action: "Confirm payment",
+            }
+          : {
+              title: "Cancel this payment?",
+              text: `The ${text} payment you recorded won't count.`,
+              action: "Cancel payment",
+              dismiss: "Keep it",
+              stop: true,
+            },
+      );
+      if (!sure) return;
     }
     setBusy(settlement.id);
     setError(null);
     try {
-      await api<Settlement>(`${path}/${settlement.id}/${action}`, { method: "POST", body });
+      await answerSettlement(workspace.id, settlement, action, note);
+      dialogs.toast(DONE[action]);
       reload();
       onChanged();
+      waiting?.reload();
     } catch (caught) {
       setError(caught);
       // The payment may have changed meanwhile (e.g. settlement_not_pending):
@@ -95,91 +103,73 @@ export function Settlements({ onChanged }: { onChanged: () => void }) {
 
   return (
     <section className="stack">
-      <h3>Payments</h3>
+      <h2>Payments</h2>
       {error !== null && <ErrorText error={error} />}
-      {load.state === "loading" && <p className="muted">Loading…</p>}
+      {load.state === "loading" && <Loading />}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" && items.length === 0 && <p className="muted">No payments yet.</p>}
       {items.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th>Payment</th>
-              <th>Amount</th>
-              <th>Status</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((s) => {
-              const pending = canWrite && s.status === "pending";
-              const recipient = pending && s.recipient.id === account.id;
-              const recorder = pending && s.recorded_by === account.id;
-              return (
-                <tr key={s.id}>
-                  <td>{localDate(s.created_at)}</td>
-                  <td>
-                    {name(s.payer)} paid {whom(s.recipient)} by {SETTLEMENT_METHOD_LABEL[s.method] ?? "another way"} for{" "}
-                    <Link href={`/workspaces/${workspace.id}/groups/${group.id}/expenses/${s.expense_id}${view}`}>
-                      the expense
-                    </Link>
-                    {s.note && <span className="muted"> ({s.note})</span>}
-                  </td>
-                  <td>
-                    {s.amount.currency} {formatAmount(s.amount.amount)?.text ?? "?"}
-                  </td>
-                  <td>
-                    {SETTLEMENT_STATUS_LABEL[s.status] ?? s.status}
-                    {s.response_note && <span className="muted"> ({s.response_note})</span>}
-                  </td>
-                  <td>
-                    <div className="row">
+        <ul className="list">
+          {items.map((s) => {
+            const pending = canWrite && s.status === "pending";
+            const recipient = pending && s.recipient.id === account.id;
+            const recorder = pending && s.recorded_by === account.id;
+            return (
+              <li key={s.id}>
+                <div className="head">
+                  <div className="grow">
+                    <p>
+                      <strong>
+                        {name(s.payer)} paid {whom(s.recipient)}
+                      </strong>
+                    </p>
+                    <p className="sub">
+                      {SETTLEMENT_METHOD_LABEL[s.method] ?? "Another way"} for{" "}
+                      <Link href={`/workspaces/${workspace.id}/groups/${group.id}/expenses/${s.expense_id}${view}`}>
+                        the expense
+                      </Link>
+                      , <time>{localDate(s.created_at)}</time>
+                      {s.note && ` (${s.note})`}
+                    </p>
+                  </div>
+                  <div className="end">
+                    <p className="amount">{settlementText(s)}</p>
+                    <p className="sub">
+                      {SETTLEMENT_STATUS_LABEL[s.status] ?? s.status}
+                      {s.response_note && ` (${s.response_note})`}
+                    </p>
+                  </div>
+                </div>
+                <div className="row">
+                  {recipient && (
+                    <>
+                      <button type="button" disabled={busy !== null} onClick={() => act(s, "confirm")}>
+                        Confirm
+                      </button>
                       <button
                         type="button"
                         className="secondary"
-                        aria-expanded={open.has(s.id)}
-                        onClick={() => toggle(s.id)}
+                        disabled={busy !== null}
+                        onClick={() => act(s, "reject")}
                       >
-                        Proofs
+                        Reject
                       </button>
-                    </div>
-                    {open.has(s.id) && <Proofs settlement={s} />}
-                    {(recipient || recorder) && (
-                      <div className="row">
-                        {recipient && (
-                          <>
-                            <button type="button" disabled={busy !== null} onClick={() => act(s, "confirm")}>
-                              Confirm
-                            </button>
-                            <button
-                              type="button"
-                              className="secondary"
-                              disabled={busy !== null}
-                              onClick={() => act(s, "reject")}
-                            >
-                              Reject
-                            </button>
-                          </>
-                        )}
-                        {recorder && (
-                          <button
-                            type="button"
-                            className="secondary"
-                            disabled={busy !== null}
-                            onClick={() => act(s, "cancel")}
-                          >
-                            Cancel
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                    </>
+                  )}
+                  {recorder && (
+                    <button type="button" className="secondary" disabled={busy !== null} onClick={() => act(s, "cancel")}>
+                      Cancel
+                    </button>
+                  )}
+                  <button type="button" className="link" aria-expanded={open.has(s.id)} onClick={() => toggle(s.id)}>
+                    Proofs
+                  </button>
+                </div>
+                {open.has(s.id) && <Proofs settlement={s} />}
+              </li>
+            );
+          })}
+        </ul>
       )}
       <ShowMore list={list} />
     </section>

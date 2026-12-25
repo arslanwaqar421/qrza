@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
+import { dialogs } from "@/lib/client/dialogs";
 import type { Invitation, Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
 
@@ -44,6 +45,7 @@ describe("invitations page", () => {
     renderAs(workspace());
     await screen.findByText("No invitations yet.");
     const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Invite someone" }));
     await user.click(screen.getByLabelText("A link anyone can use"));
     await user.type(screen.getByLabelText(/Most people who can join/), "5");
     await user.selectOptions(screen.getByLabelText("Role"), "viewer");
@@ -74,6 +76,7 @@ describe("invitations page", () => {
     renderAs(workspace());
     await screen.findByText("No invitations yet.");
     const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Invite someone" }));
     await user.click(screen.getByLabelText("A link anyone can use"));
     await user.click(screen.getByRole("button", { name: "Create invitation" }));
     await screen.findByText(`${window.location.origin}/invite#token=tok-9`);
@@ -88,6 +91,7 @@ describe("invitations page", () => {
     renderAs(workspace());
     await screen.findByText("No invitations yet.");
     const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Invite someone" }));
     await user.type(screen.getByLabelText("Email"), "sana@example.pk");
     await user.click(screen.getByRole("button", { name: "Create invitation" }));
     expect(await screen.findByText(/We've emailed the invitation to sana@example.pk/)).toBeTruthy();
@@ -103,6 +107,7 @@ describe("invitations page", () => {
     stubFetch({ [`GET ${BASE}`]: () => Response.json({ items: [] }) });
     renderAs(workspace());
     await screen.findByText("No invitations yet.");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Invite someone" }));
     const roleNames = () =>
       Array.from((screen.getByLabelText("Role") as HTMLSelectElement).options).map((o) => o.value);
     expect(roleNames()).toContain("admin");
@@ -112,13 +117,14 @@ describe("invitations page", () => {
   });
 
   it("offers an Admin only member and viewer and revokes a pending invitation", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     const calls = stubFetch({
       [`GET ${BASE}`]: () => Response.json({ items: [PENDING] }),
       [`POST ${BASE}/i1/revoke`]: () => Response.json({ ...PENDING, status: "revoked" }),
     });
     renderAs(workspace({ role: "admin" }));
     await screen.findByText("sana@example.pk");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Invite someone" }));
     const options = Array.from(screen.getByLabelText("Role").querySelectorAll("option")).map((o) => o.value);
     expect(options).toEqual(["member", "viewer"]);
     await userEvent.setup().click(screen.getByRole("button", { name: "Revoke" }));

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
+import { Loading } from "@/components/loading";
 import {
   api,
   ApiError,
@@ -186,7 +187,7 @@ export function WorkspaceInvite() {
 
   switch (state.kind) {
     case "loading":
-      return <p className="muted">Loading…</p>;
+      return <Loading />;
     case "no-token":
       return (
         <p role="alert" className="fail">
@@ -205,9 +206,9 @@ export function WorkspaceInvite() {
           <p role="status" className="ok">
             You&apos;ve joined {state.workspace.name}.
           </p>
-          <p>
-            <Link href={`/workspaces/${state.workspace.id}`}>Open the workspace</Link>
-          </p>
+          <Link className="button" href={`/workspaces/${state.workspace.id}`}>
+            Open the workspace
+          </Link>
         </>
       );
     case "declined":
@@ -233,10 +234,12 @@ export function WorkspaceInvite() {
               ? "Sign in or create an account with the email address the invitation is for."
               : "Sign in or create an account to join."}
           </p>
-          <p className="row">
-            <Link href={`/sign-in?next=${NEXT}`}>Sign in</Link>
-            <Link href={`/sign-up?next=${NEXT}`}>Create an account</Link>
-          </p>
+          <Link className="button" href={`/sign-in?next=${NEXT}`}>
+            Sign in
+          </Link>
+          <Link className="button quiet" href={`/sign-up?next=${NEXT}`}>
+            Create an account
+          </Link>
         </>
       ) : (
         <>

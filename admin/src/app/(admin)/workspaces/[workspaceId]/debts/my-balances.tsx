@@ -1,7 +1,9 @@
 "use client";
 
 import { ErrorText } from "@/components/error-text";
-import { Named } from "@/components/picture";
+import { PageLoading } from "@/components/loading";
+import { Picture } from "@/components/picture";
+import { Totals } from "@/components/totals";
 import { formatAmount } from "@/lib/client/money";
 import type { MyBalances } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
@@ -12,63 +14,38 @@ export function MyBalancesCard() {
   const { workspace } = useWorkspace();
   const { load } = useLoad<MyBalances>(`/workspaces/${workspace.id}/balances/me`);
 
-  if (load.state === "loading") return <p className="muted">Loading…</p>;
+  if (load.state === "loading") return <PageLoading />;
   if (load.state === "failed") return <ErrorText error={load.error} />;
-  const balances = load.data;
-  const text = (amount: string) => formatAmount(amount)?.text ?? "?";
-  const net = formatAmount(balances.net);
+  const { currency, owed_to_me, i_owe, net, people } = load.data;
   return (
-    <section className="stack" aria-label="Your balances">
-      <dl className="facts">
-        <dt>Owed to you</dt>
-        <dd>
-          {balances.currency} {text(balances.owed_to_me)}
-        </dd>
-        <dt>You owe</dt>
-        <dd>
-          {balances.currency} {text(balances.i_owe)}
-        </dd>
-        <dt>Net</dt>
-        <dd className={net && net.sign < 0 ? "fail" : net && net.sign > 0 ? "ok" : undefined}>
-          {net === null
-            ? "Can't be shown"
-            : net.sign === 0
-              ? "All square"
-              : `${net.sign > 0 ? "You're owed" : "You owe"} ${balances.currency} ${net.text}`}
-        </dd>
-      </dl>
-      {balances.people.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>Person</th>
-              <th>Across groups</th>
-            </tr>
-          </thead>
-          <tbody>
-            {balances.people.map(({ person, net: personNet }) => {
+    <>
+      <Totals label="Your balances" currency={currency} owedToMe={owed_to_me} iOwe={i_owe} net={net} />
+      {people.length > 0 && (
+        <section className="stack" aria-label="People">
+          <h2>People</h2>
+          <ul className="list">
+            {people.map(({ person, net: personNet }) => {
               const amount = formatAmount(personNet);
               return (
-                <tr key={person.id}>
-                  <td>
-                    <Named name={person.display_name} id={person.avatar_id} kind="person">
-                      {person.display_name ?? "Former member"}
-                    </Named>
-                  </td>
+                <li key={person.id} className="line">
+                  <Picture name={person.display_name} id={person.avatar_id} kind="person" size={2.4} />
+                  <span className="grow title">{person.display_name ?? "Former member"}</span>
                   {amount === null ? (
-                    <td className="fail">Can&apos;t be shown</td>
+                    <span className="fail">Can&apos;t be shown</span>
                   ) : (
-                    <td className={amount.sign > 0 ? "ok" : "fail"}>
-                      {amount.sign > 0 ? "owes you" : "you owe"} {balances.currency} {amount.text}
-                    </td>
+                    <span className="end">
+                      <span className="sub">{amount.sign > 0 ? "owes you" : "you owe"}</span>{" "}
+                      <span className={amount.sign > 0 ? "amount owed" : "amount owe"}>
+                        {currency} {amount.text}
+                      </span>
+                    </span>
                   )}
-                </tr>
+                </li>
               );
             })}
-          </tbody>
-        </table>
+          </ul>
+        </section>
       )}
-      <p className="muted">Paying still settles specific debts, listed below.</p>
-    </section>
+    </>
   );
 }
