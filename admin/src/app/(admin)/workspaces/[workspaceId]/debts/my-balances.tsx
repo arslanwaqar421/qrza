@@ -1,6 +1,7 @@
 "use client";
 
 import { ErrorText } from "@/components/error-text";
+import { Named } from "@/components/picture";
 import { formatAmount } from "@/lib/client/money";
 import type { MyBalances } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
@@ -49,7 +50,11 @@ export function MyBalancesCard() {
               const amount = formatAmount(personNet);
               return (
                 <tr key={person.id}>
-                  <td>{person.display_name ?? "Former member"}</td>
+                  <td>
+                    <Named name={person.display_name} id={person.avatar_id} kind="person">
+                      {person.display_name ?? "Former member"}
+                    </Named>
+                  </td>
                   {amount === null ? (
                     <td className="fail">Can&apos;t be shown</td>
                   ) : (

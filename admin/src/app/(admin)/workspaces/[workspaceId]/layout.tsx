@@ -5,6 +5,7 @@ import { useParams, usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { Named } from "@/components/picture";
 import { isUuid } from "@/lib/client/ids";
 import type { Workspace } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
@@ -38,8 +39,10 @@ export default function WorkspaceLayout({ children }: { children: ReactNode }) {
           <Link href="/">All workspaces</Link>
         </p>
         <h1>
-          {workspace.name}
-          {workspace.status === "archived" && <span className="muted"> (archived)</span>}
+          <Named name={workspace.name} id={workspace.logo_id} kind="workspace" size={2.5}>
+            {workspace.name}
+            {workspace.status === "archived" && <span className="muted"> (archived)</span>}
+          </Named>
         </h1>
         <nav className="tabs" aria-label="Workspace">
           {workspaceTabs(workspace).map((tab) => {

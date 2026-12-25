@@ -14,7 +14,7 @@ export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const BODY_SLACK_BYTES = 64 * 1024;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PURPOSES = new Set(["expense_receipt", "settlement_proof"]);
+const PURPOSES = new Set(["expense_receipt", "settlement_proof", "avatar", "workspace_logo", "group_image"]);
 
 /** Headers of an API answer passed back to the browser (no Set-Cookie, no URLs). */
 const PASSED_HEADERS = ["content-type", "retry-after", "x-request-id"];
@@ -36,6 +36,13 @@ export function sniffImageType(bytes: Uint8Array): ImageType | null {
   }
   return null;
 }
+
+/** Sent with every image, so it can only ever be shown as one. */
+const IMAGE_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "Content-Disposition": "inline",
+  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+};
 
 /** Cookies for a pair the call had to refresh; the answer must carry them. */
 function finish(response: NextResponse, refreshed: TokenPair | undefined): NextResponse {
@@ -253,13 +260,32 @@ export async function handleDownload(
     return finish(problem(502, "bad_upstream_response"), session.refreshed);
   }
 
-  const headers = new Headers({
-    "Content-Type": type,
-    "Cache-Control": "private, no-store",
-    "X-Content-Type-Options": "nosniff",
-    "Content-Disposition": "inline",
-    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
-  });
+  const headers = new Headers({ ...IMAGE_HEADERS, "Content-Type": type, "Cache-Control": "private, no-store" });
   if (Number.isFinite(length) && length > 0) headers.set("Content-Length", String(length));
   return finish(new NextResponse(stored.body, { status: 200, headers }), session.refreshed);
+}
+
+/**
+ * GET /api/pictures/{id}: a profile picture, workspace logo or group image the user
+ * may see. The API sends the bytes itself. An id always names the same picture (a new
+ * one gets a new id), so the browser may keep it.
+ */
+export async function handlePicture(request: NextRequest, pictureId: string): Promise<NextResponse> {
+  const { access, refresh } = readTokens(request);
+  if (!access && !refresh) return signedOut();
+  if (!UUID.test(pictureId)) return problem(404, "not_found");
+
+  const session: { refreshed?: TokenPair } = {};
+  const found = await asUser(request, { method: "GET", path: `/pictures/${pictureId}` }, session);
+  if (found instanceof NextResponse) return finish(found, session.refreshed);
+  if (found.status !== 200) return passThrough(found, session.refreshed);
+  const type = found.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  if (!type || !(IMAGE_TYPES as readonly string[]).includes(type)) {
+    await found.body?.cancel();
+    return finish(problem(502, "bad_upstream_response"), session.refreshed);
+  }
+  // An answer that stores a refreshed session is never kept.
+  const cache = session.refreshed ? "private, no-store" : "private, max-age=86400, immutable";
+  const headers = new Headers({ ...IMAGE_HEADERS, "Content-Type": type, "Cache-Control": cache });
+  return finish(new NextResponse(found.body, { status: 200, headers }), session.refreshed);
 }

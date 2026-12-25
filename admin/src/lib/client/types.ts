@@ -8,6 +8,8 @@ export interface Workspace {
   type: "personal" | "organization";
   name: string;
   description: string | null;
+  /** The logo to show (GET /pictures/{id}), null for none. */
+  logo_id?: string | null;
   base_currency: string;
   settlement_policy: SettlementPolicy;
   /** Owner's switch: Owners and Admins may read, audited, groups they are not in. */
@@ -31,6 +33,8 @@ export interface CursorPage<T> {
 export interface Member {
   id: string;
   display_name: string;
+  /** The profile picture to show (GET /pictures/{id}), null for none. */
+  avatar_id?: string | null;
   role: WorkspaceRole;
   status: "active" | "left" | "removed";
   joined_at: string;
@@ -40,6 +44,7 @@ export interface Member {
 export interface DirectoryEntry {
   id: string;
   display_name: string;
+  avatar_id?: string | null;
   role: WorkspaceRole;
 }
 
@@ -107,6 +112,8 @@ export interface Group {
   id: string;
   name: string;
   description: string | null;
+  /** The picture to show (GET /pictures/{id}), null for none. */
+  image_id?: string | null;
   status: "active" | "archived";
   created_by: string;
   archived_at: string | null;
@@ -120,6 +127,7 @@ export interface Group {
 export interface Participant {
   user_id: string;
   display_name: string;
+  avatar_id?: string | null;
   role: "manager" | "member" | "viewer" | "external";
   status: "active" | "left" | "removed";
   joined_at: string;
@@ -159,6 +167,8 @@ export interface Money {
 export interface Person {
   id: string;
   display_name: string | null;
+  /** Only where the API sends it: debts and my balances. */
+  avatar_id?: string | null;
 }
 
 export interface ExpenseSummary {
@@ -444,6 +454,7 @@ export interface Comment {
 export interface CommentAuthor {
   id: string;
   display_name: string | null;
+  avatar_id?: string | null;
 }
 
 /** Report amounts are decimal text in ``currency``; a net is signed (API spec 11.3). */

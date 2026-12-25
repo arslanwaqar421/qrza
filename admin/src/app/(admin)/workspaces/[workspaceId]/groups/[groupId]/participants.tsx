@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { Named } from "@/components/picture";
 import { ShowMore } from "@/components/show-more";
 import { useAllPages } from "@/lib/client/all-pages";
 import { api } from "@/lib/client/api";
@@ -91,11 +92,11 @@ export function Participants({ onChanged }: { onChanged: () => void }) {
         <ul className="list">
           {active.map((person) => (
             <li key={person.user_id} className="row">
-              <span>
+              <Named name={person.display_name} id={person.avatar_id} kind="person">
                 {person.display_name}
                 {person.user_id === account.id && <span className="muted"> (you)</span>}
                 <span className="muted"> · {ROLE_LABEL[person.role]}</span>
-              </span>
+              </Named>
               {removable(person) && (
                 <button type="button" className="secondary" onClick={() => remove(person)}>
                   Remove

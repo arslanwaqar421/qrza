@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 
+import { Named } from "@/components/picture";
 import { describeError, signOut } from "@/lib/client/api";
 import { leaveTo } from "@/lib/client/leave";
 import { unreadText, useUnread } from "@/lib/client/notifications";
@@ -33,7 +34,9 @@ export function AppHeader() {
       </Link>
       <NotificationsLink />
       <Link href="/account" className="muted">
-        {account.display_name}
+        <Named name={account.display_name} id={account.avatar_id} kind="person">
+          {account.display_name}
+        </Named>
       </Link>
       <button type="button" onClick={handleSignOut} disabled={busy} className="secondary">
         Sign out

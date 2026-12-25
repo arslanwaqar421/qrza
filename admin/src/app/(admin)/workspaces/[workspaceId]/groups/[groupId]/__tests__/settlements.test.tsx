@@ -364,7 +364,7 @@ describe("payment proofs", () => {
     await user.click(await screen.findByRole("button", { name: "Proofs" }));
     await screen.findByRole("button", { name: "Add proof" });
     await user.upload(screen.getByTestId("receipt-input"), new File(["%PDF"], "r.pdf", { type: "application/pdf" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("Only JPEG, PNG or WEBP pictures can be attached.");
+    expect((await screen.findByRole("alert")).textContent).toBe("Only JPEG, PNG or WEBP pictures can be added.");
     expect(uploads).toHaveLength(0);
   });
 });

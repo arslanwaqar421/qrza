@@ -6,7 +6,9 @@ import { useState, type FormEvent, type ReactNode } from "react";
 
 import { ErrorText } from "@/components/error-text";
 import { isOversightOff, OversightOff } from "@/components/oversight-off";
+import { Named, PictureEditor } from "@/components/picture";
 import { api } from "@/lib/client/api";
+import { groupImagePath, setGroupImage } from "@/lib/client/files";
 import { GroupContext, useCanManageGroup, useCanRestoreGroup, useGroup } from "@/lib/client/group";
 import { isUuid } from "@/lib/client/ids";
 import { canOversee } from "@/lib/client/permissions";
@@ -49,8 +51,10 @@ export function GroupShell({ children }: { children: ReactNode }) {
           <Link href={`/workspaces/${workspace.id}/groups`}>All groups</Link>
         </p>
         <h2>
-          {group.name}
-          {group.status === "archived" && <span className="muted"> (archived)</span>}
+          <Named name={group.name} id={group.image_id} kind="group" size={2.25}>
+            {group.name}
+            {group.status === "archived" && <span className="muted"> (archived)</span>}
+          </Named>
         </h2>
         {oversight && (
           <p className="muted">
@@ -176,7 +180,7 @@ function GroupIntro() {
 /** Renaming and archiving, for the people who manage the group. */
 function GroupSettings() {
   const { workspace } = useWorkspace();
-  const { group } = useGroup();
+  const { group, reload } = useGroup();
   const manage = useCanManageGroup();
   const restorable = useCanRestoreGroup();
   const { run, busy, error } = useGroupChange();
@@ -206,6 +210,15 @@ function GroupSettings() {
   return (
     <form onSubmit={save} className="stack" aria-label="Group details">
       <h3>Group settings</h3>
+      <PictureEditor
+        noun="picture"
+        name={group.name}
+        id={group.image_id}
+        kind="group"
+        path={groupImagePath(workspace.id, group.id)}
+        onSet={(file) => setGroupImage(workspace.id, group.id, file)}
+        onChanged={reload}
+      />
       <label>
         Name
         <input name="name" required maxLength={80} defaultValue={group.name} />
