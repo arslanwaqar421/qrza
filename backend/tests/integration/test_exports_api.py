@@ -26,15 +26,19 @@ from qrza.modules.reporting.service import exports as exports_service
 from ..unit.test_report_exports import check_pdf
 from .helpers import FOOD, Sessions, run
 from .test_groups_api import Api, Person, Team, add, api, codes, create_group, team
-from .test_reports_api import EARLIER, TODAY, created, expense, month, scenario
+from .test_reports_api import EARLIER, TODAY, created, expense, fresh_dates, month, scenario
 from .test_uploads_api import FakeStorage
 
 pytestmark = pytest.mark.integration
 
-__all__ = ["api", "team"]  # fixtures used by name
+__all__ = ["api", "fresh_dates", "team"]  # fixtures used by name
 
 CSV_TYPE = "text/csv; charset=utf-8"
-SINCE = (TODAY - timedelta(days=365)).isoformat()
+
+
+def since() -> str:
+    """The first day of a report that names no dates."""
+    return (TODAY - timedelta(days=365)).isoformat()
 
 
 class Storage(FakeStorage):
@@ -139,7 +143,7 @@ async def test_a_csv_export_is_requested_built_and_downloaded(
     assert table(rows, "Report") == [
         ["field", "value"],
         ["scope", "personal"],
-        ["from", SINCE],
+        ["from", since()],
         ["to", TODAY.isoformat()],
         ["currency", "PKR"],
     ]
@@ -162,7 +166,7 @@ async def test_a_csv_export_is_requested_built_and_downloaded(
     ready = await status(api, team, team.member, job)
     assert (ready["status"], ready["error_code"]) == ("ready", None)
     assert ready["finished_at"] is not None
-    name = f"qrza-report-personal-{SINCE}-{TODAY.isoformat()}.csv"
+    name = f"qrza-report-personal-{since()}-{TODAY.isoformat()}.csv"
     assert ready["download_url"] == (
         f"https://files.test/qrza/{key(team, job, 'csv')}?type={CSV_TYPE}&name={name}"
     )

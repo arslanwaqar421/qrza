@@ -1,5 +1,6 @@
 """Personal, group and workspace reports through the API, against the real database."""
 
+import sys
 import uuid
 from datetime import date, timedelta
 from typing import Any
@@ -19,11 +20,21 @@ from .test_settlements_api import pay, payment
 
 pytestmark = pytest.mark.integration
 
-__all__ = ["api", "team"]  # fixtures used by name
+__all__ = ["api", "fresh_dates", "team"]  # fixtures used by name
 
 OTHER = uuid.uuid5(uuid.UUID("6f1d3c52-6b0e-4a43-9a51-6a2b8f0c4e11"), "Other")
 TODAY = today()  # in Asia/Karachi, as the reports take it
 EARLIER = TODAY - timedelta(days=40)  # always an earlier calendar month
+
+
+@pytest.fixture(autouse=True)
+def fresh_dates(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dates above as of this test: the suite may have started before midnight."""
+    now = today()
+    dates = {"TODAY": now, "EARLIER": now - timedelta(days=40)}
+    for module in (sys.modules[__name__], request.module):
+        for name, value in dates.items():
+            monkeypatch.setattr(module, name, value)
 
 
 def month(day: date) -> str:
