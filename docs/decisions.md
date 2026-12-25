@@ -276,5 +276,6 @@ Recky approved the design (Home, Group and Add expense, light and dark).
   row-level security decides what counts, and oversight is never on.
 - Totals are per currency and never added together. As in `/balances/me`, they are
   netted per person inside a workspace, never between workspaces.
-- The app follows the phone's light or dark setting. Colours live in
-  `mobile/src/ui/theme.ts`; the main buttons take theirs from one value there.
+- The app follows the phone's light or dark setting. Recky picked the Orange colours.
+  Each setting has five (background, text, buttons, "owed to you" and "you owe") in
+  `mobile/src/ui/theme.ts`, and the app works out every other colour from those.
