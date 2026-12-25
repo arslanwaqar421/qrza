@@ -95,6 +95,9 @@ otherwise, that entry wins; the overrides are noted below.
   `POST {ws}/invitations` with `kind: link`, which still works.
 - `POST /invitations/reject` ends an email invitation for good. A link is
   shared, so rejecting it changes nothing for anyone else.
+- An email invitation is mailed to the invitee (2026-12-25), as a group
+  invitation is: our own words and the link, never the workspace's or the
+  inviter's name. The inviter still sees the link once, to share another way.
 
 ## 2026-12-22: Google sign-in
 
