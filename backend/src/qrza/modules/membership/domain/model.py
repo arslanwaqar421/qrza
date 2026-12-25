@@ -12,6 +12,7 @@ class Member:
     role: str
     status: str
     joined_at: datetime
+    deactivated: bool = False
 
 
 @dataclass(frozen=True, slots=True)

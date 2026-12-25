@@ -18,6 +18,7 @@ from .helpers import Sessions
 from .test_groups_api import Api, Team, api, team
 from .test_notifications_api import inbox
 from .test_recurring_api import created, listing, one, patch, plan, template, today
+from .test_workspaces_api import deactivate
 
 pytestmark = pytest.mark.integration
 
@@ -327,6 +328,18 @@ async def test_a_deactivated_creator_gets_it_paused_without_a_notice(
     assert found["failure_count"] == 0
     assert await posted(seed, job) == []
     assert await notices(seed, job) == 0
+
+
+async def test_an_occurrence_with_a_deactivated_participant_is_skipped_not_deleted(
+    api: Api, team: Team, seed: AsyncEngine, app_sessions: Sessions
+) -> None:
+    job = await recurring(api, team)
+    await deactivate(seed, team.other)
+    await post_due(app_sessions, job)
+    found = await state(seed, job)
+    assert (found["status"], found["last_error_code"]) == ("active", "user_deactivated")
+    assert (found["failure_count"], found["next_occurrence"]) == (1, today())
+    assert await posted(seed, job) == []
 
 
 async def archive(api: Api, team: Team, seed: AsyncEngine, job: Job) -> None:

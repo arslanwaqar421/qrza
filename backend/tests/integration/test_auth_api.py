@@ -268,8 +268,15 @@ async def test_inactive_users_cannot_log_in_or_use_tokens(
         id=registered["user"]["id"],
     )
     refused = await api.login(email)
-    assert refused.status_code == 401
-    assert comparable(refused) == comparable(await api.login(new_email()))
+    if status == "deactivated":
+        # The right password of a deactivated account starts reactivation instead.
+        assert refused.status_code == 409
+        assert refused.json()["code"] == "account_deactivated"
+        wrong = await api.login(email, "not the password")
+        assert comparable(wrong) == comparable(await api.login(new_email()))
+    else:
+        assert refused.status_code == 401
+        assert comparable(refused) == comparable(await api.login(new_email()))
     assert (await api.me(registered["access_token"])).status_code == 401
     assert (await api.refresh(registered["refresh_token"])).status_code == 401
 
@@ -799,3 +806,128 @@ async def test_an_unexpected_database_error_logs_no_values(
     logged = repr(entries)
     for value in (secret_hash, "bGVha2VkLWhhc2g", password, email):
         assert value not in logged
+
+
+# ---------------------------------------------------------------- deactivation
+
+
+async def deactivated(api: Api, seed: AsyncEngine) -> tuple[Any, str]:
+    """A registered account, deactivated through the API; returns its sign-in and email."""
+    account = await api.register()
+    email = account["user"]["email"]
+    response = await api.post_authed("/api/v1/me/deactivate", account["access_token"])
+    assert response.status_code == 202, response.text
+    return account, email
+
+
+async def ticket_for(api: Api, email: str) -> dict[str, Any]:
+    response = await api.login(email)
+    assert response.status_code == 409, response.text
+    body: dict[str, Any] = response.json()
+    assert body["code"] == "account_deactivated"
+    return body
+
+
+async def test_a_deactivated_user_with_the_right_password_gets_a_ticket(
+    api: Api, seed: AsyncEngine
+) -> None:
+    account, email = await deactivated(api, seed)
+    wrong = await api.login(email, "not the password")
+    assert wrong.status_code == 401
+    assert wrong.json()["code"] == "invalid_credentials"
+
+    body = await ticket_for(api, email)
+    assert len(body["reactivation_ticket"]) >= 20
+    expires = datetime.fromisoformat(body["reactivation_expires_at"])
+    assert timedelta(minutes=9) < expires - datetime.now(UTC) <= timedelta(minutes=10)
+    assert "access_token" not in body
+    # The old tokens are dead.
+    assert (await api.me(account["access_token"])).status_code == 401
+    assert (await api.refresh(account["refresh_token"])).status_code == 401
+    rows = await scalar(
+        seed,
+        "SELECT count(*) FROM qrza.auth_sessions WHERE user_id = :u"
+        " AND revoked_reason = 'deactivated'",
+        u=account["user"]["id"],
+    )
+    assert rows == 1
+    assert (
+        await scalar(seed, "SELECT status FROM qrza.users WHERE id = :u", u=account["user"]["id"])
+        == "deactivated"
+    )
+
+
+async def test_reactivating_restores_the_account_with_a_new_session(
+    api: Api, seed: AsyncEngine
+) -> None:
+    account, email = await deactivated(api, seed)
+    ticket = (await ticket_for(api, email))["reactivation_ticket"]
+    response = await api.http.post("/api/v1/auth/reactivate", json={"ticket": ticket})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["user"]["id"] == account["user"]["id"]
+    assert (await api.me(body["access_token"])).status_code == 200
+    # The old session stays dead; the ticket is single use.
+    assert (await api.me(account["access_token"])).status_code == 401
+    again = await api.http.post("/api/v1/auth/reactivate", json={"ticket": ticket})
+    assert again.status_code == 410
+    assert again.json()["code"] == "token_invalid"
+    assert (await api.login(email)).status_code == 200
+
+
+async def test_a_new_ticket_retires_the_earlier_one(api: Api, seed: AsyncEngine) -> None:
+    _, email = await deactivated(api, seed)
+    first = (await ticket_for(api, email))["reactivation_ticket"]
+    second = (await ticket_for(api, email))["reactivation_ticket"]
+    old = await api.http.post("/api/v1/auth/reactivate", json={"ticket": first})
+    assert old.status_code == 410
+    fresh = await api.http.post("/api/v1/auth/reactivate", json={"ticket": second})
+    assert fresh.status_code == 200
+
+
+async def test_an_unknown_or_expired_ticket_is_refused(api: Api, seed: AsyncEngine) -> None:
+    account, email = await deactivated(api, seed)
+    unknown = await api.http.post(
+        "/api/v1/auth/reactivate", json={"ticket": tokens.new_single_use_token()[0]}
+    )
+    assert unknown.status_code == 410
+    ticket = (await ticket_for(api, email))["reactivation_ticket"]
+    await execute(
+        seed,
+        "UPDATE qrza.auth_tokens SET expires_at = now() - interval '1 second'"
+        " WHERE user_id = :u AND purpose = 'reactivation'",
+        u=account["user"]["id"],
+    )
+    expired = await api.http.post("/api/v1/auth/reactivate", json={"ticket": ticket})
+    assert expired.status_code == 410
+    assert expired.json()["code"] == "token_invalid"
+
+
+async def test_a_ticket_of_an_active_user_is_refused(api: Api, seed: AsyncEngine) -> None:
+    account, email = await deactivated(api, seed)
+    ticket = (await ticket_for(api, email))["reactivation_ticket"]
+    await execute(
+        seed,
+        "UPDATE qrza.users SET status = 'active' WHERE id = :u",
+        u=account["user"]["id"],
+    )
+    response = await api.http.post("/api/v1/auth/reactivate", json={"ticket": ticket})
+    assert response.status_code == 410
+
+
+async def test_a_deactivated_user_cannot_reset_their_password(api: Api, seed: AsyncEngine) -> None:
+    account, email = await deactivated(api, seed)
+    forgot = await api.http.post("/api/v1/auth/password/forgot", json={"email": email})
+    assert forgot.status_code == 202
+    live = await scalar(
+        seed,
+        "SELECT count(*) FROM qrza.auth_tokens WHERE user_id = :u"
+        " AND purpose = 'password_reset' AND used_at IS NULL AND expires_at > now()",
+        u=account["user"]["id"],
+    )
+    assert live == 0
+
+
+async def test_a_malformed_ticket_is_a_validation_error(api: Api) -> None:
+    response = await api.http.post("/api/v1/auth/reactivate", json={"ticket": "short"})
+    assert response.status_code == 422

@@ -9,6 +9,10 @@ cannot lock the owner out; only many addresses together can reach the per-email
 limit. Windows are fixed, one minute, kept in Redis. Token responses are never
 cached. Every failed sign-in or refresh gets the same response whatever the cause.
 
+A deactivated account's correct password (or linked Google identity) gets 409
+``account_deactivated`` with a ten-minute ``reactivation_ticket``; ``/reactivate``
+redeems it for a new session. A wrong password stays the generic 401.
+
 Asking for a password reset answers 202 with no body before anything is looked
 up (the work runs after the response), so neither the answer nor its timing says
 whether the email has an account. An invalid, expired or used verification or
@@ -85,6 +89,7 @@ from qrza.modules.auth.api.schemas import (
     LoginRequest,
     OAuthNonceResponse,
     OAuthSignInRequest,
+    ReactivateRequest,
     RefreshRequest,
     RegisterRequest,
     ResetPasswordRequest,
@@ -93,6 +98,7 @@ from qrza.modules.auth.api.schemas import (
     VerifyEmailRequest,
 )
 from qrza.modules.auth.domain.errors import (
+    AccountDeactivatedError,
     AccountExistsLinkRequiredError,
     EmailTakenError,
     IdentityAlreadyLinkedError,
@@ -201,6 +207,19 @@ def _invalid_token() -> ApiError:
     return ApiError(410, "token_invalid", "This link is invalid or has expired.")
 
 
+def _account_deactivated(error: AccountDeactivatedError) -> ApiError:
+    return ApiError(
+        409,
+        "account_deactivated",
+        "This account is deactivated. Confirm to reactivate it.",
+        extensions={
+            "reactivation_ticket": error.ticket,
+            "reactivation_expires_at": error.expires_at.isoformat(),
+        },
+        headers=NO_STORE,
+    )
+
+
 def _busy() -> ApiError:
     return ApiError(503, "service_unavailable", "Try again shortly.", headers={"Retry-After": "1"})
 
@@ -281,12 +300,35 @@ async def login(
     except InvalidCredentialsError:
         failed = True
         raise _invalid_credentials() from None
+    except AccountDeactivatedError as deactivated:
+        # The password was right, so this is not a failed attempt.
+        raise _account_deactivated(deactivated) from None
     except PasswordHashingBusyError:
         raise _busy() from None
     finally:
         if not failed:
             await refund(redis, pair_slot)
             await refund(redis, email_slot)
+    response.headers.update(NO_STORE)
+    return _sign_in_response(signed_in)
+
+
+@router.post("/reactivate", response_model=SignInResponse)
+async def reactivate(
+    *,
+    body: ReactivateRequest,
+    request: Request,
+    response: Response,
+    sessions: Sessions,
+    keys: Keys,
+    client: Client,
+    ip: ClientIp,
+) -> SignInResponse:
+    await enforce(_redis(request), [RateRule("reactivate:ip", ip, LOGIN_PER_IP)])
+    try:
+        signed_in = await accounts.reactivate(sessions, keys, ticket=body.ticket, client=client)
+    except InvalidSingleUseTokenError:
+        raise _invalid_token() from None
     response.headers.update(NO_STORE)
     return _sign_in_response(signed_in)
 
@@ -329,6 +371,8 @@ async def _provider_sign_in(
         raise ApiError(
             401, "oauth_failed", "Sign-in with the provider failed. Try again."
         ) from None
+    except AccountDeactivatedError as deactivated:
+        raise _account_deactivated(deactivated) from None
     except ProviderEmailNotVerifiedError:
         raise ApiError(
             403, "email_not_verified", "The provider has not verified this email."

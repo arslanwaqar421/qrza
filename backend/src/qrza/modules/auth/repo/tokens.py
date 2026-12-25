@@ -11,6 +11,7 @@ context, under row-level security.
 """
 
 import uuid
+from datetime import datetime
 from typing import Literal
 
 from sqlalchemy import text
@@ -18,15 +19,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.ids import uuid7
 
-Purpose = Literal["email_verification", "password_reset"]
+Purpose = Literal["email_verification", "password_reset", "reactivation"]
 EMAIL_VERIFICATION: Purpose = "email_verification"
 PASSWORD_RESET: Purpose = "password_reset"  # noqa: S105 - a purpose, not a secret
+REACTIVATION: Purpose = "reactivation"
 
 
 async def find_owner(
     session: AsyncSession, token_hash: bytes, purpose: Purpose
 ) -> uuid.UUID | None:
-    """The active user a live token of this purpose belongs to, if any."""
+    """The user a live token of this purpose belongs to, if any: an active user for
+    a verification or reset, a deactivated one for a reactivation ticket."""
+    if purpose == REACTIVATION:
+        found: uuid.UUID | None = (
+            await session.execute(
+                text("SELECT app.reactivation_ticket_owner(:hash)"), {"hash": token_hash}
+            )
+        ).scalar_one_or_none()
+        return found
     owner: uuid.UUID | None = (
         await session.execute(
             text("SELECT app.auth_token_owner(:hash, :purpose)"),
@@ -88,3 +98,17 @@ async def redeem(session: AsyncSession, token_hash: bytes, purpose: Purpose) -> 
         )
     ).one_or_none()
     return row is not None
+
+
+async def expiry(session: AsyncSession, token_hash: bytes) -> datetime:
+    """When the context user's token expires (the database set it on insert)."""
+    expires_at: datetime = (
+        await session.execute(
+            text(
+                "SELECT expires_at FROM auth_tokens"
+                " WHERE token_hash = :hash AND user_id = app.current_user_id()"
+            ),
+            {"hash": token_hash},
+        )
+    ).scalar_one()
+    return expires_at

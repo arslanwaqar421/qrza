@@ -507,17 +507,30 @@ async def test_token_version_can_only_increase(app_sessions: Sessions) -> None:
         )
 
 
-@pytest.mark.parametrize("assignment", ["status = 'active'", "email = 'new@example.test'"])
-async def test_a_user_cannot_set_their_own_status_or_email(
-    app_sessions: Sessions, assignment: str
-) -> None:
+async def test_a_user_cannot_set_their_own_email(app_sessions: Sessions) -> None:
     alice = await make_user(app_sessions)
     with pytest.raises(DBAPIError, match="permission denied"):
         await run(
             app_sessions,
-            f"UPDATE users SET {assignment} WHERE id = :id",  # noqa: S608
+            "UPDATE users SET email = 'new@example.test' WHERE id = :id",
             user=alice,
             id=alice,
+        )
+
+
+@pytest.mark.parametrize("status", ["deletion_requested", "anonymized"])
+async def test_a_user_can_only_deactivate_or_reactivate_their_own_status(
+    app_sessions: Sessions, status: str
+) -> None:
+    """Only active <-> deactivated is writable, and back only with a ticket (0052)."""
+    alice = await make_user(app_sessions)
+    with pytest.raises(DBAPIError, match="this status change is not allowed"):
+        await run(
+            app_sessions,
+            "UPDATE users SET status = :status WHERE id = :id",
+            user=alice,
+            id=alice,
+            status=status,
         )
 
 

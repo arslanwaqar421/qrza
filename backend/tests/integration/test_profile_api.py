@@ -7,11 +7,16 @@ import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from qrza.core.db import sqlstate
+from qrza.modules.auth.public import AccountNotActiveError, AuthenticatedUser, deactivate
 
 from .helpers import Sessions, run
+from .test_expenses_api import body, trip
+from .test_expenses_api import post as post_expense
 from .test_groups_api import Api, Person, Team, api, codes, team
 from .test_notifications_api import INBOX
 from .test_workspaces_api import API, PASSWORD
@@ -277,3 +282,160 @@ async def test_jwks_publishes_the_public_key_tokens_name(api: Api) -> None:
     assert set(key) == {"kty", "crv", "x", "y", "kid", "use", "alg"}
     assert (key["kty"], key["crv"], key["use"], key["alg"]) == ("EC", "P-256", "sig", "ES256")
     assert _header(account["access_token"])["kid"] == key["kid"]
+
+
+# ---------------------------------------------------------------- deactivation
+
+
+async def owes(api: Api, team: Team) -> tuple[str, dict[str, Any]]:
+    """``team.member`` pays 300.00 shared with ``team.other``: ``other`` owes them 150.00."""
+    group = await trip(api, team)
+    created = await post_expense(
+        api, team, group, team.member, body(team.member, team.member, team.other)
+    )
+    assert created.status_code == 201, created.text
+    [debt] = created.json()["debts"]
+    return group, debt
+
+
+async def test_deactivating_ends_every_session(api: Api) -> None:
+    me = await api.person("Ayesha")
+    response = await api.call("POST", "/me/deactivate", me)
+    assert response.status_code == 202, response.text
+    assert response.content == b""
+    # The access token is dead, and so is signing in with the same password
+    # (it starts reactivation instead).
+    assert (await api.call("GET", "/me", me)).status_code == 401
+    assert (await api.call("POST", "/me/deactivate", me)).status_code == 401
+    login = await api.http.post(f"{API}/auth/login", json={"email": me.email, "password": PASSWORD})
+    assert login.status_code == 409
+    assert login.json()["code"] == "account_deactivated"
+
+
+async def test_deactivation_revokes_the_refresh_token_too(api: Api) -> None:
+    email = f"user-{uuid.uuid4().hex[:12]}@example.test"
+    registered = await api.http.post(
+        f"{API}/auth/register", json={"email": email, "password": PASSWORD, "display_name": "A"}
+    )
+    body_ = registered.json()
+    headers = {"Authorization": f"Bearer {body_['access_token']}"}
+    assert (await api.http.post(f"{API}/me/deactivate", headers=headers)).status_code == 202
+    refreshed = await api.http.post(
+        f"{API}/auth/refresh", json={"refresh_token": body_["refresh_token"]}
+    )
+    assert refreshed.status_code == 401
+    assert refreshed.json()["code"] == "invalid_refresh_token"
+
+
+async def test_an_open_debt_blocks_deactivation_for_both_sides(api: Api, team: Team) -> None:
+    await owes(api, team)
+    for who in (team.member, team.other):  # creditor and debtor
+        refused = await api.call("POST", "/me/deactivate", who)
+        assert (refused.status_code, refused.json()["code"]) == (409, "open_balances")
+        # Nothing changed: the same token still works.
+        assert (await api.call("GET", "/me", who)).status_code == 200
+    # Someone with no part in it may leave.
+    assert (await api.call("POST", "/me/deactivate", team.viewer)).status_code == 202
+
+
+async def test_a_partly_settled_debt_blocks_and_a_settled_one_does_not(
+    api: Api, team: Team
+) -> None:
+    _, debt = await owes(api, team)
+    paid = await api.http.post(
+        f"{API}{team.path}/settlements",
+        json={
+            "debt_id": debt["id"],
+            "amount": {"amount": "100.00", "currency": "PKR"},
+            "method": "cash",
+        },
+        headers={**team.other.headers, "Idempotency-Key": uuid.uuid4().hex},
+    )
+    assert paid.status_code == 201, paid.text
+    assert (await api.call("POST", "/me/deactivate", team.other)).status_code == 409
+    rest = await api.http.post(
+        f"{API}{team.path}/settlements",
+        json={
+            "debt_id": debt["id"],
+            "amount": {"amount": "50.00", "currency": "PKR"},
+            "method": "cash",
+        },
+        headers={**team.other.headers, "Idempotency-Key": uuid.uuid4().hex},
+    )
+    assert rest.status_code == 201, rest.text
+    assert (await api.call("POST", "/me/deactivate", team.other)).status_code == 202
+    assert (await api.call("POST", "/me/deactivate", team.member)).status_code == 202
+
+
+async def test_a_pending_settlement_blocks_deactivation(api: Api, team: Team) -> None:
+    await api.ok("PATCH", team.path, team.owner, {"settlement_policy": "recipient_confirmation"})
+    _, debt = await owes(api, team)
+    paid = await api.http.post(
+        f"{API}{team.path}/settlements",
+        json={
+            "debt_id": debt["id"],
+            "amount": {"amount": "150.00", "currency": "PKR"},
+            "method": "cash",
+        },
+        headers={**team.other.headers, "Idempotency-Key": uuid.uuid4().hex},
+    )
+    assert paid.status_code == 201, paid.text
+    assert paid.json()["status"] == "pending"
+    # Even the debt being fully covered, the payment still has to be answered.
+    for who in (team.other, team.member):
+        refused = await api.call("POST", "/me/deactivate", who)
+        assert (refused.status_code, refused.json()["code"]) == (409, "open_balances")
+    confirmed = await api.call(
+        "POST", f"{team.path}/settlements/{paid.json()['id']}/confirm", team.member
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert (await api.call("POST", "/me/deactivate", team.other)).status_code == 202
+
+
+async def test_the_database_refuses_deactivation_with_open_balances(api: Api, team: Team) -> None:
+    """Defence in depth behind the API's own check (migration 0052)."""
+    await owes(api, team)
+    with pytest.raises(DBAPIError) as refused:
+        await run(
+            api.app.state.session_factory,
+            "UPDATE users SET status = 'deactivated' WHERE id = app.current_user_id()",
+            team.other.id,
+        )
+    assert sqlstate(refused.value) == "23514"
+
+
+async def test_the_app_cannot_set_other_statuses_or_reactivate_without_a_ticket(
+    api: Api,
+) -> None:
+    me = await api.person("Ayesha")
+    sessions = api.app.state.session_factory
+    for status in ("deletion_requested", "anonymized"):
+        with pytest.raises(DBAPIError) as refused:
+            await run(
+                sessions,
+                "UPDATE users SET status = :status WHERE id = app.current_user_id()",
+                me.id,
+                status=status,
+            )
+        assert sqlstate(refused.value) == "42501"
+    assert (await api.call("POST", "/me/deactivate", me)).status_code == 202
+    with pytest.raises(DBAPIError) as refused:
+        await run(
+            sessions,
+            "UPDATE users SET status = 'active' WHERE id = app.current_user_id()",
+            me.id,
+        )
+    assert sqlstate(refused.value) == "42501"
+
+
+async def test_deactivating_a_non_active_account_is_a_conflict(api: Api, seed: AsyncEngine) -> None:
+    me = await api.person("Ayesha")
+    async with seed.begin() as conn:
+        await conn.execute(
+            text("UPDATE qrza.users SET status = 'deletion_requested' WHERE id = :id"),
+            {"id": me.id},
+        )
+    with pytest.raises(AccountNotActiveError):
+        await deactivate(
+            api.app.state.session_factory, AuthenticatedUser(user_id=me.id, session_id=uuid.uuid4())
+        )

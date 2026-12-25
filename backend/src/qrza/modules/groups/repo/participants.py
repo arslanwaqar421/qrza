@@ -26,7 +26,8 @@ _MANAGER = "(m.role IN ('owner', 'admin') OR (m.role = 'member' AND g.created_by
 # anyone who can see the group, external participants included (who read no
 # workspace_members row); the rest comes from the caller's own view.
 _SELECT = (
-    "SELECT p.user_id, r.display_name, r.role, p.status, p.joined_at"
+    "SELECT p.user_id, r.display_name, r.role, p.status, p.joined_at,"
+    " app.user_is_deactivated(p.user_id) AS deactivated"
     " FROM group_participants p"
     " JOIN app.group_roster(:g) r ON r.user_id = p.user_id"
     " WHERE p.group_id = :g AND p.workspace_id = app.current_workspace()"
@@ -41,6 +42,7 @@ class ParticipantRow:
     role: str
     status: str
     joined_at: datetime
+    deactivated: bool
 
 
 def _participant(row: Any) -> ParticipantRow:
@@ -50,6 +52,7 @@ def _participant(row: Any) -> ParticipantRow:
         role=row.role,
         status=row.status,
         joined_at=row.joined_at,
+        deactivated=bool(row.deactivated),
     )
 
 
@@ -128,6 +131,25 @@ async def is_active_member(session: AsyncSession, user_id: uuid.UUID) -> bool:
         )
     ).scalar_one()
     return bool(found)
+
+
+async def is_deactivated(session: AsyncSession, user_id: uuid.UUID) -> bool:
+    """The person's account is deactivated (false for anyone outside the workspace)."""
+    found = (
+        await session.execute(text("SELECT app.user_is_deactivated(:u)"), {"u": user_id})
+    ).scalar_one()
+    return bool(found)
+
+
+async def deactivated_among(session: AsyncSession, user_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    """Those of ``user_ids`` whose accounts are deactivated (outside the workspace: none)."""
+    if not user_ids:
+        return set()
+    rows = await session.execute(
+        text("SELECT u FROM unnest(CAST(:ids AS uuid[])) AS u WHERE app.user_is_deactivated(u)"),
+        {"ids": user_ids},
+    )
+    return {row.u for row in rows}
 
 
 async def add(session: AsyncSession, group_id: uuid.UUID, user_id: uuid.UUID) -> None:

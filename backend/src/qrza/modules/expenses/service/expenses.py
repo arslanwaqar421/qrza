@@ -26,6 +26,7 @@ from qrza.modules.expenses.domain.errors import (
     ExpensePermissionError,
     IdempotencyKeyReusedError,
     InvalidExpenseError,
+    UserDeactivatedError,
 )
 from qrza.modules.expenses.domain.splits import Share, SplitError, calculate_shares
 from qrza.modules.expenses.domain.views import (
@@ -42,6 +43,7 @@ from qrza.modules.expenses.repo import ledger, reads
 from qrza.modules.expenses.service import posting
 from qrza.modules.groups.public import (
     active_participant_ids,
+    deactivated_among,
     oversight_reading,
     visible_group,
     writable_group,
@@ -287,6 +289,16 @@ async def _replay(
     return Created(await _detail(scope, earlier.id), replayed=True)
 
 
+async def _refuse_deactivated(
+    scope: WorkspaceScope, draft: ExpenseDraft, already: set[uuid.UUID]
+) -> None:
+    """A deactivated person may not be newly put on an expense; ``already`` are
+    those it already includes, who may stay."""
+    named = (set(draft.payers) | {p.user_id for p in draft.participants}) - already
+    if named and await deactivated_among(scope, named):
+        raise UserDeactivatedError
+
+
 async def create_expense(
     scope: WorkspaceScope,
     group_id: uuid.UUID,
@@ -306,6 +318,7 @@ async def create_expense(
     _require_role(scope, _CREATOR_ROLES)
     await writable_group(scope, group_id)
     _check_date(draft)
+    await _refuse_deactivated(scope, draft, set())
     if idempotency is None:
         expense_id = await posting.post_expense(session, scope.workspace_id, group_id, draft)
         return Created(await _detail(scope, expense_id), replayed=False)
@@ -351,6 +364,10 @@ async def edit_expense(
         scope.session, draft.category_id
     ):
         raise InvalidExpenseError("unknown category or person")
+    revision = [current.shown_revision_id]
+    included = {p.user_id for p in await reads.payers_of(scope.session, revision)}
+    included |= {s.user_id for s in await reads.splits_of(scope.session, revision)}
+    await _refuse_deactivated(scope, draft, included)
     await posting.edit_expense(scope.session, expense_id, expected_revision, draft, reason=reason)
     return await _detail(scope, expense_id)
 
