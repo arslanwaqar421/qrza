@@ -1,6 +1,6 @@
 import { Stack } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { ApiError, messageFor, SignedOutError } from "../../api/errors";
 import { type DeviceSession, deviceLabel, listSessions, signOutSession } from "../../api/sessions";
@@ -9,7 +9,7 @@ import { Button } from "../../ui/Button";
 import { Loadable } from "../../ui/Loadable";
 import { Notice } from "../../ui/Notice";
 import { Screen } from "../../ui/Screen";
-import { colors, space } from "../../ui/theme";
+import { makeStyles, radius, space } from "../../ui/theme";
 
 function when(timestamp: string): string {
   return new Date(timestamp).toLocaleString();
@@ -17,6 +17,7 @@ function when(timestamp: string): string {
 
 /** Where the person is signed in, with a way to sign another device out. */
 export default function Devices() {
+  const styles = useStyles();
   const query = useQuery(listSessions);
   const sessions = query.data;
   const [signingOut, setSigningOut] = useState<string | null>(null);
@@ -92,14 +93,14 @@ export default function Devices() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   card: {
     gap: space.xs,
     padding: space.md,
-    borderRadius: 8,
+    borderRadius: radius.md,
     backgroundColor: colors.surface,
   },
   title: { fontSize: 16, fontWeight: "600", color: colors.text },
   current: { fontSize: 14, fontWeight: "600", color: colors.primary },
   muted: { fontSize: 14, color: colors.muted },
-});
+}));

@@ -1,10 +1,10 @@
-"""Scopes for the few group routes external participants use.
+"""Scopes for the routes external participants use.
 
 ``GroupSession`` reads ``workspace_id`` and ``group_id`` from the path and admits
 an active member of the workspace (as ``WorkspaceSession`` does) or an active
 external participant of that group, whose scope carries the role ``external``.
 ``ParticipantSession`` admits a member, or an external participant of any group
-of the workspace, for routes addressed by an expense id. Anyone else gets the
+of the workspace, for routes addressed by an expense, debt, payment or file id. Anyone else gets the
 same 404 as for a workspace that does not exist. Every other route keeps
 ``WorkspaceSession``, so external participants get 404 there.
 """

@@ -80,11 +80,10 @@ async def workspace_bytes(session: AsyncSession) -> int:
     return int(result.scalar_one() or 0)
 
 
-async def caller_role(session: AsyncSession) -> str | None:
-    """The caller's role in the workspace in context; None unless an active member."""
-    result = await session.execute(text("SELECT app.member_role(app.current_workspace())"))
-    role: str | None = result.scalar_one()
-    return role
+async def can_contribute(session: AsyncSession) -> bool:
+    """Whether the caller may upload in the workspace in context: an Owner, Admin or
+    Member, or an external participant of one of its groups."""
+    return bool((await session.execute(text("SELECT app.can_contribute()"))).scalar_one())
 
 
 async def count_pending(session: AsyncSession) -> int:

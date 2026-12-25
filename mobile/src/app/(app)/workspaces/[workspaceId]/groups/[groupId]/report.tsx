@@ -1,6 +1,5 @@
 import { Stack, useLocalSearchParams } from "expo-router";
 import { useCallback } from "react";
-import { Text } from "react-native";
 
 import { getGroupReport, type GroupReport, type Spent } from "../../../../../../api/reports";
 import { useSession } from "../../../../../../auth/useSession";
@@ -12,10 +11,10 @@ import { Loadable } from "../../../../../../ui/Loadable";
 import {
   PeriodLine,
   ReportByPeriod,
+  ReportNote,
   ReportRow,
   Section,
   shareText,
-  styles,
 } from "../../../../../../ui/Report";
 import { Screen } from "../../../../../../ui/Screen";
 
@@ -74,7 +73,7 @@ function Figures({ workspaceId, report }: { workspaceId: string; report: GroupRe
     <>
       <PeriodLine from={report.from} to={report.to} />
       {totals.expense_count === 0 ? (
-        <Text style={styles.muted}>No expenses in this period.</Text>
+        <ReportNote>No expenses in this period.</ReportNote>
       ) : (
         <>
           <Section title="Totals">

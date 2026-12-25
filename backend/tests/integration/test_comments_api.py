@@ -84,7 +84,11 @@ async def test_people_on_the_expense_comment_and_the_group_reads(api: Api, team:
         "edited_at",
     }
     assert first["body"] == "Paid\nin cash"
-    assert first["author"] == {"id": str(team.member.id), "display_name": "Member"}
+    assert first["author"] == {
+        "id": str(team.member.id),
+        "display_name": "Member",
+        "avatar_id": None,
+    }
     assert (first["expense_id"], first["parent_id"], first["deleted"]) == (spent, None, False)
     assert first["edited_at"] is None
     reply = await said(api, team, team.other, spent, parent_id=first["id"])

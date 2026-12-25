@@ -3,11 +3,16 @@
 export type WorkspaceRole = "owner" | "admin" | "member" | "viewer";
 export type SettlementPolicy = "automatic" | "recipient_confirmation";
 
+/** "external" is a guest: someone in a group who is no member of its workspace. */
+export type WorkspaceAccess = WorkspaceRole | "external";
+
 export interface Workspace {
   id: string;
   type: "personal" | "organization";
   name: string;
   description: string | null;
+  /** The logo to show (GET /pictures/{id}), null for none. */
+  logo_id?: string | null;
   base_currency: string;
   settlement_policy: SettlementPolicy;
   /** Owner's switch: Owners and Admins may read, audited, groups they are not in. */
@@ -17,7 +22,7 @@ export interface Workspace {
   version: number;
   created_at: string;
   updated_at: string;
-  role: WorkspaceRole;
+  role: WorkspaceAccess;
   /** True once the workspace has an expense: base_currency can no longer change. */
   currency_locked: boolean;
 }
@@ -31,6 +36,8 @@ export interface CursorPage<T> {
 export interface Member {
   id: string;
   display_name: string;
+  /** The profile picture to show (GET /pictures/{id}), null for none. */
+  avatar_id?: string | null;
   role: WorkspaceRole;
   status: "active" | "left" | "removed";
   joined_at: string;
@@ -40,6 +47,7 @@ export interface Member {
 export interface DirectoryEntry {
   id: string;
   display_name: string;
+  avatar_id?: string | null;
   role: WorkspaceRole;
 }
 
@@ -107,6 +115,8 @@ export interface Group {
   id: string;
   name: string;
   description: string | null;
+  /** The picture to show (GET /pictures/{id}), null for none. */
+  image_id?: string | null;
   status: "active" | "archived";
   created_by: string;
   archived_at: string | null;
@@ -117,9 +127,26 @@ export interface Group {
   is_manager: boolean;
 }
 
+/** A group the current user is a guest of (GET /me/shared-groups). */
+export interface SharedGroup {
+  workspace_id: string;
+  workspace_name: string;
+  workspace_status: "active" | "archived";
+  currency: string;
+  settlement_policy: SettlementPolicy;
+  group_id: string;
+  group_name: string;
+  group_status: "active" | "archived";
+  shared_by: string;
+  joined_at: string;
+  /** Signed decimal: positive when the current user is owed, negative when they owe. */
+  net: string;
+}
+
 export interface Participant {
   user_id: string;
   display_name: string;
+  avatar_id?: string | null;
   role: "manager" | "member" | "viewer" | "external";
   status: "active" | "left" | "removed";
   joined_at: string;
@@ -159,6 +186,8 @@ export interface Money {
 export interface Person {
   id: string;
   display_name: string | null;
+  /** Only where the API sends it: debts and my balances. */
+  avatar_id?: string | null;
 }
 
 export interface ExpenseSummary {
@@ -444,6 +473,7 @@ export interface Comment {
 export interface CommentAuthor {
   id: string;
   display_name: string | null;
+  avatar_id?: string | null;
 }
 
 /** Report amounts are decimal text in ``currency``; a net is signed (API spec 11.3). */

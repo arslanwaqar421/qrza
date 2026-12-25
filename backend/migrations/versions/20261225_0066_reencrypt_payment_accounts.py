@@ -1,10 +1,8 @@
 """Move payment account numbers to the current encryption key (#202).
 
-Revision ID: 0060
-Revises: 0057
+Revision ID: 0066
+Revises: 0065
 Create Date: 2026-12-25
-
-(0058 and 0059 are taken by work in progress; whichever lands last is re-pointed.)
 
 The worker's ``qrza.reencrypt_payment_accounts`` task, run by hand after a key
 rotation, re-encrypts every account sealed with an older key. The keys stay in the
@@ -29,8 +27,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0060"
-down_revision: str | Sequence[str] | None = "0057"
+revision: str = "0066"
+down_revision: str | Sequence[str] | None = "0065"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

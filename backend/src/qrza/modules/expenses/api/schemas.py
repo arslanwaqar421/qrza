@@ -188,6 +188,8 @@ class ExpenseSummaryResponse(BaseModel):
     revision_no: int
     version: int
     created_by: PersonResponse
+    paid_by: PersonResponse | None = Field(description="Whoever paid most of it")
+    payer_count: int
     my_share: str
     my_net: str = Field(description="What you paid minus your share; negative when you owe")
     created_at: datetime

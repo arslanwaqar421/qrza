@@ -1,11 +1,11 @@
 import { useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Text, View } from "react-native";
 
 import { resendVerification } from "../api/account";
 import { messageFor, SignedOutError } from "../api/errors";
 import { Button } from "./Button";
 import { Notice } from "./Notice";
-import { colors, space } from "./theme";
+import { makeStyles, radius, space } from "./theme";
 
 /**
  * Shown to someone whose email isn't verified yet, with a way to have the
@@ -13,6 +13,7 @@ import { colors, space } from "./theme";
  * a step was just refused for it.
  */
 export function VerifyEmailBanner({ email, purpose }: { email: string; purpose?: string }) {
+  const styles = useStyles();
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -58,15 +59,15 @@ export function VerifyEmailBanner({ email, purpose }: { email: string; purpose?:
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   banner: {
     gap: space.xs,
     padding: space.md,
-    borderRadius: 8,
+    borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.primary,
     backgroundColor: colors.surface,
   },
   title: { fontSize: 16, fontWeight: "600", color: colors.text },
   body: { fontSize: 14, color: colors.text },
-});
+}));

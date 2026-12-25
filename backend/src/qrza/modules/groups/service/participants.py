@@ -32,7 +32,7 @@ from qrza.modules.groups.domain.model import (
 from qrza.modules.groups.repo import participants as repo
 from qrza.modules.groups.service.access import managed, reading, visible, writable
 from qrza.modules.groups.service.errors import translated
-from qrza.modules.tenancy.public import WorkspaceScope, get_workspace
+from qrza.modules.tenancy.public import WorkspaceScope, workspace_currency
 
 log = get_logger(__name__)
 
@@ -151,7 +151,7 @@ async def group_balances(
         await visible(scope, group_id)
         names = await repo.profiles(scope.session, group_id)
         nets = await ledger_balances(scope.session, group_id)
-    currency = (await get_workspace(scope)).base_currency
+    currency = await workspace_currency(scope)
     balances = {user: ParticipantBalance(user, name, currency, 0) for user, name in names.items()}
     for net in nets:
         balances[net.user_id] = ParticipantBalance(

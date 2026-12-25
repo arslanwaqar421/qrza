@@ -1,21 +1,24 @@
-import { Stack, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { useState } from "react";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { Alert, Text, View } from "react-native";
 
-import { deactivateAccount } from "../../api/account";
-import { ApiError, messageFor, SignedOutError } from "../../api/errors";
-import { session } from "../../auth/session";
-import { useSession } from "../../auth/useSession";
-import { Button } from "../../ui/Button";
-import { Notice } from "../../ui/Notice";
-import { Screen } from "../../ui/Screen";
-import { colors, space } from "../../ui/theme";
+import { deactivateAccount } from "../../../api/account";
+import { ApiError, messageFor, SignedOutError } from "../../../api/errors";
+import { session } from "../../../auth/session";
+import { useSession } from "../../../auth/useSession";
+import { Button } from "../../../ui/Button";
+import { Heading } from "../../../ui/Heading";
+import { Notice } from "../../../ui/Notice";
+import { Picture } from "../../../ui/Picture";
+import { Screen } from "../../../ui/Screen";
+import { makeStyles, radius, space } from "../../../ui/theme";
 
 const OPEN_BALANCES =
   "You still have open balances. Settle them first, then deactivate your account.";
 const EVERYWHERE_FAILED = "Couldn't sign out your other devices. Check your connection and try again.";
 
 export default function Account() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const [busy, setBusy] = useState<"signOut" | "everywhere" | "deactivate" | null>(null);
@@ -81,11 +84,14 @@ export default function Account() {
   }
 
   return (
-    <Screen>
-      <Stack.Screen options={{ title: "Account" }} />
+    <Screen tab>
+      <Heading>You</Heading>
       <View style={styles.card}>
-        <Text style={styles.name}>{user.display_name}</Text>
-        {user.email ? <Text style={styles.muted}>{user.email}</Text> : null}
+        <Picture name={user.display_name} id={user.avatar_id} kind="person" size={56} />
+        <View style={styles.who}>
+          <Text style={styles.name}>{user.display_name}</Text>
+          {user.email ? <Text style={styles.muted}>{user.email}</Text> : null}
+        </View>
       </View>
       <Notice message={notice} />
       <Button
@@ -158,13 +164,16 @@ export default function Account() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   card: {
-    gap: space.xs,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.md,
     padding: space.md,
-    borderRadius: 8,
+    borderRadius: radius.md,
     backgroundColor: colors.surface,
   },
+  who: { flex: 1, gap: space.xs },
   name: { fontSize: 18, fontWeight: "600", color: colors.text },
   muted: { fontSize: 14, color: colors.muted },
-});
+}));

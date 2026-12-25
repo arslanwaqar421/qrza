@@ -224,3 +224,43 @@ describe("messageFor", () => {
     );
   });
 });
+
+describe("an image answer", () => {
+  const image = (type: string) =>
+    new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "content-type": type } });
+
+  beforeEach(() => {
+    globalThis.FileReader = class {
+      result: string | null = null;
+      onload: (() => void) | null = null;
+      readAsDataURL(blob: Blob) {
+        void blob.arrayBuffer().then((bytes) => {
+          this.result = `data:;base64,${btoa(String.fromCharCode(...new Uint8Array(bytes)))}`;
+          this.onload?.();
+        });
+      }
+    } as unknown as typeof FileReader;
+  });
+
+  it("becomes a data URI of its own type", async () => {
+    fetchMock.mockResolvedValueOnce(image("image/webp"));
+    await expect(request("/pictures/p1", { image: true })).resolves.toBe(
+      "data:image/webp;base64,AQID",
+    );
+  });
+
+  it("is refused when it isn't an image", async () => {
+    fetchMock.mockResolvedValueOnce(image("text/html"));
+    await expect(request("/pictures/p1", { image: true })).rejects.toMatchObject({
+      code: "bad_response",
+    });
+  });
+
+  it("still carries the API's refusal", async () => {
+    respond(404, { code: "picture_not_found" });
+    await expect(request("/pictures/p1", { image: true })).rejects.toMatchObject({
+      status: 404,
+      code: "picture_not_found",
+    });
+  });
+});

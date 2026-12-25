@@ -1,6 +1,6 @@
 import { Stack, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, ActivityIndicator, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, ActivityIndicator, Alert, Text, View } from "react-native";
 
 import { resendVerification } from "../api/account";
 import { AbortedError, ApiError, messageFor, SignedOutError } from "../api/errors";
@@ -8,6 +8,7 @@ import {
   acceptGroupInvitation,
   type GroupInvitationPreview,
   isPreview,
+  type JoinedGroup,
   previewGroupInvitation,
   rejectGroupInvitation,
 } from "../api/groupInvitations";
@@ -19,7 +20,7 @@ import { pendingLinks, useLinkToken } from "../links/pendingLinks";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { Screen } from "../ui/Screen";
-import { colors, space } from "../ui/theme";
+import { makeStyles, radius, space } from "../ui/theme";
 
 const INVALID = "This invitation is no longer valid. Ask the person who invited you for a new one.";
 
@@ -29,7 +30,10 @@ type Preview =
   | { status: "invalid" }
   | { status: "failed"; error: unknown };
 
-type Outcome = { kind: "joined"; groupName: string } | { kind: "declined" } | null;
+type Outcome =
+  | { kind: "joined"; groupName: string; group: JoinedGroup }
+ | { kind: "declined" }
+  | null;
 
 /** The account answering isn't the one the invitation was sent to. */
 const WRONG_ACCOUNT = "invitation_email_mismatch";
@@ -41,6 +45,7 @@ const WRONG_ACCOUNT = "invitation_email_mismatch";
  * forgotten once answered or refused.
  */
 export default function GroupInvite() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const token = useLinkToken("group-invite");
@@ -94,8 +99,8 @@ export default function GroupInvite() {
     setNeedsVerifying(false);
     try {
       if (kind === "accept") {
-        await acceptGroupInvitation(token);
-        setOutcome({ kind: "joined", groupName: preview.data.group_name });
+        const group = await acceptGroupInvitation(token);
+        setOutcome({ kind: "joined", groupName: preview.data.group_name, group });
         announce(`You joined ${preview.data.group_name}`);
       } else {
         await rejectGroupInvitation(token);
@@ -196,6 +201,15 @@ export default function GroupInvite() {
 
   const title = <Stack.Screen options={{ title: "Group invitation" }} />;
 
+  /** Home first, so going back from the group lands there. */
+  function openGroup(group: JoinedGroup) {
+    router.replace("/");
+    router.push({
+      pathname: "/workspaces/[workspaceId]/groups/[groupId]",
+      params: { workspaceId: group.workspace_id, groupId: group.group_id },
+    });
+  }
+
   if (outcome) {
     return (
       <Screen>
@@ -205,10 +219,14 @@ export default function GroupInvite() {
         </Text>
         {outcome.kind === "joined" ? (
           <Text style={styles.body}>
-            {"You're in the group now. Its members can add you to expenses."}
+            {"See what you owe, add expenses and settle up. You'll find the group on your home screen."}
           </Text>
         ) : null}
-        <Button title="Go to QRZA" onPress={() => router.replace("/")} />
+        {outcome.kind === "joined" ? (
+          <Button title="Open group" onPress={() => openGroup(outcome.group)} />
+        ) : (
+          <Button title="Go to QRZA" onPress={() => router.replace("/")} />
+        )}
       </Screen>
     );
   }
@@ -315,11 +333,11 @@ export default function GroupInvite() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
   body: { fontSize: 16, color: colors.text },
   strong: { fontWeight: "700" },
   muted: { fontSize: 15, color: colors.muted },
   box: { gap: space.xs },
-  card: { gap: space.xs, padding: space.md, borderRadius: 8, backgroundColor: colors.surface },
-});
+  card: { gap: space.xs, padding: space.md, borderRadius: radius.md, backgroundColor: colors.surface },
+}));

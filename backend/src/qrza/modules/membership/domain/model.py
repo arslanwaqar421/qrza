@@ -13,6 +13,7 @@ class Member:
     status: str
     joined_at: datetime
     deactivated: bool = False
+    avatar_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)

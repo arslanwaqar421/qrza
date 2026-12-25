@@ -1,6 +1,6 @@
 import { Stack, useRouter } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text } from "react-native";
+import { AccessibilityInfo, Text } from "react-native";
 
 import { resetPassword } from "../api/account";
 import { ApiError, failedFields, messageFor } from "../api/errors";
@@ -12,7 +12,7 @@ import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { Screen } from "../ui/Screen";
 import { TextField } from "../ui/TextField";
-import { colors } from "../ui/theme";
+import { makeStyles } from "../ui/theme";
 
 type Errors = { password?: string; confirm?: string };
 
@@ -24,6 +24,7 @@ const INVALID = "This link is invalid, has expired or was already used. Ask for 
  * with the new password.
  */
 export default function ResetPassword() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const token = useLinkToken("reset-password");
@@ -162,8 +163,8 @@ export default function ResetPassword() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
   body: { fontSize: 16, color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
-});
+}));

@@ -1,4 +1,4 @@
-"""Moving payment account numbers to the current key after a rotation (migration 0060)."""
+"""Moving payment account numbers to the current key after a rotation (migration 0066)."""
 
 import uuid
 from collections.abc import AsyncIterator

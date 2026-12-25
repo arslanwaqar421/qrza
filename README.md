@@ -101,6 +101,9 @@ defaults to `local`. Staging and production also need, among others:
   Deploy follow-up: run the `files` queue on a worker of its own, with a memory
   limit, so a hostile image never shares a process with mail or delivery.
   The `report-worker` writes report exports under `exports/`.
+  Profile pictures, workspace logos and group pictures are kept under
+  `pictures/` as one small WEBP each, and served by `GET /api/v1/pictures/{id}`
+  to the people allowed to see them; they never get a public URL.
   `python -m qrza.cli bootstrap-storage` sets lifecycle rules that expire
   `uploads/` and `exports/` after a day (if the storage does not support
   lifecycle rules it logs a warning, and leftovers must be cleaned by hand).

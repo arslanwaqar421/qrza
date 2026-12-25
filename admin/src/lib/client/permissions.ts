@@ -1,13 +1,29 @@
-import type { Debt, DebtSettlement, Expense, RecurringExpense, Workspace, WorkspaceRole } from "./types";
+import type {
+  Debt,
+  DebtSettlement,
+  Expense,
+  RecurringExpense,
+  Workspace,
+  WorkspaceAccess,
+  WorkspaceRole,
+} from "./types";
 
 /**
  * What the UI offers to whom (API Specification, section 3.2). These only hide
  * buttons; the API and the database decide, and the UI shows their refusals.
  */
-const ADMINS: readonly WorkspaceRole[] = ["owner", "admin"];
+const ADMINS: readonly WorkspaceAccess[] = ["owner", "admin"];
 
 function active(workspace: Workspace): boolean {
   return workspace.status === "active";
+}
+
+/**
+ * Someone in a group who is no member of its workspace: they add expenses, record
+ * payments, comment and attach files there, and change nothing of the workspace's.
+ */
+export function isGuest(workspace: Workspace): boolean {
+  return workspace.role === "external";
 }
 
 export function canEditWorkspace(workspace: Workspace): boolean {
@@ -41,7 +57,9 @@ export function canRemoveMember(workspace: Workspace, target: WorkspaceRole): bo
 }
 
 export function canLeaveWorkspace(workspace: Workspace): boolean {
-  return active(workspace) && workspace.type === "organization" && workspace.role !== "owner";
+  return (
+    active(workspace) && workspace.type === "organization" && workspace.role !== "owner" && !isGuest(workspace)
+  );
 }
 
 /** Roles the current user may invite people as (backend can_invite). */
@@ -71,7 +89,7 @@ export function canRevokeInvitation(
 
 /** Owners, Admins and Members create groups. */
 export function canCreateGroup(workspace: Workspace): boolean {
-  return active(workspace) && workspace.role !== "viewer";
+  return active(workspace) && workspace.role !== "viewer" && !isGuest(workspace);
 }
 
 /** Owners and Admins may read every group (?oversight=true); never for writes. */
@@ -99,7 +117,7 @@ export function canSwitchOversight(workspace: Workspace): boolean {
 
 /** Owners, Admins and Members add categories. */
 export function canCreateCategory(workspace: Workspace): boolean {
-  return active(workspace) && workspace.role !== "viewer";
+  return active(workspace) && workspace.role !== "viewer" && !isGuest(workspace);
 }
 
 /** Only Owners and Admins edit or archive a workspace's own categories. */
@@ -107,14 +125,15 @@ export function canManageCategory(workspace: Workspace): boolean {
   return active(workspace) && ADMINS.includes(workspace.role);
 }
 
-/** Owners, Admins and Members record expenses; a Viewer only reads. */
+/** Owners, Admins, Members and a group's guests record expenses; a Viewer only reads. */
 export function canRecordExpense(workspace: Workspace): boolean {
   return active(workspace) && workspace.role !== "viewer";
 }
 
 /**
  * Edit or reverse an expense: its creator, or an Owner or Admin, while it is
- * active and no money has moved against it (backend expenses service).
+ * active and no money has moved against it (backend expenses service). Never a guest,
+ * not even one who added it.
  */
 export function canChangeExpense(
   workspace: Workspace,
@@ -123,6 +142,7 @@ export function canChangeExpense(
 ): boolean {
   return (
     canRecordExpense(workspace) &&
+    !isGuest(workspace) &&
     expense.status === "active" &&
     !expense.has_completed_settlements &&
     (expense.created_by.id === userId || ADMINS.includes(workspace.role))
@@ -219,7 +239,7 @@ export function canOfferOwnership(workspace: Workspace): boolean {
  * pending ownership offer; they may decline it in an archived workspace too.
  */
 export function mayBeOfferedOwnership(workspace: Workspace): boolean {
-  return workspace.type === "organization" && workspace.role !== "owner";
+  return workspace.type === "organization" && workspace.role !== "owner" && !isGuest(workspace);
 }
 
 /** The target accepts only while the workspace is active. */
@@ -228,21 +248,20 @@ export function canAcceptOwnership(workspace: Workspace): boolean {
 }
 
 /**
- * Invite people from outside the workspace to a group: its managers, in an
- * organization workspace only (backend groups invitations service). Pass
- * whether the user may change the group (useCanManageGroup).
+ * Invite people from outside the workspace to a group: its managers, in a
+ * personal workspace too (backend groups invitations service). Pass whether
+ * the user may change the group (useCanManageGroup).
  */
 export function canInviteToGroup(workspace: Workspace, managesGroup: boolean): boolean {
   return managesGroup && seesGroupInvitations(workspace);
 }
 
 /**
- * A group's managers see its outside invitations in an organization workspace,
- * unless they are a Viewer (backend require_manager: a creator demoted to Viewer
- * keeps is_manager but manages nothing).
+ * A group's managers see its outside invitations, unless they are a Viewer (backend
+ * require_manager: a creator demoted to Viewer keeps is_manager but manages nothing).
  */
 export function seesGroupInvitations(workspace: Workspace): boolean {
-  return workspace.type === "organization" && workspace.role !== "viewer";
+  return workspace.role !== "viewer" && !isGuest(workspace);
 }
 
 /**

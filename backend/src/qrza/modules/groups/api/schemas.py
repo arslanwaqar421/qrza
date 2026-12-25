@@ -4,6 +4,7 @@ import re
 import unicodedata
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -85,6 +86,7 @@ class GroupResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     is_manager: bool
+    image_id: uuid.UUID | None  # GET /pictures/{image_id}
 
 
 class GroupListResponse(BaseModel):
@@ -106,6 +108,7 @@ class ParticipantResponse(BaseModel):
     status: Literal["active", "left", "removed"]
     joined_at: datetime
     deactivated: bool
+    avatar_id: uuid.UUID | None  # GET /pictures/{avatar_id}
 
 
 class ParticipantListResponse(BaseModel):
@@ -249,3 +252,24 @@ class GroupInvitationPreviewResponse(BaseModel):
 class JoinedGroupResponse(BaseModel):
     workspace_id: uuid.UUID
     group_id: uuid.UUID
+
+
+class SharedGroupResponse(BaseModel):
+    """``net`` is the caller's own balance in the group, a signed decimal."""
+
+    workspace_id: uuid.UUID
+    workspace_name: str
+    workspace_status: Literal["active", "archived"]
+    currency: str
+    settlement_policy: Literal["automatic", "recipient_confirmation"]
+    group_id: uuid.UUID
+    group_name: str
+    group_status: Literal["active", "archived"]
+    shared_by: str
+    joined_at: datetime
+    net: Decimal
+
+
+class SharedGroupListResponse(BaseModel):
+    data: list[SharedGroupResponse]
+    next_cursor: str | None

@@ -11,16 +11,24 @@ is larger than ``MAX_PIXELS``, is refused (None) and the file is quarantined,
 as is one whose clean copy will not fit in ``max_bytes`` (lossy formats are
 tried at lower qualities first). The thumbnail is not counted: it is at most
 ``THUMBNAIL_PIXELS`` square.
+
+``clean_picture`` does the same for a profile picture, logo or group image, which is
+only ever shown small: one WEBP that fits in ``PICTURE_PIXELS`` square, cut to its
+centre square unless it is a logo (a wide wordmark must stay whole). It is never
+enlarged, and the original is not kept.
 """
 
 import hashlib
 import io
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from PIL import Image, ImageOps
 
 THUMBNAIL_PIXELS = 512
+PICTURE_PIXELS = 384  # 128 points on a 3x screen
+PICTURE_QUALITY = 85
 # Pillow holds 4 bytes a pixel, and at most two full bitmaps live at once (the
 # decoded image and its transposed or converted copy): ~200 MB at this limit.
 MAX_PIXELS = 25_000_000
@@ -100,7 +108,11 @@ def _decode(data: bytes, fmt: str) -> tuple[Image.Image, object] | None:
     return image, transparency
 
 
-def clean_image(data: bytes, content_type: str, max_bytes: int) -> CleanImage | None:
+def _clean[T](
+    data: bytes, content_type: str, encode: Callable[[Image.Image, str, object], T | None]
+) -> T | None:
+    """What ``encode`` makes of the decoded image, its format and its transparency;
+    None when the bytes are not a safe image of their declared type."""
     fmt = _FORMATS.get(content_type)
     if fmt is None or (fmt == "JPEG" and data.count(_JPEG_SOS) > MAX_JPEG_SCANS):
         return None
@@ -114,11 +126,37 @@ def clean_image(data: bytes, content_type: str, max_bytes: int) -> CleanImage | 
                 return None
             image, transparency = decoded
             with image:
-                cleaned = _fitting(image, fmt, max_bytes, transparency)
-                if cleaned is None:
-                    return None
-                image.thumbnail((THUMBNAIL_PIXELS, THUMBNAIL_PIXELS))
-                thumbnail = _encode(image, fmt, transparency=transparency)
+                return encode(image, fmt, transparency)
     except Exception:
         return None
-    return CleanImage(cleaned, thumbnail, hashlib.sha256(cleaned).digest())
+
+
+def clean_image(data: bytes, content_type: str, max_bytes: int) -> CleanImage | None:
+    def encode(image: Image.Image, fmt: str, transparency: object) -> CleanImage | None:
+        cleaned = _fitting(image, fmt, max_bytes, transparency)
+        if cleaned is None:
+            return None
+        image.thumbnail((THUMBNAIL_PIXELS, THUMBNAIL_PIXELS))
+        thumbnail = _encode(image, fmt, transparency=transparency)
+        return CleanImage(cleaned, thumbnail, hashlib.sha256(cleaned).digest())
+
+    return _clean(data, content_type, encode)
+
+
+def clean_picture(data: bytes, content_type: str, *, crop: bool) -> bytes | None:
+    def encode(image: Image.Image, _fmt: str, transparency: object) -> bytes:
+        if transparency is not None:
+            image.info["transparency"] = transparency
+        see_through = "A" in image.getbands() or transparency is not None
+        with image.convert("RGBA" if see_through else "RGB") as picture:
+            picture.info = {}
+            if crop:
+                side = min(PICTURE_PIXELS, *picture.size)
+                shown = ImageOps.fit(picture, (side, side), Image.Resampling.LANCZOS)
+            else:
+                shown = picture.copy()
+                shown.thumbnail((PICTURE_PIXELS, PICTURE_PIXELS), Image.Resampling.LANCZOS)
+            with shown:
+                return _encode(shown, "WEBP", PICTURE_QUALITY)
+
+    return _clean(data, content_type, encode)

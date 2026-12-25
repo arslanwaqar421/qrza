@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { ProviderLogo } from "@/components/provider-logo";
 import { RevealNumber } from "@/components/reveal-number";
 import { api } from "@/lib/client/api";
 import type { PaymentAccount, PaymentProvider } from "@/lib/client/types";
@@ -86,11 +87,14 @@ function AccountItem({ account, onChanged }: { account: PaymentAccount; onChange
 
   return (
     <li className="stack card">
-      <span>
-        <strong>{account.account_title}</strong> · {name}
-        {account.nickname && ` · ${account.nickname}`}
-        {account.is_default && active && <span className="muted"> · Default</span>}
-        {!active && <span className="muted"> (deactivated)</span>}
+      <span className="named">
+        <ProviderLogo provider={account.provider} />
+        <span>
+          <strong>{account.account_title}</strong> · {name}
+          {account.nickname && ` · ${account.nickname}`}
+          {account.is_default && active && <span className="muted"> · Default</span>}
+          {!active && <span className="muted"> (deactivated)</span>}
+        </span>
       </span>
       <RevealNumber path={`${base}/reveal`} label={name} ownAccount />
       {editing ? (
@@ -254,6 +258,7 @@ function AddAccount({ onAdded, onCancel }: { onAdded: () => void; onCancel: () =
       </label>
       {provider && (
         <>
+          <ProviderLogo provider={provider} />
           <label>
             Account title
             <input name="account_title" required minLength={TITLE_MIN} maxLength={TITLE_MAX} />

@@ -15,6 +15,7 @@ served from there. The bucket's lifecycle rule expires whatever is left under
 ``uploads/`` after a day.
 """
 
+import uuid
 from dataclasses import dataclass
 from typing import Literal
 
@@ -27,7 +28,10 @@ DOWNLOAD_URL_SECONDS = 300
 # The most of a file's start the check reads; every signature below fits in it.
 SIGNATURE_BYTES = 64
 
-Purpose = Literal["expense_receipt", "settlement_proof"]
+Purpose = Literal["expense_receipt", "settlement_proof", "avatar", "workspace_logo", "group_image"]
+# Purposes shown as small pictures (``clean_picture``) rather than kept in full.
+PICTURES = frozenset({"avatar", "workspace_logo", "group_image"})
+PICTURE_TYPE = "image/webp"
 
 # Declared type -> file extension of the fixed download name.
 EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
@@ -80,6 +84,11 @@ def verdict(declared_type: str, declared_size: int, found: StoredFacts) -> bool:
 def upload_key(object_key: str) -> str:
     """Where a client posts a file's bytes; the checked copy lives at ``object_key``."""
     return f"uploads/{object_key}"
+
+
+def picture_key(file_id: uuid.UUID) -> str:
+    """Where the one copy kept of a checked picture lives. Only the server writes it."""
+    return f"pictures/{file_id}"
 
 
 def download_name(file_id: str, content_type: str) -> str:

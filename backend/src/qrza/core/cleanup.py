@@ -7,6 +7,8 @@ last once with no workspace, for the notifications that belong to none:
 
 - deletes read notifications created over 30 days ago;
 - deletes files still pending once their upload window has passed;
+- deletes profile pictures, logos and group images nothing uses any more, a day
+  after they were uploaded at the earliest;
 - deletes ready exports past their download expiry;
 - deletes outbox events published over 3 days ago;
 - marks pending invitations past their expiry 'expired' (workspace and group).
@@ -31,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.db import TenantContext, sqlstate, tenant_session
 from qrza.core.logging import get_logger
-from qrza.core.storage import UPLOADS_PREFIX, ObjectStorage, StorageError
+from qrza.core.storage import PICTURES_PREFIX, UPLOADS_PREFIX, ObjectStorage, StorageError
 
 CLEANUP_TASK = "qrza.clean_up"
 CLEANUP_QUEUE = "scheduled"
@@ -51,6 +53,7 @@ class Swept:
 
     notifications: int = 0
     uploads: int = 0
+    pictures: int = 0
     exports: int = 0
     outbox_events: int = 0
     invitations: int = 0
@@ -59,6 +62,7 @@ class Swept:
         return Swept(
             self.notifications + other.notifications,
             self.uploads + other.uploads,
+            self.pictures + other.pictures,
             self.exports + other.exports,
             self.outbox_events + other.outbox_events,
             self.invitations + other.invitations,
@@ -83,18 +87,22 @@ async def _sweep(sessions: Sessions, workspace_id: uuid.UUID | None) -> tuple[Sw
         uploads = list(
             await session.scalars(text("SELECT app.purge_abandoned_uploads(:n)"), params)
         )
+        pictures = list(await session.scalars(text("SELECT app.purge_unused_pictures(:n)"), params))
         exports = list(await session.scalars(text("SELECT app.purge_expired_exports(:n)"), params))
         outbox_events = await session.scalar(text("SELECT app.purge_delivered_outbox(:n)"), params)
         invitations = await session.scalar(text("SELECT app.expire_invitations()"))
     swept = Swept(
         notifications=notifications or 0,
         uploads=len(uploads),
+        pictures=len(pictures),
         exports=len(exports),
         outbox_events=outbox_events or 0,
         invitations=invitations or 0,
     )
     # Pending uploads only ever reached their upload key; exports live at theirs.
-    return swept, [UPLOADS_PREFIX + key for key in uploads] + exports
+    dead = [UPLOADS_PREFIX + key for key in uploads]
+    dead += [f"{PICTURES_PREFIX}{file_id}" for file_id in pictures]
+    return swept, dead + exports
 
 
 async def _delete_objects(storage: ObjectStorage, keys: Iterable[str]) -> None:

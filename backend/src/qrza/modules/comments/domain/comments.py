@@ -19,6 +19,7 @@ class Comment:
     parent_id: uuid.UUID | None
     author_id: uuid.UUID | None
     author_name: str | None
+    author_avatar_id: uuid.UUID | None
     body: str | None
     deleted: bool
     created_at: datetime

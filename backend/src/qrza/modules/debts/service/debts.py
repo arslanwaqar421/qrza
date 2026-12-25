@@ -44,7 +44,7 @@ from qrza.modules.debts.domain.views import (
 )
 from qrza.modules.debts.repo import debts as repo
 from qrza.modules.groups.public import oversight_reading
-from qrza.modules.tenancy.public import WorkspaceScope, get_workspace
+from qrza.modules.tenancy.public import WorkspaceScope, workspace_currency
 
 
 def _units(value: Decimal, currency: str) -> int:
@@ -64,8 +64,8 @@ def _view(r: repo.DebtRow) -> DebtView:
         group_id=r.group_id,
         expense_id=r.expense_id,
         expense_title=r.expense_title,
-        debtor=Person(r.debtor_user_id, r.debtor_name),
-        creditor=Person(r.creditor_user_id, r.creditor_name),
+        debtor=Person(r.debtor_user_id, r.debtor_name, r.debtor_avatar_id),
+        creditor=Person(r.creditor_user_id, r.creditor_name, r.creditor_avatar_id),
         original=_money(r.original_amount, r.currency),
         current=_money(r.current_amount, r.currency),
         outstanding=_money(r.outstanding_amount, r.currency),
@@ -125,14 +125,16 @@ async def my_balances(scope: WorkspaceScope) -> MyBalances:
     """What others owe the caller and what the caller owes, in the workspace
     currency, with the caller's net with each person across groups. The per-person
     net is for display; paying still settles specific debts."""
-    workspace = await get_workspace(scope)
-    currency = workspace.base_currency
+    currency = await workspace_currency(scope)
     rows = await repo.my_totals(scope.session)
     if any(r.currency != currency for r in rows):
         # Every debt is in the workspace currency (it is locked once money moves);
         # a stray one would be dropped from the totals, so refuse instead.
         raise CurrencyMismatchError("a debt is not in the workspace currency")
-    people = [PersonNet(Person(r.user_id, r.display_name), _units(r.net, currency)) for r in rows]
+    people = [
+        PersonNet(Person(r.user_id, r.display_name, r.avatar_id), _units(r.net, currency))
+        for r in rows
+    ]
     owed = sum(p.net for p in people if p.net > 0)
     owing = -sum(p.net for p in people if p.net < 0)
     return MyBalances(

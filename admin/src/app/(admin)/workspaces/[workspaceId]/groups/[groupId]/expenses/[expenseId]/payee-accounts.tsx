@@ -1,6 +1,7 @@
 "use client";
 
 import { ErrorText } from "@/components/error-text";
+import { ProviderLogo } from "@/components/provider-logo";
 import { RevealNumber } from "@/components/reveal-number";
 import type { PaymentAccount } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
@@ -29,9 +30,12 @@ export function PayeeAccounts({ userId, name }: { userId: string; name: string }
               const label = `${account.provider.name} ${account.masked_number}`;
               return (
                 <li key={account.id} className="stack">
-                  <span>
-                    <strong>{account.account_title}</strong> · {label}
-                    {account.is_default && <span className="muted"> · Default</span>}
+                  <span className="named">
+                    <ProviderLogo provider={account.provider} />
+                    <span>
+                      <strong>{account.account_title}</strong> · {label}
+                      {account.is_default && <span className="muted"> · Default</span>}
+                    </span>
                   </span>
                   <RevealNumber path={`${base}/${account.id}/reveal`} label={label} />
                 </li>

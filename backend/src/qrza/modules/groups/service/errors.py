@@ -16,7 +16,6 @@ from qrza.modules.groups.domain.errors import (
     InvitationAlreadyPendingError,
     LastManagerError,
     OpenBalancesError,
-    PersonalWorkspaceRestrictedError,
     WorkspaceArchivedError,
 )
 
@@ -33,7 +32,6 @@ _PENDING_INVITATION = "uq_group_invitations_pending"
 _CHECK_CODES: dict[str, type[GroupsError]] = {
     "open_balances": OpenBalancesError,
     "last_manager": LastManagerError,
-    "personal_workspace_restricted": PersonalWorkspaceRestrictedError,
     "already_workspace_member": AlreadyWorkspaceMemberError,
 }
 _CHECK_PHRASES: dict[str, type[GroupsError]] = {

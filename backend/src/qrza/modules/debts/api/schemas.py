@@ -17,6 +17,7 @@ class MoneyResponse(BaseModel):
 class PersonResponse(BaseModel):
     id: uuid.UUID
     display_name: str | None
+    avatar_id: uuid.UUID | None  # GET /pictures/{avatar_id}
 
 
 class DebtResponse(BaseModel):

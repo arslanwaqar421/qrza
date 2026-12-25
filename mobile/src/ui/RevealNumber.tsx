@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, AppState, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, AppState, Text, View } from "react-native";
 
 import { ApiError, messageFor, SignedOutError } from "../api/errors";
 import type { RevealedAccount } from "../api/paymentAccounts";
@@ -7,7 +7,7 @@ import { copySensitive } from "../data/clipboard";
 import { Button } from "./Button";
 import { ConfirmPassword } from "./ConfirmPassword";
 import { Notice } from "./Notice";
-import { colors, space } from "./theme";
+import { makeStyles, space } from "./theme";
 
 /** How long a revealed number stays on screen before it is hidden again. */
 export const REVEAL_SHOWN_MS = 60_000;
@@ -37,6 +37,7 @@ export function RevealNumber({
   label: string;
   ownAccount?: boolean;
 }) {
+  const styles = useStyles();
   const [revealed, setRevealed] = useState<RevealedAccount | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [needsPassword, setNeedsPassword] = useState(false);
@@ -141,8 +142,8 @@ export function RevealNumber({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   box: { gap: space.xs },
   label: { fontSize: 13, color: colors.muted },
   value: { fontSize: 17, fontWeight: "600", color: colors.text, fontVariant: ["tabular-nums"] },
-});
+}));

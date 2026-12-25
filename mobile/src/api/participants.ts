@@ -9,6 +9,8 @@ export type GroupRole = "manager" | "member" | "viewer" | "external";
 export type Participant = {
   user_id: string;
   display_name: string;
+  /** Their profile picture, null for none. */
+  avatar_id?: string | null;
   role: GroupRole;
   status: "active" | "left" | "removed";
   joined_at: string;
@@ -80,3 +82,12 @@ export const GROUP_ROLE_LABELS: Record<GroupRole, string> = {
   viewer: "Viewer",
   external: "Guest",
 };
+
+/** Whose initials or picture to show, by their id. */
+export function faces(participants: readonly Participant[]) {
+  const byId = new Map(participants.map((participant) => [participant.user_id, participant]));
+  return (userId: string): { fullName: string; avatarId?: string | null } => ({
+    fullName: byId.get(userId)?.display_name ?? "",
+    avatarId: byId.get(userId)?.avatar_id,
+  });
+}

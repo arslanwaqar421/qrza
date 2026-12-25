@@ -1,4 +1,4 @@
-"""Every owner's sealed numbers, for the re-encryption job only (migration 0060).
+"""Every owner's sealed numbers, for the re-encryption job only (migration 0066).
 The functions answer only with no user in context, and hold ciphertext only."""
 
 import uuid

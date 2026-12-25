@@ -1,6 +1,6 @@
 import { Stack, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Linking, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Linking, Text, View } from "react-native";
 
 import { messageFor } from "../../api/errors";
 import {
@@ -19,7 +19,7 @@ import { Loadable } from "../../ui/Loadable";
 import { Notice } from "../../ui/Notice";
 import { Row } from "../../ui/Row";
 import { Screen } from "../../ui/Screen";
-import { colors, space } from "../../ui/theme";
+import { makeStyles, radius, space } from "../../ui/theme";
 
 function announce(message: string) {
   AccessibilityInfo.announceForAccessibility(message);
@@ -27,6 +27,7 @@ function announce(message: string) {
 
 /** Turning push on for this phone, when the build supports it. */
 function PushCard() {
+  const styles = useStyles();
   const [status, setStatus] = useState<PushStatus | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -99,6 +100,7 @@ function PushCard() {
 
 /** The signed-in person's notifications across workspaces, newest first. */
 export default function Notifications() {
+  const styles = useStyles();
   const router = useRouter();
   const load = useCallback((signal: AbortSignal) => listNotifications(signal), []);
   const query = useQuery(load);
@@ -218,9 +220,9 @@ export default function Notifications() {
   );
 }
 
-const styles = StyleSheet.create({
-  card: { gap: space.xs, padding: space.md, borderRadius: 8, backgroundColor: colors.surface },
+const useStyles = makeStyles((colors) => ({
+  card: { gap: space.xs, padding: space.md, borderRadius: radius.md, backgroundColor: colors.surface },
   body: { fontSize: 15, color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
   list: { gap: space.xs },
-});
+}));

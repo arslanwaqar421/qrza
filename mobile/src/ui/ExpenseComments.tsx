@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import {
   canChangeComment,
@@ -15,18 +15,19 @@ import { ApiError, messageFor } from "../api/errors";
 import type { Expense } from "../api/expenses";
 import type { Group } from "../api/groups";
 import type { Participant } from "../api/participants";
-import type { Workspace } from "../api/workspaces";
+import type { GroupWorkspace } from "../api/workspaces";
 import { formatAgo } from "../data/dates";
 import { cleanMultiline, reasonError } from "../data/textRules";
 import { Button } from "./Button";
 import { Notice } from "./Notice";
 import { TextField } from "./TextField";
-import { colors, space } from "./theme";
+import { Picture } from "./Picture";
+import { makeStyles, radius, space } from "./theme";
 
 type Props = {
   workspaceId: string;
   expense: Expense;
-  workspace: Workspace;
+  workspace: GroupWorkspace;
   group: Group;
   participants: Participant[];
   myId: string | null;
@@ -47,6 +48,7 @@ export function ExpenseComments({
   myId,
   refreshToken,
 }: Props) {
+  const styles = useStyles();
   const expenseId = expense.id;
   const [items, setItems] = useState<Comment[]>([]);
   const [next, setNext] = useState<string | null>(null);
@@ -196,10 +198,18 @@ export function ExpenseComments({
         style={[styles.comment, reply ? styles.reply : null]}
         accessibilityLabel={reply ? "Reply comment" : undefined}
       >
-        <Text style={styles.meta}>
-          {`${authorName(comment)} · ${formatAgo(comment.created_at)}`}
-          {comment.edited_at ? " (edited)" : ""}
-        </Text>
+        <View style={styles.who}>
+          <Picture
+            name={authorName(comment)}
+            id={comment.author?.avatar_id}
+            kind="person"
+            size={28}
+          />
+          <Text style={styles.meta}>
+            {`${authorName(comment)} · ${formatAgo(comment.created_at)}`}
+            {comment.edited_at ? " (edited)" : ""}
+          </Text>
+        </View>
         {isEditing ? (
           <>
             <TextField
@@ -330,7 +340,7 @@ export function ExpenseComments({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   section: { gap: space.xs },
   heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
   muted: { fontSize: 15, color: colors.muted },
@@ -340,12 +350,13 @@ const styles = StyleSheet.create({
     gap: space.xs,
     paddingVertical: 12,
     paddingHorizontal: space.md,
-    borderRadius: 8,
+    borderRadius: radius.md,
     backgroundColor: colors.surface,
   },
   reply: { marginLeft: space.lg },
-  meta: { fontSize: 14, color: colors.muted },
+  who: { flexDirection: "row", alignItems: "center", gap: 8 },
+  meta: { flex: 1, fontSize: 14, color: colors.muted },
   body: { fontSize: 15, color: colors.text },
   actions: { gap: space.xs },
   composer: { gap: space.xs, marginTop: space.xs },
-});
+}));

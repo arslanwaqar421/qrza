@@ -1,9 +1,12 @@
-import { type AccessibilityState, Pressable, StyleSheet, Text, View } from "react-native";
+import type { ReactNode } from "react";
+import { type AccessibilityState, Pressable, Text, View } from "react-native";
 
-import { colors, space } from "./theme";
+import { makeStyles, radius, space } from "./theme";
 
 type Props = {
   title: string;
+  /** Shown before the title, such as a picture. */
+  leading?: ReactNode;
   subtitle?: string;
   detail?: string;
   onPress?: () => void;
@@ -18,6 +21,7 @@ type Props = {
 /** One line in a list; pressable when it leads somewhere. */
 export function Row({
   title,
+  leading,
   subtitle,
   detail,
   onPress,
@@ -25,10 +29,12 @@ export function Row({
   accessibilityLabel,
   accessibilityState,
 }: Props) {
+  const styles = useStyles();
   const body = (
     <>
+      {leading}
       <View style={styles.text}>
-        <Text style={styles.title} numberOfLines={1}>
+        <Text style={styles.title} numberOfLines={2}>
           {title}
         </Text>
         {subtitle ? (
@@ -64,7 +70,7 @@ export function Row({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   row: {
     minHeight: 56,
     flexDirection: "row",
@@ -72,7 +78,7 @@ const styles = StyleSheet.create({
     gap: space.md,
     paddingVertical: 12,
     paddingHorizontal: space.md,
-    borderRadius: 8,
+    borderRadius: radius.md,
     backgroundColor: colors.surface,
   },
   pressed: { opacity: 0.7 },
@@ -80,4 +86,4 @@ const styles = StyleSheet.create({
   title: { fontSize: 16, fontWeight: "600", color: colors.text },
   subtitle: { fontSize: 14, color: colors.muted },
   detail: { fontSize: 14, color: colors.muted },
-});
+}));

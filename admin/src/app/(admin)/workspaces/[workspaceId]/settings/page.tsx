@@ -3,8 +3,10 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { PictureEditor } from "@/components/picture";
 import { api } from "@/lib/client/api";
 import { CURRENCIES } from "@/lib/client/currencies";
+import { logoPath, setLogo } from "@/lib/client/files";
 import {
   canArchiveWorkspace,
   canEditWorkspace,
@@ -31,6 +33,16 @@ export default function WorkspaceSettingsPage() {
     <section className="stack">
       {editable ? (
         <>
+          <PictureEditor
+            noun="logo"
+            hint="Everyone in the workspace sees it. A square image works best; a wide one is shown whole."
+            name={workspace.name}
+            id={workspace.logo_id}
+            kind="workspace"
+            path={logoPath(workspace.id)}
+            onSet={(file) => setLogo(workspace.id, file)}
+            onChanged={reload}
+          />
           <EditDetails workspace={workspace} onSaved={reload} />
           <EditSettings workspace={workspace} onSaved={reload} />
         </>

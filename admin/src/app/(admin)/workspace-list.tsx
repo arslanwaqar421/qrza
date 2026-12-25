@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { Picture } from "@/components/picture";
 import { ShowMore } from "@/components/show-more";
 import { api, ApiError, describeError, resendVerification } from "@/lib/client/api";
 import { CURRENCIES } from "@/lib/client/currencies";
@@ -26,8 +27,9 @@ export function WorkspaceList() {
         ) : (
           <ul className="list">
             {items.map((workspace) => (
-              <li key={workspace.id}>
-                <Link href={`/workspaces/${workspace.id}`}>{workspace.name}</Link>{" "}
+              <li key={workspace.id} className="named">
+                <Picture name={workspace.name} id={workspace.logo_id} kind="workspace" size={2.25} />
+                <Link href={`/workspaces/${workspace.id}`}>{workspace.name}</Link>
                 <span className="muted">
                   {ROLE_LABEL[workspace.role]} · {workspace.base_currency}
                   {workspace.status === "archived" && " · archived"}

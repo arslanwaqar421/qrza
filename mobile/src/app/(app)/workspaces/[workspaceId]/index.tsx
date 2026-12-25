@@ -1,13 +1,15 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import { actorName } from "../../../../api/activity";
 import { canReadAuditLog } from "../../../../api/audit";
 import { type Dashboard, getDashboard } from "../../../../api/dashboard";
+import { ApiError } from "../../../../api/errors";
 import { canCreateGroup, listGroups } from "../../../../api/groups";
 import { mayBeOfferedOwnership } from "../../../../api/ownershipTransfers";
 import { rememberWorkspace } from "../../../../api/profile";
+import { sharedGroupsIn } from "../../../../api/sharedGroups";
 import { canEditWorkspace, getWorkspace, ROLE_LABELS } from "../../../../api/workspaces";
 import { useSession } from "../../../../auth/useSession";
 import { formatMoment } from "../../../../data/dates";
@@ -18,11 +20,13 @@ import { useScreenFocus } from "../../../../data/useScreenFocus";
 import { Button } from "../../../../ui/Button";
 import { Loadable } from "../../../../ui/Loadable";
 import { OwnershipOfferCard } from "../../../../ui/OwnershipOfferCard";
+import { Picture } from "../../../../ui/Picture";
 import { Row } from "../../../../ui/Row";
 import { Screen } from "../../../../ui/Screen";
-import { colors, space } from "../../../../ui/theme";
+import { makeStyles, space } from "../../../../ui/theme";
 
 export default function WorkspaceHome() {
+  const styles = useStyles();
   const router = useRouter();
   const { workspaceId = "" } = useLocalSearchParams<{ workspaceId: string }>();
   const loadWorkspace = useCallback(
@@ -49,6 +53,25 @@ export default function WorkspaceHome() {
   const policy = POLICY_OPTIONS.find((option) => option.value === workspace?.settlement_policy);
   const openedId = workspace?.id;
 
+  // A guest has no workspace to open here, only the group they are in: a
+  // notification that names just the workspace takes them there.
+  const missing = query.error instanceof ApiError && query.error.status === 404;
+  useEffect(() => {
+    if (!missing) return;
+    const controller = new AbortController();
+    sharedGroupsIn(workspaceId, controller.signal)
+      .then(([shared]) => {
+        if (!shared || controller.signal.aborted) return;
+        router.replace({
+          pathname: "/workspaces/[workspaceId]/groups/[groupId]",
+          params: { workspaceId, groupId: shared.group_id },
+        });
+      })
+      // The screen already says the workspace couldn't be opened.
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [missing, router, workspaceId]);
+
   // Once the workspace has loaded (so it is really one of the person's), it is
   // the one the app opens next time, also when coming back to it from another.
   useScreenFocus(
@@ -69,7 +92,10 @@ export default function WorkspaceHome() {
         {workspace ? (
           <>
             <View style={styles.header}>
-              <Text style={styles.title}>{workspace.name}</Text>
+              <View style={styles.name}>
+                <Picture name={workspace.name} id={workspace.logo_id} kind="workspace" size={48} />
+                <Text style={styles.title}>{workspace.name}</Text>
+              </View>
               {workspace.description ? (
                 <Text style={styles.muted}>{workspace.description}</Text>
               ) : null}
@@ -136,6 +162,7 @@ export default function WorkspaceHome() {
                   {groups.map((group) => (
                     <Row
                       key={group.id}
+                      leading={<Picture name={group.name} id={group.image_id} kind="group" />}
                       title={group.name}
                       subtitle={group.description ?? undefined}
                       detail={group.status === "archived" ? "Archived" : undefined}
@@ -243,6 +270,7 @@ function plural(count: number, one: string, many: string): string {
 
 /** What you're owed and owe across your groups, and payments waiting on a confirmation. */
 function Totals({ dashboard }: { dashboard: Dashboard }) {
+  const styles = useStyles();
   const { currency, outstanding, pending_to_confirm, pending_awaiting } = dashboard;
   return (
     <View style={styles.list}>
@@ -265,9 +293,10 @@ function Totals({ dashboard }: { dashboard: Dashboard }) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   header: { gap: space.xs },
-  title: { fontSize: 24, fontWeight: "700", color: colors.text },
+  name: { flexDirection: "row", alignItems: "center", gap: 12 },
+  title: { flex: 1, fontSize: 24, fontWeight: "700", color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
   heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
   archived: { fontSize: 14, color: colors.danger },
@@ -282,4 +311,4 @@ const styles = StyleSheet.create({
   },
   summary: { fontSize: 15, color: colors.text },
   meta: { fontSize: 13, color: colors.muted },
-});
+}));

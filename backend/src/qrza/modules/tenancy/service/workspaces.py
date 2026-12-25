@@ -92,6 +92,15 @@ async def get_workspace(scope: WorkspaceScope) -> Workspace:
     return _workspace(row)
 
 
+async def workspace_currency(scope: WorkspaceScope) -> str:
+    """The scope's base currency. Unlike ``get_workspace``, it also answers an
+    external participant, who reads no workspace row."""
+    found = await repo.currency(scope.session)
+    if found is None:  # pragma: no cover - the scope exists only for members and guests
+        raise WorkspaceNotFoundError
+    return found
+
+
 async def update_workspace(scope: WorkspaceScope, changes: WorkspaceChanges) -> Workspace:
     """Owner or Admin: name, description, settlement policy and (until the first
     expense) the base currency. Only the Owner turns oversight on or off."""

@@ -1,6 +1,6 @@
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 
-import { colors, space } from "./theme";
+import { makeStyles, space } from "./theme";
 
 type Props = {
   label: string;
@@ -13,6 +13,7 @@ type Props = {
 
 /** A box to tick, with its label. */
 export function Check({ label, checked, onChange, disabled = false, error }: Props) {
+  const styles = useStyles();
   return (
     <View style={styles.field}>
       <Pressable
@@ -37,21 +38,21 @@ export function Check({ label, checked, onChange, disabled = false, error }: Pro
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   field: { gap: space.xs },
   row: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 12 },
   off: { opacity: 0.6 },
   box: {
     width: 24,
     height: 24,
-    borderRadius: 4,
+    borderRadius: 8,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.muted,
     alignItems: "center",
     justifyContent: "center",
   },
-  checked: { backgroundColor: colors.primary, borderColor: colors.primary },
-  mark: { color: colors.onPrimary, fontSize: 16, fontWeight: "700" },
+  checked: { backgroundColor: colors.button, borderColor: colors.button },
+  mark: { color: colors.onButton, fontSize: 16, fontWeight: "700" },
   label: { flex: 1, fontSize: 16, color: colors.text },
   error: { fontSize: 13, color: colors.danger },
-});
+}));

@@ -3,6 +3,7 @@
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 
 # Workspace roles that may create groups and categories (never a viewer).
 CONTRIBUTOR_ROLES = ("owner", "admin", "member")
@@ -30,6 +31,7 @@ class Group:
     created_at: datetime
     updated_at: datetime
     is_manager: bool
+    image_id: uuid.UUID | None
 
     @property
     def archived(self) -> bool:
@@ -71,6 +73,7 @@ class Participant:
     status: str
     joined_at: datetime
     deactivated: bool = False
+    avatar_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,3 +151,21 @@ class InvitationPreview:
 class JoinedGroup:
     workspace_id: uuid.UUID
     group_id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True)
+class SharedGroup:
+    """A group the caller is a guest of, with what they may know of its workspace."""
+
+    workspace_id: uuid.UUID
+    workspace_name: str
+    workspace_status: str
+    currency: str
+    settlement_policy: str
+    group_id: uuid.UUID
+    group_name: str
+    group_status: str
+    shared_by: str
+    joined_at: datetime
+    #: The caller's own balance there: positive when they are owed.
+    net: Decimal

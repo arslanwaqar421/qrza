@@ -1,6 +1,6 @@
 import { Stack } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Switch, Text, View } from "react-native";
+import { AccessibilityInfo, Switch, Text, View } from "react-native";
 
 import { messageFor, SignedOutError } from "../../api/errors";
 import {
@@ -13,7 +13,7 @@ import { Button } from "../../ui/Button";
 import { Loadable } from "../../ui/Loadable";
 import { Notice } from "../../ui/Notice";
 import { Screen } from "../../ui/Screen";
-import { colors, space } from "../../ui/theme";
+import { makeStyles, radius, space } from "../../ui/theme";
 
 const NAMES: Record<string, string> = {
   expense_added: "Expense added",
@@ -63,6 +63,7 @@ function sameChannels(a: NotificationPreference, b: NotificationPreference): boo
 }
 
 function PreferencesForm({ loaded }: { loaded: NotificationPreference[] }) {
+  const styles = useStyles();
   // What the API last said; `draft` is what is on screen. A refetch on focus
   // gives `loaded` a new identity but must not discard unsaved choices, so the
   // first answer is kept and only a save replaces it.
@@ -163,6 +164,7 @@ function ChannelSwitch(props: {
   disabled: boolean;
   onChange: (value: boolean) => void;
 }) {
+  const styles = useStyles();
   const { label, name, value, disabled, onChange } = props;
   return (
     <View style={styles.row}>
@@ -178,11 +180,11 @@ function ChannelSwitch(props: {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   card: {
     gap: space.xs,
     padding: space.md,
-    borderRadius: 8,
+    borderRadius: radius.md,
     backgroundColor: colors.surface,
   },
   name: { fontSize: 16, fontWeight: "600", color: colors.text },
@@ -190,4 +192,4 @@ const styles = StyleSheet.create({
   label: { fontSize: 15, color: colors.text },
   muted: { fontSize: 13, color: colors.muted },
   ok: { fontSize: 14, color: colors.primary },
-});
+}));

@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { messageFor } from "../../../../api/errors";
 import {
@@ -29,13 +29,15 @@ import { Button } from "../../../../ui/Button";
 import { Choice } from "../../../../ui/Choice";
 import { Loadable } from "../../../../ui/Loadable";
 import { Notice } from "../../../../ui/Notice";
+import { PictureEditor } from "../../../../ui/PictureEditor";
 import { Screen } from "../../../../ui/Screen";
 import { TextField } from "../../../../ui/TextField";
-import { colors, space } from "../../../../ui/theme";
+import { makeStyles, space } from "../../../../ui/theme";
 
 const CURRENCY_OPTIONS = CURRENCIES.map((code) => ({ value: code, label: code }));
 
 export default function WorkspaceSettings() {
+  const styles = useStyles();
   const router = useRouter();
   const { workspaceId = "" } = useLocalSearchParams<{ workspaceId: string }>();
   const load = useCallback((signal: AbortSignal) => getWorkspace(workspaceId, signal), [workspaceId]);
@@ -187,6 +189,14 @@ export default function WorkspaceSettings() {
         {workspace && canEditWorkspace(workspace) ? (
           <>
             <Notice message={notice} />
+            <PictureEditor
+              target={{ kind: "logo", workspaceId: workspace.id }}
+              name={workspace.name}
+              id={workspace.logo_id}
+              noun="logo"
+              hint="Everyone in the workspace sees it. A square image works best; a wide one is shown whole."
+              onChanged={query.reload}
+            />
             <TextField
               label="Name"
               value={name}
@@ -252,7 +262,7 @@ export default function WorkspaceSettings() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   muted: { fontSize: 15, color: colors.muted },
   danger: { marginTop: space.lg },
-});
+}));

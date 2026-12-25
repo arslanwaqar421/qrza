@@ -3,10 +3,14 @@ import { describe, expect, it } from "vitest";
 import {
   canAcceptOwnership,
   canArchiveWorkspace,
+  canChangeExpense,
   canControlRecurring,
+  canCreateCategory,
+  canCreateGroup,
   canEditRecurring,
   canInviteToGroup,
   canOfferOwnership,
+  canRecordExpense,
   mayBeOfferedOwnership,
   canEditWorkspace,
   canLeaveWorkspace,
@@ -145,7 +149,20 @@ describe("ownership transfer and group invitation permissions", () => {
     const personal = workspace({ type: "personal", role: "owner" });
     expect(canOfferOwnership(personal)).toBe(false);
     expect(mayBeOfferedOwnership(personal)).toBe(false);
-    expect(canInviteToGroup(personal, true)).toBe(false);
+  });
+
+  it("shares a personal workspace's group with guests, as any other's", () => {
+    expect(canInviteToGroup(workspace({ type: "personal", role: "owner" }), true)).toBe(true);
+  });
+
+  it("lets a guest add expenses and record payments, but change nothing else", () => {
+    const guest = workspace({ role: "external" });
+    const mine = { status: "active", created_by: { id: "me", display_name: "Me" }, has_completed_settlements: false } as const;
+    expect(canRecordExpense(guest)).toBe(true);
+    expect(canChangeExpense(guest, mine, "me")).toBe(false);
+    expect(canCreateGroup(guest)).toBe(false);
+    expect(canCreateCategory(guest)).toBe(false);
+    expect(mayBeOfferedOwnership(guest)).toBe(false);
   });
 
   it("takes no new offer or acceptance in an archived workspace, but still shows a pending one", () => {

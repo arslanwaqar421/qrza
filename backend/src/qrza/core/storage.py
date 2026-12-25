@@ -31,6 +31,9 @@ UPLOADS_EXPIRE_DAYS = 1
 # Report exports are written here by the worker and served for a day.
 EXPORTS_PREFIX = "exports/"
 EXPORTS_EXPIRE_DAYS = 1
+# Profile pictures, workspace logos and group images, by file id; the clean-up job
+# deletes the ones no longer used.
+PICTURES_PREFIX = "pictures/"
 _UNSUPPORTED = ("NotImplemented", "NotSupported", "MethodNotAllowed")
 
 log = get_logger(__name__)

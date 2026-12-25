@@ -1,6 +1,6 @@
 import { Stack } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { requestDeletion } from "../../api/account";
 import { ApiError, messageFor, SignedOutError } from "../../api/errors";
@@ -9,7 +9,7 @@ import { Button } from "../../ui/Button";
 import { ConfirmPassword } from "../../ui/ConfirmPassword";
 import { Notice } from "../../ui/Notice";
 import { Screen } from "../../ui/Screen";
-import { colors, space } from "../../ui/theme";
+import { makeStyles, space } from "../../ui/theme";
 
 const CONSEQUENCES = [
   "You're signed out on every device right away.",
@@ -20,6 +20,7 @@ const CONSEQUENCES = [
 
 /** Ask for the signed-in person's account to be deleted in 30 days. */
 export default function DeleteAccount() {
+  const styles = useStyles();
   const [notice, setNotice] = useState<string | null>(null);
   const [needsPassword, setNeedsPassword] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -94,8 +95,8 @@ export default function DeleteAccount() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   list: { gap: space.xs },
   line: { fontSize: 16, lineHeight: 23, color: colors.text },
   muted: { fontSize: 14, color: colors.muted },
-});
+}));

@@ -1,6 +1,6 @@
 import { Stack, useRouter } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text } from "react-native";
+import { AccessibilityInfo, Text } from "react-native";
 
 import { ApiError, messageFor } from "../../../api/errors";
 import {
@@ -21,12 +21,13 @@ import { Choice } from "../../../ui/Choice";
 import { Notice } from "../../../ui/Notice";
 import { Screen } from "../../../ui/Screen";
 import { TextField } from "../../../ui/TextField";
-import { colors } from "../../../ui/theme";
+import { makeStyles } from "../../../ui/theme";
 import { VerifyEmailBanner } from "../../../ui/VerifyEmailBanner";
 
 const CURRENCY_OPTIONS = CURRENCIES.map((code) => ({ value: code, label: code }));
 
 export default function NewWorkspace() {
+  const styles = useStyles();
   const router = useRouter();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -126,6 +127,6 @@ export default function NewWorkspace() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   muted: { fontSize: 15, color: colors.muted },
-});
+}));
