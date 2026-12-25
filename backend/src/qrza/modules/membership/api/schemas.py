@@ -14,6 +14,7 @@ from pydantic import (
     model_validator,
 )
 
+from qrza.core.mail import plain_address
 from qrza.modules.membership.domain.tokens import TOKEN_LENGTH
 
 EMAIL_MAX_LENGTH = 254
@@ -83,7 +84,15 @@ class CreateInvitationRequest(_Body):
     @field_validator("email")
     @classmethod
     def _valid_email(cls, value: str | None) -> str | None:
-        if value is not None and not _EMAIL.match(value):
+        if value is None:
+            return None
+        # The mailer's own rule too, so an invitation it could never deliver is
+        # refused here instead of stored.
+        try:
+            plain_address(value)
+        except ValueError:
+            raise ValueError("must be a valid email address") from None
+        if not _EMAIL.match(value):
             raise ValueError("must be a valid email address")
         return value
 

@@ -1,7 +1,8 @@
 """Create, list, revoke, preview, accept and reject workspace invitations.
 
-A new invitation's token is returned once and only its SHA-256 is stored. No
-email is sent yet: the inviter shares the token. Accepting runs in one
+A new invitation's token is returned once and only its SHA-256 is stored. An
+email invitation is also mailed to the invitee, by the API once this has
+committed; a link is the inviter's to share. Accepting runs in one
 transaction: find the invitation by its token (which locks the token, so
 concurrent accepts run one after another), switch the context to its workspace,
 present the token, check it can still be accepted, count the use and join (or
