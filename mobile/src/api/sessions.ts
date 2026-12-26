@@ -12,6 +12,9 @@ export type DeviceSession = {
   platform: string | null;
   user_agent: string | null;
   ip_address: string | null;
+  /** Roughly where the address is, in English; null when unknown. */
+  city: string | null;
+  country: string | null;
   created_at: string;
   last_used_at: string;
   current: boolean;
@@ -66,4 +69,10 @@ export function deviceLabel(item: Pick<DeviceSession, "device_name" | "user_agen
     return "QRZA app on Android";
   }
   return "Unknown device";
+}
+
+/** Where a session was last used, e.g. "Near Lahore, Pakistan", or null when unknown. */
+export function placeLabel(item: Pick<DeviceSession, "city" | "country">): string | null {
+  if (item.city) return `Near ${[item.city, item.country].filter(Boolean).join(", ")}`;
+  return item.country ? `In ${item.country}` : null;
 }

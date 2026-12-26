@@ -40,6 +40,14 @@ from qrza.core.db import (
     create_session_factory,
     sqlstate,
 )
+from qrza.core.ip_location import (
+    IP_CITIES_EVERY_SECONDS,
+    IP_CITIES_QUEUE,
+    IP_CITIES_TASK,
+    IP_CITIES_TIME_LIMIT,
+    IpCityUpdateError,
+    update_ip_cities,
+)
 from qrza.core.logging import get_logger
 from qrza.core.mail import (
     MAIL_QUEUE,
@@ -143,6 +151,7 @@ celery_app.conf.update(
         CLEANUP_TASK: {"queue": CLEANUP_QUEUE},
         ANONYMIZE_TASK: {"queue": ANONYMIZE_QUEUE},
         RECONCILE_TASK: {"queue": RECONCILE_QUEUE},
+        IP_CITIES_TASK: {"queue": IP_CITIES_QUEUE},
         REENCRYPT_TASK: {"queue": REENCRYPT_QUEUE},
     },
     beat_schedule={
@@ -167,6 +176,11 @@ celery_app.conf.update(
             "task": ANONYMIZE_TASK,
             "schedule": ANONYMIZE_EVERY_SECONDS,
             "options": {"queue": ANONYMIZE_QUEUE, "expires": ANONYMIZE_EVERY_SECONDS},
+        },
+        "ip-cities": {
+            "task": IP_CITIES_TASK,
+            "schedule": IP_CITIES_EVERY_SECONDS,
+            "options": {"queue": IP_CITIES_QUEUE, "expires": IP_CITIES_EVERY_SECONDS},
         },
         "ledger-reconciliation": {
             "task": RECONCILE_TASK,
@@ -785,6 +799,19 @@ def reconcile_ledger() -> None:
     """Recompute every debt and revision from the ledger and alert on a mismatch
     (run by Beat, nightly)."""
     asyncio.run(_reconcile())
+
+
+@celery_app.task(name=IP_CITIES_TASK, ignore_result=True, time_limit=IP_CITIES_TIME_LIMIT)
+def update_ip_city_database() -> None:
+    """Download the month's IP-to-city database once it is out (run by Beat, hourly).
+    A failure keeps the file in use and waits for the next pass."""
+    if settings.ip_city_db is None:
+        return
+    try:
+        if update_ip_cities(settings.ip_city_db):
+            log.info("ip_city_db_updated")
+    except IpCityUpdateError as error:
+        log.warning("ip_city_db_update_failed", error=str(error))
 
 
 # Retries of a re-encryption run after a database or connection error (same backoff

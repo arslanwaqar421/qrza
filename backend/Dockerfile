@@ -23,7 +23,8 @@ ENV PATH=/app/.venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1
 
 RUN groupadd --system --gid 10001 qrza \
-    && useradd --system --uid 10001 --gid qrza --no-create-home qrza
+    && useradd --system --uid 10001 --gid qrza --no-create-home qrza \
+    && install -d -o qrza -g qrza /var/lib/qrza
 
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv

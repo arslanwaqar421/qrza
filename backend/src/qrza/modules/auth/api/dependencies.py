@@ -13,6 +13,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.errors import ApiError
+from qrza.core.ip_location import IpCities
 from qrza.core.mail import AppLinks, Mailer
 from qrza.core.rate_limit import RateRule, client_key, enforce
 from qrza.core.signing_keys import SigningKeys
@@ -45,6 +46,11 @@ async def mailer(request: Request) -> Mailer:
 async def app_links(request: Request) -> AppLinks:
     links: AppLinks = request.app.state.app_links
     return links
+
+
+async def ip_cities(request: Request) -> IpCities:
+    cities: IpCities = request.app.state.ip_cities
+    return cities
 
 
 async def client_info(request: Request) -> accounts.ClientInfo:

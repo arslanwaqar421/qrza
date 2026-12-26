@@ -17,6 +17,7 @@ from qrza.core.client_version import UPDATE_HEADER, ClientVersionMiddleware
 from qrza.core.config import Environment, Settings, get_settings
 from qrza.core.db import assert_role_respects_rls, create_engine, create_session_factory
 from qrza.core.errors import UnhandledErrorMiddleware, register_error_handlers
+from qrza.core.ip_location import IpCities
 from qrza.core.logging import configure_logging, get_logger
 from qrza.core.mail import AppLinks, CeleryMailer, DisabledMailer, Mailer, celery_producer
 from qrza.core.metrics import MetricsMiddleware, track_pool
@@ -173,6 +174,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 - 
         settings.payment_account_current_key_id,
         settings.payment_account_index_key_bytes,
     )
+    app.state.ip_cities = IpCities(settings.ip_city_db)
     app.state.app_links = AppLinks(settings.app_base_url)
 
     app.include_router(health_router)

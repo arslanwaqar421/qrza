@@ -28,6 +28,8 @@ function session(overrides: Partial<DeviceSession> = {}): DeviceSession {
     platform: null,
     user_agent: MAC_CHROME,
     ip_address: "203.0.113.7",
+    city: null,
+    country: null,
     created_at: "2026-12-01T10:00:00Z",
     last_used_at: "2026-12-20T10:00:00Z",
     current: true,
@@ -46,6 +48,8 @@ describe("signed-in devices", () => {
       "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
       "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
       "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36",
+      "QRZA/1 CFNetwork/1568 Darwin/24.0.0",
+      "okhttp/4.12.0",
       "curl/8.0",
       null,
     ];
@@ -66,11 +70,41 @@ describe("signed-in devices", () => {
       "Safari on iOS",
       "Firefox on Linux",
       "Chrome on Android",
+      "QRZA app on iPhone or iPad",
+      "QRZA app on Android",
       "Unknown device",
       "Unknown device",
     ]);
     expect(rows[0].textContent).toMatch(/Signed in 2026-12-01 \d\d:\d\d · Last used 2026-12-20 \d\d:\d\d/);
     expect(document.body.textContent).not.toContain("203.0.113.7");
+  });
+
+  it("shows the place each device was last used in, and credits DB-IP", async () => {
+    stubFetch({
+      [LIST]: items(
+        session({ city: "Lahore", country: "Pakistan" }),
+        session({ id: "s3", city: "Singapore", current: false }),
+        session({ id: "s4", country: "Pakistan", current: false }),
+        PHONE,
+      ),
+    });
+    render(<Devices />);
+    const rows = await screen.findAllByRole("listitem");
+    expect(rows[0].textContent).toContain("Near Lahore, Pakistan");
+    expect(rows[1].textContent).toMatch(/Near SingaporeSigned in/);
+    expect(rows[2].textContent).toContain("In Pakistan");
+    expect(rows[3].textContent).not.toMatch(/Near|In /);
+    const credit = screen.getByRole("link", { name: "IP Geolocation by DB-IP" });
+    expect(credit.getAttribute("href")).toBe("https://db-ip.com");
+    expect(screen.getByText(/Places are estimated/)).toBeTruthy();
+  });
+
+  it("says nothing about places when none is known", async () => {
+    stubFetch({ [LIST]: items(session(), PHONE) });
+    render(<Devices />);
+    await screen.findAllByRole("listitem");
+    expect(screen.queryByText(/Near|estimated/)).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
   });
 
   it("marks this browser, without a button, and says there are no others", async () => {

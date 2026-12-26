@@ -153,6 +153,8 @@ services:
     volumes:
       # Live reload: the mounted source shadows the copy installed in the image.
       - ./backend/src:/app/src:ro
+      # The IP-to-city database the worker downloads (QRZA_IP_CITY_DB, off by default).
+      - ip-city-data:/var/lib/qrza:ro
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -169,6 +171,8 @@ services:
     environment:
       <<: *backend-env
       QRZA_CLAMAV_HOST: clamav
+    volumes:
+      - ip-city-data:/var/lib/qrza
     healthcheck:
       test: ["CMD-SHELL", "celery -A qrza.worker inspect ping -d celery@$$HOSTNAME --timeout 5 || exit 1"]
       interval: 30s
@@ -215,3 +219,4 @@ volumes:
   redis-data:
   rustfs-data:
   clamav-data:
+  ip-city-data:

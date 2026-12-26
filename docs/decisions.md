@@ -310,3 +310,22 @@ Recky approved the design (light and dark, with the Orange colours of the mobile
   a payment open the payments page.
 - Home shows the payments waiting for the user to confirm. Its spending chart is only
   for Owners and Admins, who may read the workspace's report.
+
+## 2026-12-25: City of a signed-in device
+
+`GET /auth/sessions` also answers `city` and `country` (English names, null when
+unknown), the "IP city" the API spec asks for and #205 left out.
+
+- The place comes from DB-IP's City Lite database, a free file on our own disk
+  that the worker renews each month. No address is sent to a lookup service.
+  MaxMind's GeoLite2 was the alternative; it needs an account and a licence key.
+- Nothing new is stored. The session already keeps the address of its last
+  sign-in or refresh; the city is looked up each time the list is shown and is
+  erased with the session. So there is no migration and no new retention rule.
+- An address says roughly where the internet provider is, so the screens say
+  "Near Lahore, Pakistan" and that it may be off. Neighbourhoods the file names
+  ("Karachi (Civil Lines)") are cut to the city. The address itself still is not
+  shown.
+- DB-IP's licence (CC BY 4.0) asks for a link to db-ip.com where a place is shown.
+  Keep it on both screens.
+- It is off until `QRZA_IP_CITY_DB` is set; a private address has no city.

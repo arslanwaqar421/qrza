@@ -30,6 +30,9 @@ error reporting from the Expo app and the admin dashboard (follow-ups).
   The port binds to `127.0.0.1` by default. To let Prometheus scrape it, set
   `QRZA_METRICS_BIND` to the API's address on the private Docker network (or
   `0.0.0.0` inside the container) and never publish the port on the host.
+- **IP-to-city database**: with `QRZA_IP_CITY_DB` set, the worker downloads a file
+  from `download.db-ip.com` each month. Looking an address up happens on our own
+  disk; no address is sent or logged.
 - **Reconciliation** reports counts and debt or revision ids only.
 
 ## Metrics

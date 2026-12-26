@@ -116,6 +116,15 @@ defaults to `local`. Staging and production also need, among others:
 - `QRZA_TRUSTED_PROXY_IPS`: the reverse proxies (addresses or networks, comma
   separated) whose `X-Forwarded-For` gunicorn trusts. Empty trusts none; `*` is
   refused.
+- `QRZA_IP_CITY_DB`: the file that holds DB-IP's free IP-to-city database, which
+  puts a city next to each signed-in device. Optional; unset, no city is shown.
+  The `scheduled` worker downloads it (about 60 MB, unpacked to 125 MB, from
+  `https://download.db-ip.com`) and checks hourly for the month's new release;
+  the API only reads it, so both need the same volume (`/var/lib/qrza` in the
+  image; the API can mount it read-only). `python -m qrza.cli update-ip-cities`
+  fetches it at once. No address leaves the server. The city can only be right
+  when the API sees people's own addresses: set `QRZA_TRUSTED_PROXY_IPS`, and
+  `QRZA_ADMIN_FORWARD_CLIENT_IP` for the admin (below).
 - `QRZA_CORS_ORIGINS`: exact origins; `*` is refused.
 - `QRZA_SMTP_HOST` and `QRZA_SMTP_FROM` (the sender address), with
   `QRZA_SMTP_USERNAME` and `QRZA_SMTP_PASSWORD` if the server needs them;
@@ -243,7 +252,8 @@ In production:
   `QRZA_TRUSTED_PROXY_IPS` listing the admin server's address, and the admin
   must be reachable only through the reverse proxy. Otherwise every admin
   request reaches the API from one IP, and all admins share the API's sign-in
-  and refresh rate limits.
+  and refresh rate limits; their signed-in devices would show the admin server's
+  city instead of their own.
 
 ## Mobile app
 

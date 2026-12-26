@@ -12,6 +12,7 @@ import ipaddress
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
@@ -213,6 +214,11 @@ class Settings(BaseSettings):
     # it is parsed. JSON bodies are small; files go to object storage, not here.
     max_request_body_bytes: int = Field(default=64 * 1024, ge=1024)
 
+    # Where the IP-to-city database file is kept (qrza.core.ip_location): the worker
+    # downloads it there each month and the API reads it to show the city next to
+    # each signed-in device. Unset: nothing is downloaded and no city is shown.
+    ip_city_db: Path | None = None
+
     # The ClamAV daemon (clamd) the file worker scans every upload with, over TCP.
     # With no host nothing is scanned (local and test only: staging and
     # production need QRZA_CLAMAV_HOST).
@@ -255,7 +261,9 @@ class Settings(BaseSettings):
     google_web_client_secret: SecretStr | None = None
     google_web_redirect_uri: str | None = None
 
-    @field_validator("smtp_host", "smtp_username", "smtp_from", "clamav_host", mode="before")
+    @field_validator(
+        "smtp_host", "smtp_username", "smtp_from", "clamav_host", "ip_city_db", mode="before"
+    )
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():

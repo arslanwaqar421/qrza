@@ -6,7 +6,7 @@ import { ErrorText } from "@/components/error-text";
 import { Loading } from "@/components/loading";
 import { ApiError, listDevices, signOutDevice, type DeviceSession } from "@/lib/client/api";
 import { localDateTime } from "@/lib/client/dates";
-import { deviceLabel } from "@/lib/client/device-label";
+import { deviceLabel, placeLabel } from "@/lib/client/device-label";
 import { dialogs } from "@/lib/client/dialogs";
 import { useRead } from "@/lib/client/use-load";
 
@@ -35,6 +35,15 @@ export function Devices() {
             ))}
           </ul>
           {load.data.every((session) => session.current) && <p className="muted">No other signed-in devices.</p>}
+          {load.data.some(placeLabel) && (
+            // DB-IP's licence asks for this link wherever a place is shown.
+            <p className="muted">
+              Places are estimated and can be off, most of all on mobile data.{" "}
+              <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">
+                IP Geolocation by DB-IP
+              </a>
+            </p>
+          )}
         </>
       )}
     </section>
@@ -45,6 +54,7 @@ function Device({ session, onSignedOut }: { session: DeviceSession; onSignedOut:
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const label = deviceLabel(session);
+  const place = placeLabel(session);
 
   async function signOut() {
     const sure = await dialogs.confirm({
@@ -75,6 +85,7 @@ function Device({ session, onSignedOut }: { session: DeviceSession; onSignedOut:
         <strong>{label}</strong>
         {session.current && <span className="muted"> · This browser</span>}
       </span>
+      {place && <span>{place}</span>}
       <span className="muted">
         Signed in {localDateTime(session.created_at)} · Last used {localDateTime(session.last_used_at)}
       </span>

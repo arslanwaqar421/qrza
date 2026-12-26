@@ -1,9 +1,9 @@
 import { Stack } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, Alert, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Linking, Text, View } from "react-native";
 
 import { ApiError, messageFor, SignedOutError } from "../../api/errors";
-import { type DeviceSession, deviceLabel, listSessions, signOutSession } from "../../api/sessions";
+import { type DeviceSession, deviceLabel, listSessions, placeLabel, signOutSession } from "../../api/sessions";
 import { formatMoment } from "../../data/dates";
 import { useQuery } from "../../data/useQuery";
 import { Loadable } from "../../ui/Loadable";
@@ -52,12 +52,14 @@ export default function Devices() {
 
   function device(item: DeviceSession) {
     const label = deviceLabel(item);
+    const place = placeLabel(item);
     return (
       <View key={item.id} style={styles.device}>
         <Tile icon="phone" />
         <View style={styles.text}>
           <Text style={styles.title}>{label}</Text>
           {item.current ? <Text style={styles.current}>This device</Text> : null}
+          {place ? <Text style={styles.place}>{place}</Text> : null}
           <Text style={styles.muted}>Signed in {formatMoment(item.created_at)}</Text>
           <Text style={styles.muted}>Last used {formatMoment(item.last_used_at)}</Text>
         </View>
@@ -89,6 +91,21 @@ export default function Devices() {
         {sessions?.every((item) => item.current) ? (
           <Text style={styles.muted}>No other signed-in devices.</Text>
         ) : null}
+        {sessions?.some(placeLabel) ? (
+          <>
+            <Text style={styles.muted}>
+              Places are estimated and can be off, most of all on mobile data.
+            </Text>
+            {/* DB-IP's licence asks for this link wherever a place is shown. */}
+            <Text
+              style={styles.link}
+              accessibilityRole="link"
+              onPress={() => void Linking.openURL("https://db-ip.com").catch(() => {})}
+            >
+              IP Geolocation by DB-IP
+            </Text>
+          </>
+        ) : null}
       </Loadable>
     </Screen>
   );
@@ -106,5 +123,7 @@ const useStyles = makeStyles((colors) => ({
   text: { flex: 1, gap: 2 },
   title: { fontSize: 16, fontWeight: "600", color: colors.text },
   current: { fontSize: 14, fontWeight: "600", color: colors.primary },
+  place: { fontSize: 14, color: colors.text },
+  link: { fontSize: 14, color: colors.muted, textDecorationLine: "underline" },
   muted: { fontSize: 14, color: colors.muted },
 }));

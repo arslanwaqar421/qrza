@@ -266,6 +266,9 @@ export interface DeviceSession {
   platform: string | null;
   user_agent: string | null;
   ip_address: string | null;
+  /** Roughly where the address is, in English; null when unknown. */
+  city: string | null;
+  country: string | null;
   created_at: string;
   last_used_at: string;
   /** True for the session this browser is using. */
