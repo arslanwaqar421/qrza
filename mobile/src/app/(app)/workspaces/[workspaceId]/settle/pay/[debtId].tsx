@@ -36,10 +36,10 @@ import { Loadable } from "../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../ui/Notice";
 import { RevealNumber } from "../../../../../../ui/RevealNumber";
 import { ProviderLogo } from "../../../../../../ui/ProviderLogo";
-import { Row } from "../../../../../../ui/Row";
+import { Fact } from "../../../../../../ui/Row";
 import { Screen } from "../../../../../../ui/Screen";
 import { TextField } from "../../../../../../ui/TextField";
-import { makeStyles, radius, space } from "../../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../../ui/theme";
 
 const METHOD_OPTIONS = METHODS.map((value) => ({ value, label: METHOD_LABELS[value] }));
 
@@ -233,15 +233,15 @@ export default function RecordPayment() {
               <Text style={styles.muted}>{debt.expense_title ?? "Expense"}</Text>
             </View>
             <View style={styles.list}>
-              <Row
-                title="Still owed"
-                detail={formatAmount(debt.outstanding.amount, currency)}
+              <Fact
+                label="Still owed"
+                value={formatAmount(debt.outstanding.amount, currency)}
               />
               {partlyPending && payable !== null ? (
-                <Row
-                  title="Left to pay"
-                  subtitle="After payments waiting to be confirmed"
-                  detail={formatAmount(formatMinor(payable, currency), currency)}
+                <Fact
+                  label="Left to pay"
+                  note="After payments waiting to be confirmed"
+                  value={formatAmount(formatMinor(payable, currency), currency)}
                 />
               ) : null}
             </View>
@@ -362,7 +362,12 @@ function PayeeAccounts({
 const useStyles = makeStyles((colors) => ({
   form: { gap: space.md },
   subtitle: { fontSize: 17, fontWeight: "600", color: colors.text },
-  account: { gap: space.xs, padding: space.md, borderRadius: radius.md, backgroundColor: colors.surface },
+  account: {
+    gap: space.xs,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
   payee: { flexDirection: "row", alignItems: "center", gap: 12 },
   names: { flex: 1 },
   header: { gap: space.xs },

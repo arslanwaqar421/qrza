@@ -17,6 +17,7 @@ import {
   ReportNote,
   ReportRow,
   Section,
+  partOfLargest,
   shareText,
 } from "../../../../ui/Report";
 import { Screen } from "../../../../ui/Screen";
@@ -74,7 +75,7 @@ function Figures({
 }) {
   const { currency, totals, settled, outstanding } = report;
   const money = (amount: string) => formatAmount(amount, currency);
-  const breakdown = (key: string, title: string, value: PaidShare) => {
+  const breakdown = (key: string, title: string, value: PaidShare, all: PaidShare[]) => {
     const paid = money(value.paid);
     const share = money(value.share);
     const difference = shareText(value.net, currency, "your");
@@ -82,7 +83,12 @@ function Figures({
       <ReportRow
         key={key}
         title={title}
-        lines={[`Paid ${paid} · Your share ${share}`, difference]}
+        lines={[`Your share ${share}`, `Paid ${paid}`, difference]}
+        part={partOfLargest(
+          value.share,
+          all.map((item) => item.share),
+          currency,
+        )}
         label={`${title}: you paid ${paid}, your share was ${share}. ${difference}.`}
       />
     );
@@ -122,7 +128,7 @@ function Figures({
           </Section>
           <Section title="By month">
             {report.by_month.map((item) =>
-              breakdown(item.month, formatMonth(item.month), item),
+              breakdown(item.month, formatMonth(item.month), item, report.by_month),
             )}
           </Section>
           <Section title="By category">
@@ -131,6 +137,7 @@ function Figures({
                 item.category.id,
                 item.category.name ?? "Uncategorised",
                 item,
+                report.by_category,
               ),
             )}
           </Section>

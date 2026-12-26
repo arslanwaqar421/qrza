@@ -1,6 +1,6 @@
 import { Stack } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, Text, View } from "react-native";
+import { AccessibilityInfo, Text } from "react-native";
 
 import { failedFields, messageFor, SignedOutError } from "../../api/errors";
 import { getProfile, LOCALE_OPTIONS, type ProfileChanges, updateProfile } from "../../api/profile";
@@ -14,9 +14,10 @@ import { Choice } from "../../ui/Choice";
 import { Loadable } from "../../ui/Loadable";
 import { Notice } from "../../ui/Notice";
 import { PictureEditor } from "../../ui/PictureEditor";
+import { Fact } from "../../ui/Row";
 import { Screen } from "../../ui/Screen";
 import { TextField } from "../../ui/TextField";
-import { makeStyles, radius, space } from "../../ui/theme";
+import { makeStyles } from "../../ui/theme";
 
 /** The signed-in person's own profile: name, an unverified phone, and language. */
 export default function ProfileScreen() {
@@ -110,14 +111,14 @@ function ProfileForm({ profile: loaded }: { profile: Profile }) {
           session.acceptProfile(updated);
         }}
       />
-      <View style={styles.card}>
-        <Text style={styles.label}>Email</Text>
-        <Text style={styles.value}>
-          {profile.email
+      <Fact
+        label="Email"
+        value={
+          profile.email
             ? `${profile.email}${profile.email_verified_at ? " (verified)" : " (not verified yet)"}`
-            : "None"}
-        </Text>
-      </View>
+            : "None"
+        }
+      />
       <Notice message={notice} />
       {saved ? (
         <Text style={styles.ok} accessibilityLiveRegion="polite">
@@ -162,14 +163,6 @@ function ProfileForm({ profile: loaded }: { profile: Profile }) {
 }
 
 const useStyles = makeStyles((colors) => ({
-  card: {
-    gap: space.xs,
-    padding: space.md,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-  },
-  label: { fontSize: 14, fontWeight: "600", color: colors.text },
-  value: { fontSize: 15, color: colors.text },
   muted: { fontSize: 13, color: colors.muted },
   ok: { fontSize: 14, color: colors.primary },
 }));

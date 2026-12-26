@@ -147,7 +147,7 @@ describe("notifications inbox", () => {
     serve();
     await renderRouter("src/app", { initialUrl: "/notifications" });
     expect(await screen.findByText("Payment to confirm")).toBeTruthy();
-    expect(screen.getAllByText("New")).toHaveLength(1);
+    expect(screen.getAllByLabelText(/^Unread\./)).toHaveLength(1);
     await fireEvent.press(screen.getByLabelText(/^Unread\. Payment to confirm/));
     expect(posts(`/me/notifications/${N1}/read`)).toHaveLength(1);
     await waitFor(() => expect(screen).toHavePathname(`/workspaces/${W}/payments/${S}`));

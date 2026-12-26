@@ -326,7 +326,7 @@ describe("the person offered", () => {
     });
     await openHome();
     expect(await screen.findByRole("button", { name: "Members" })).toBeTruthy();
-    expect(screen.getByText("All square")).toBeTruthy();
+    expect(screen.getByText("All settled up")).toBeTruthy();
     expect(screen.queryByText(/offered you ownership/)).toBeNull();
     expect(screen.queryByText(/QRZA is busy/)).toBeNull();
   });
@@ -337,7 +337,7 @@ describe("the person offered", () => {
   ])("does not ask for an offer for %s", async (_who, workspace) => {
     serve({ workspace, transfer: null });
     await openHome();
-    expect(await screen.findByText("All square")).toBeTruthy();
+    expect(await screen.findByText("All settled up")).toBeTruthy();
     expect(mockSession.authorized).not.toHaveBeenCalledWith(PENDING, expect.anything());
   });
 });

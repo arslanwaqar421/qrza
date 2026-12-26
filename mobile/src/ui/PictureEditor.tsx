@@ -17,7 +17,7 @@ import { useScreenFocus } from "../data/useScreenFocus";
 import { Button } from "./Button";
 import { Notice } from "./Notice";
 import { Picture } from "./Picture";
-import { makeStyles, space } from "./theme";
+import { makeStyles, space, useColors } from "./theme";
 
 type Props = {
   target: PictureTarget;
@@ -35,6 +35,7 @@ const STILL_CHECKING = "The image is still being checked. Try again in a moment.
 
 export function PictureEditor({ target, name, id, noun, hint, onChanged }: Props) {
   const styles = useStyles();
+  const colors = useColors();
   const [choosing, setChoosing] = useState(false);
   const [busy, setBusy] = useState<"saving" | "removing" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -125,7 +126,13 @@ export function PictureEditor({ target, name, id, noun, hint, onChanged }: Props
   return (
     <View style={styles.box}>
       <View style={styles.row}>
-        <Picture name={name} id={id} kind={SHOWN_AS[target.kind]} size={80} />
+        <Picture
+          name={name}
+          id={id}
+          kind={SHOWN_AS[target.kind]}
+          size={80}
+          tone={target.kind === "avatar" ? colors.people[0] : undefined}
+        />
         <View style={styles.actions}>
           {choosing ? (
             <>

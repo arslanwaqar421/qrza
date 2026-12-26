@@ -5,6 +5,7 @@ import { AccessibilityInfo, Alert, Text, View } from "react-native";
 import { type Identity, getIdentities, linkGoogle, unlinkGoogle } from "../../api/identities";
 import { ApiError, messageFor, SignedOutError } from "../../api/errors";
 import { type GoogleCredential, GoogleSignInError, googleClientId, requestGoogleCredential } from "../../auth/google";
+import { formatMoment } from "../../data/dates";
 import { useQuery } from "../../data/useQuery";
 import { Button } from "../../ui/Button";
 import { ConfirmPassword } from "../../ui/ConfirmPassword";
@@ -126,7 +127,7 @@ export default function GoogleSignIn() {
                   <Text style={styles.title}>Google is linked</Text>
                   {google.provider_email ? <Text style={styles.body}>{google.provider_email}</Text> : null}
                   <Text style={styles.muted}>
-                    {`Linked on ${new Date(google.linked_at).toLocaleDateString()}`}
+                    {`Linked on ${formatMoment(google.linked_at)}`}
                   </Text>
                 </View>
                 {hasPassword ? null : <Text style={styles.muted}>{NO_PASSWORD}</Text>}

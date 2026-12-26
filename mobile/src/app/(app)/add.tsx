@@ -10,7 +10,7 @@ import { Loadable } from "../../ui/Loadable";
 import { GroupTile } from "../../ui/MoneyRow";
 import { Row } from "../../ui/Row";
 import { Screen } from "../../ui/Screen";
-import { makeStyles, space } from "../../ui/theme";
+import { makeStyles } from "../../ui/theme";
 
 const editorFor = (group: HomeGroup) =>
   ({
@@ -45,7 +45,7 @@ export default function AddExpense() {
             <Text style={styles.heading} accessibilityRole="header">
               Which group is it for?
             </Text>
-            <View style={styles.list}>
+            <View>
               {groups.map((group) => (
                 <Row
                   key={group.group_id}
@@ -73,5 +73,4 @@ export default function AddExpense() {
 const useStyles = makeStyles((colors) => ({
   heading: { fontSize: 22, fontWeight: "600", color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
-  list: { gap: space.sm },
 }));

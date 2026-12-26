@@ -23,7 +23,8 @@ import { useScreenFocus } from "../../../../../data/useScreenFocus";
 import { Button } from "../../../../../ui/Button";
 import { Loadable } from "../../../../../ui/Loadable";
 import { Notice } from "../../../../../ui/Notice";
-import { Row } from "../../../../../ui/Row";
+import { Fact, Row } from "../../../../../ui/Row";
+import { BigAmount } from "../../../../../ui/BigAmount";
 import { Screen } from "../../../../../ui/Screen";
 import { makeStyles, space } from "../../../../../ui/theme";
 
@@ -200,33 +201,32 @@ export default function DebtScreen() {
           <>
             <View style={styles.header}>
               <Text style={styles.title}>{debtHeadline(debt, myId)}</Text>
+              <BigAmount amount={debt.outstanding.amount} currency={currency} size={42} />
               <Text style={styles.muted}>
                 {[debt.expense_title ?? "Expense", data.group?.name].filter(Boolean).join(" · ")}
               </Text>
             </View>
             <Notice message={notice} />
 
-            <View style={styles.list}>
-              <Row title="Still owed" detail={formatAmount(debt.outstanding.amount, currency)} />
-              <Row title="Status" detail={labelFor(DEBT_STATUS_LABELS, debt.status, "Unknown")} />
-              <Row
-                title="Original amount"
-                detail={formatAmount(debt.original.amount, debt.original.currency)}
+            <View>
+              <Fact label="Status" value={labelFor(DEBT_STATUS_LABELS, debt.status, "Unknown")} />
+              <Fact
+                label="Original amount"
+                value={formatAmount(debt.original.amount, debt.original.currency)}
               />
               {debt.current.amount !== debt.original.amount ? (
-                <Row
-                  title="After edits"
-                  detail={formatAmount(debt.current.amount, debt.current.currency)}
+                <Fact
+                  label="After edits"
+                  value={formatAmount(debt.current.amount, debt.current.currency)}
                 />
               ) : null}
-              <Row title="Created" detail={formatMoment(debt.created_at)} />
-              {debt.settled_at ? <Row title="Closed" detail={formatMoment(debt.settled_at)} /> : null}
+              <Fact label="Created" value={formatMoment(debt.created_at)} />
+              {debt.settled_at ? <Fact label="Closed" value={formatMoment(debt.settled_at)} /> : null}
             </View>
 
             {canPay ? (
               <Button
                 title="Record payment"
-                variant="secondary"
                 onPress={() =>
                   router.push({
                     pathname: "/workspaces/[workspaceId]/settle/pay/[debtId]",
@@ -236,9 +236,9 @@ export default function DebtScreen() {
                 disabled={busy}
               />
             ) : null}
-            <Button
+            <Row
               title="Open expense"
-              variant="secondary"
+              icon="receipt"
               onPress={() =>
                 router.push({
                   pathname: "/workspaces/[workspaceId]/groups/[groupId]/expenses/[expenseId]",
@@ -254,7 +254,7 @@ export default function DebtScreen() {
             {debt.settlements.length === 0 ? (
               <Text style={styles.muted}>No payments recorded against this debt.</Text>
             ) : (
-              <View style={styles.list}>
+              <View>
                 {debt.settlements.map((payment) => (
                   <Row
                     key={payment.id}
@@ -271,7 +271,7 @@ export default function DebtScreen() {
             <Text style={styles.heading} accessibilityRole="header">
               History
             </Text>
-            <View style={styles.list}>
+            <View>
               {debt.entries.map((entry, index) => (
                 <Row
                   key={`${entry.created_at}-${index}`}
@@ -314,9 +314,8 @@ export default function DebtScreen() {
 
 const useStyles = makeStyles((colors) => ({
   header: { gap: space.xs },
-  title: { fontSize: 24, fontWeight: "700", color: colors.text },
-  heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
+  title: { fontSize: 17, fontWeight: "600", color: colors.text },
+  heading: { fontSize: 20, fontWeight: "700", color: colors.text, marginTop: space.md },
   muted: { fontSize: 15, color: colors.muted },
-  list: { gap: space.xs },
   danger: { marginTop: space.lg, gap: space.xs },
 }));

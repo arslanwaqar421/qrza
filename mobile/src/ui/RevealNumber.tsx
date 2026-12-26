@@ -7,6 +7,7 @@ import { copySensitive } from "../data/clipboard";
 import { Button } from "./Button";
 import { ConfirmPassword } from "./ConfirmPassword";
 import { Notice } from "./Notice";
+import { TextButton } from "./TextButton";
 import { makeStyles, space } from "./theme";
 
 /** How long a revealed number stays on screen before it is hidden again. */
@@ -130,9 +131,9 @@ export function RevealNumber({
           onCancel={() => setNeedsPassword(false)}
         />
       ) : (
-        <Button
-          title={`Show full number of ${label}`}
-          variant="secondary"
+        <TextButton
+          title="Show full number"
+          accessibilityLabel={`Show full number of ${label}`}
           onPress={() => void show()}
           busy={busy}
         />

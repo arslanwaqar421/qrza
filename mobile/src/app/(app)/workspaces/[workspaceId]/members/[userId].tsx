@@ -128,8 +128,10 @@ export default function MemberScreen() {
         ) : null}
         {member && manageable ? (
           <>
-            <Picture name={member.display_name} id={member.avatar_id} kind="person" size={72} />
-            <Text style={styles.title}>{member.display_name}</Text>
+            <View style={styles.who}>
+              <Picture name={member.display_name} id={member.avatar_id} kind="person" size={64} />
+              <Text style={styles.title}>{member.display_name}</Text>
+            </View>
             <Notice message={notice} />
             <Choice
               label="Role"
@@ -161,7 +163,8 @@ export default function MemberScreen() {
 }
 
 const useStyles = makeStyles((colors) => ({
-  title: { fontSize: 22, fontWeight: "700", color: colors.text },
+  who: { flexDirection: "row", alignItems: "center", gap: space.md },
+  title: { flex: 1, fontSize: 22, fontWeight: "700", color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
   danger: { marginTop: space.lg },
 }));

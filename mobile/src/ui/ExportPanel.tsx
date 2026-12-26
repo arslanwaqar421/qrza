@@ -79,7 +79,7 @@ export function ExportPanel(target: ReportExportTarget) {
 const useStyles = makeStyles((colors) => ({
   box: { gap: space.xs },
   buttons: { gap: space.xs },
-  heading: { fontSize: 18, fontWeight: "600", color: colors.text },
+  heading: { fontSize: 20, fontWeight: "700", color: colors.text },
   muted: { fontSize: 13, color: colors.muted },
   status: { fontSize: 15, color: colors.text },
 }));

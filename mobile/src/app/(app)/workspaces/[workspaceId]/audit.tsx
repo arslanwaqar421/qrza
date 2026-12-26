@@ -25,6 +25,7 @@ import { Choice } from "../../../../ui/Choice";
 import { Loadable } from "../../../../ui/Loadable";
 import { Notice } from "../../../../ui/Notice";
 import { Row } from "../../../../ui/Row";
+import { TextButton } from "../../../../ui/TextButton";
 import { Screen } from "../../../../ui/Screen";
 import { TextField } from "../../../../ui/TextField";
 import { makeStyles, space } from "../../../../ui/theme";
@@ -336,7 +337,7 @@ function Events({
         </Text>
       ) : null}
       {events.length > 0 ? (
-        <View style={styles.list}>
+        <View>
           {events.map((event) => (
             <Event
               key={event.id}
@@ -399,9 +400,8 @@ function Event({
       </View>
       {event.before !== null || event.after !== null ? (
         <>
-          <Row
-            title="What changed"
-            detail={open ? "Hide" : "Show"}
+          <TextButton
+            title={open ? "Hide what changed" : "What changed"}
             accessibilityLabel="What changed"
             accessibilityHint={event.summary}
             accessibilityState={{ expanded: open }}
@@ -423,7 +423,6 @@ const useStyles = makeStyles((colors) => ({
   muted: { fontSize: 15, color: colors.muted },
   filters: { gap: space.xs },
   form: { gap: space.md },
-  list: { gap: space.xs },
   item: {
     gap: space.xs,
     paddingVertical: 10,

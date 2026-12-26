@@ -161,7 +161,7 @@ describe("group report", () => {
     await open("/workspaces/w1/groups/g1/report");
     expect(await screen.findByText("Total spent")).toBeTruthy();
     expect(screen.getByText("Food")).toBeTruthy();
-    expect(screen.getAllByText("PKR 900.00 · 2 expenses")).toHaveLength(2);
+    expect(screen.getAllByLabelText(/: PKR 900.00 spent in 2 expenses\.$/)).toHaveLength(2);
     expect(screen.getByText("You")).toBeTruthy();
     expect(
       screen.getByLabelText(

@@ -105,7 +105,7 @@ function WorkspaceGroups({ workspace, groups }: { workspace: MyWorkspace; groups
         }
         style={({ pressed }) => [styles.workspace, pressed ? styles.pressed : null]}
       >
-        <Picture name={workspace.name} id={workspace.logo_id} kind="workspace" size={32} />
+        <Picture name={workspace.name} id={workspace.logo_id} kind="workspace" size={34} tone={{ fill: colors.background, ink: colors.primary }} />
         <View style={styles.name}>
           <Text style={styles.workspaceName} numberOfLines={1}>
             {workspace.name}

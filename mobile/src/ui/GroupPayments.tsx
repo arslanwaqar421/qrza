@@ -46,7 +46,7 @@ export function GroupPayments({
         <Text style={styles.muted}>No payments recorded in this group yet.</Text>
       ) : null}
       {payments.length > 0 ? (
-        <View style={styles.list}>
+        <View>
           {payments.map((payment) => {
             const status = STATUS_LABELS[payment.status] ?? "Unknown";
             const amount = formatAmount(payment.amount.amount, payment.amount.currency);
@@ -56,6 +56,7 @@ export function GroupPayments({
                 title={`${nameOf(payment.payer)} → ${nameOf(payment.recipient)}`}
                 subtitle={`${METHOD_LABELS[payment.method] ?? "Other"} · ${status} · ${formatMoment(payment.created_at)}`}
                 detail={amount}
+                tone="none"
                 // The arrow reads badly aloud.
                 accessibilityLabel={`${nameOf(payment.payer)} paid ${payment.recipient.id === myId ? "you" : nameOf(payment.recipient)}, ${amount}, ${status}`}
                 accessibilityHint="Opens the payment"

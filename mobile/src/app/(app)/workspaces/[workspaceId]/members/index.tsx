@@ -19,10 +19,11 @@ import { Notice } from "../../../../../ui/Notice";
 import { Picture } from "../../../../../ui/Picture";
 import { Row } from "../../../../../ui/Row";
 import { Screen } from "../../../../../ui/Screen";
-import { makeStyles, space } from "../../../../../ui/theme";
+import { makeStyles, space, useColors } from "../../../../../ui/theme";
 
 export default function Members() {
   const styles = useStyles();
+  const colors = useColors();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -86,7 +87,7 @@ export default function Members() {
         {workspace && query.data ? (
           <>
             <Notice message={notice} />
-            <View style={styles.list}>
+            <View>
               {query.data.members.map((member) => {
                 const isMe = member.id === myId;
                 const manageable =
@@ -97,7 +98,7 @@ export default function Members() {
                   <Row
                     key={member.id}
                     leading={
-                      <Picture name={member.display_name} id={member.avatar_id} kind="person" />
+                      <Picture name={member.display_name} id={member.avatar_id} kind="person" tone={isMe ? colors.people[0] : undefined} />
                     }
                     title={isMe ? `${member.display_name} (you)` : member.display_name}
                     detail={ROLE_LABELS[member.role]}
@@ -117,30 +118,32 @@ export default function Members() {
             {workspace.type === "personal" ? (
               <Text style={styles.muted}>Your personal workspace is just for you.</Text>
             ) : null}
-            {canInvite(workspace) ? (
-              <Button
-                title="Invitations"
-                variant="secondary"
-                onPress={() =>
-                  router.push({
-                    pathname: "/workspaces/[workspaceId]/invitations",
-                    params: { workspaceId: workspace.id },
-                  })
-                }
-              />
-            ) : null}
-            {workspace.type === "organization" && workspace.role === "owner" ? (
-              <Button
-                title="Transfer ownership"
-                variant="secondary"
-                onPress={() =>
-                  router.push({
-                    pathname: "/workspaces/[workspaceId]/ownership",
-                    params: { workspaceId: workspace.id },
-                  })
-                }
-              />
-            ) : null}
+            <View>
+              {canInvite(workspace) ? (
+                <Row
+                  title="Invitations"
+                  icon="mail"
+                  onPress={() =>
+                    router.push({
+                      pathname: "/workspaces/[workspaceId]/invitations",
+                      params: { workspaceId: workspace.id },
+                    })
+                  }
+                />
+              ) : null}
+              {workspace.type === "organization" && workspace.role === "owner" ? (
+                <Row
+                  title="Transfer ownership"
+                  icon="swap"
+                  onPress={() =>
+                    router.push({
+                      pathname: "/workspaces/[workspaceId]/ownership",
+                      params: { workspaceId: workspace.id },
+                    })
+                  }
+                />
+              ) : null}
+            </View>
             {canLeave(workspace) ? (
               <View style={styles.danger}>
                 <Button
@@ -160,7 +163,6 @@ export default function Members() {
 }
 
 const useStyles = makeStyles((colors) => ({
-  list: { gap: space.xs },
   muted: { fontSize: 15, color: colors.muted },
   danger: { marginTop: space.lg },
 }));

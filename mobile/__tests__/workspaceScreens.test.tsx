@@ -492,9 +492,9 @@ describe("workspace home dashboard", () => {
         : undefined,
     );
     await renderRouter("src/app", { initialUrl: "/workspaces/w1" });
-    expect(await screen.findByText("You get back PKR 1,249.50")).toBeTruthy();
-    expect(screen.getByText("PKR 1,500.00")).toBeTruthy();
-    expect(screen.getByText("PKR 250.50")).toBeTruthy();
+    expect(await screen.findByLabelText("PKR 1,249.50")).toBeTruthy();
+    expect(screen.getByLabelText("Owed to you PKR 1,500")).toBeTruthy();
+    expect(screen.getByLabelText("You owe PKR 250.50")).toBeTruthy();
     expect(screen.getByText("2 payments wait for you to confirm. Open Settle up to answer.")).toBeTruthy();
     expect(screen.getByText("1 of your payments waits for the recipient to confirm.")).toBeTruthy();
     expect(screen.getByText("Added Groceries")).toBeTruthy();
@@ -505,7 +505,7 @@ describe("workspace home dashboard", () => {
   it("says all square and that nothing has happened yet", async () => {
     serve([flat]);
     await renderRouter("src/app", { initialUrl: "/workspaces/w1" });
-    expect(await screen.findByText("All square")).toBeTruthy();
+    expect(await screen.findByText("All settled up")).toBeTruthy();
     expect(screen.getByText("Nothing has happened in your groups yet.")).toBeTruthy();
     expect(screen.queryByText(/for you to confirm/)).toBeNull();
   });
