@@ -346,3 +346,40 @@ async def test_a_guest_joins_a_personal_workspaces_group_and_settles_up(
     removed = await api.call("DELETE", f"{mine.path}/groups/{group}/participants/{guest.id}", host)
     assert removed.status_code == 204
     assert await shared(api, guest) == []
+
+
+# ---------------------------------------------------------------- activity
+
+
+async def test_activity_names_a_guest_until_they_leave(api: Api, team: Team) -> None:
+    """The people in the group see who a guest is wherever activity is listed."""
+    group = await create_group(api, team, team.member, "Trip")
+    await add(api, team, group, team.member, team.owner)
+    await joined(api, team, group)
+    guest = team.outsider
+    path = f"{team.path}/groups/{group}/expenses"
+    added = await api.ok("POST", path, guest, body(guest, guest, amount="50.00"))
+    named = {"id": str(guest.id), "display_name": "Outsider"}
+    lists = [
+        (team.owner, f"{team.path}/audit-events"),
+        (team.owner, f"{team.path}/groups/{group}/activity"),
+        (team.member, f"{team.path}/groups/{group}/activity"),
+        (guest, f"{team.path}/groups/{group}/activity"),
+        (team.member, "/me/activity"),
+    ]
+
+    async def actor(who: Person, listed: str) -> dict[str, Any]:
+        events = (await api.ok("GET", listed, who))["data"]
+        [event] = [e for e in events if e["entity_id"] == added["id"]]
+        found: dict[str, Any] = event["actor"]
+        return found
+
+    for who, listed in lists:
+        assert await actor(who, listed) == named, listed
+    # The member's own activity is named to the guest too.
+    events = (await api.ok("GET", f"{team.path}/groups/{group}/activity", guest))["data"]
+    assert {e["actor"]["display_name"] for e in events} == {"Member", "Outsider"}
+
+    # Once they have left they are no longer shown, as in the rest of the group.
+    await api.ok("POST", f"{team.path}/groups/{group}/leave", guest)
+    assert await actor(team.owner, f"{team.path}/audit-events") == {**named, "display_name": None}
