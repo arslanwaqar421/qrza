@@ -141,6 +141,22 @@ class ForgotPasswordRequest(_Body):
         return _mailable_email(_no_control_characters(value))
 
 
+class _TicketRequest(_Body):
+    ticket: str = Field(
+        min_length=SINGLE_USE_TOKEN_MIN_LENGTH,
+        max_length=SINGLE_USE_TOKEN_MAX_LENGTH,
+        pattern=SINGLE_USE_TOKEN_PATTERN,
+    )
+
+
+class ReactivateRequest(_TicketRequest):
+    pass
+
+
+class CancelDeletionRequest(_TicketRequest):
+    pass
+
+
 class ResetPasswordRequest(_Body):
     token: str = Field(
         min_length=SINGLE_USE_TOKEN_MIN_LENGTH,
@@ -181,6 +197,24 @@ class IdentityResponse(BaseModel):
     linked_at: datetime
 
 
+class IdentityListResponse(BaseModel):
+    items: list[IdentityResponse]
+    has_password: bool
+
+
+class AuthorizationUrlResponse(BaseModel):
+    authorization_url: str
+
+
+class FinishWebLinkRequest(_Body):
+    code: str = Field(min_length=1, max_length=AUTHORIZATION_CODE_MAX_LENGTH)
+    state: str = Field(
+        min_length=OAUTH_VALUE_MIN_LENGTH,
+        max_length=OAUTH_VALUE_MAX_LENGTH,
+        pattern=SINGLE_USE_TOKEN_PATTERN,
+    )
+
+
 class OAuthNonceResponse(BaseModel):
     nonce: str
     expires_at: datetime
@@ -200,6 +234,21 @@ class AccountResponse(BaseModel):
     display_name: str
     email_verified_at: datetime | None
     last_active_workspace_id: uuid.UUID | None
+
+
+class SessionResponse(BaseModel):
+    id: uuid.UUID
+    device_name: str | None
+    platform: str | None
+    user_agent: str | None
+    ip_address: str | None
+    created_at: datetime
+    last_used_at: datetime
+    current: bool
+
+
+class SessionListResponse(BaseModel):
+    items: list[SessionResponse]
 
 
 class SignInResponse(TokenResponse):

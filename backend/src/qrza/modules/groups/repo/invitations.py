@@ -67,6 +67,14 @@ def _invitation(row: Any) -> InvitationRow:
     )
 
 
+async def email_is_deactivated(session: AsyncSession, email: str) -> bool:
+    """The email belongs to a deactivated account tied to the current workspace."""
+    found = (
+        await session.execute(text("SELECT app.email_is_deactivated(:e)"), {"e": email})
+    ).scalar_one()
+    return bool(found)
+
+
 async def insert(
     session: AsyncSession,
     invitation_id: uuid.UUID,

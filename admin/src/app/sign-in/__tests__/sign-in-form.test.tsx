@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { stubFetch } from "@/lib/client/__tests__/fixtures";
 
 import { SignInForm } from "../sign-in-form";
 
@@ -96,7 +98,7 @@ describe("SignInForm with Google", () => {
   it.each([
     [
       "account_exists_link_required",
-      "An account with this email already exists. Sign in with your password. Linking Google to it comes later.",
+      "An account with this email already exists. Sign in with your password, then link Google on the Account page.",
     ],
     [
       "email_not_verified",
@@ -147,5 +149,99 @@ describe("SignInForm with Google", () => {
       "Signing in with Google didn't work. Try again.",
     );
     expect(replace).not.toHaveBeenCalled();
+  });
+});
+
+describe("SignInForm for someone who left", () => {
+  const TICKET = "t".repeat(43);
+  const LOGIN = "POST /api/session/login";
+  const RESTORE = "/api/session/restore";
+  const refusals = {
+    deactivated: { code: "account_deactivated", reactivation_ticket: TICKET, reactivation_expires_at: "x" },
+    deletion_requested: {
+      code: "account_deletion_requested",
+      cancellation_ticket: TICKET,
+      cancellation_expires_at: "x",
+      deletion_at: "2027-01-24T10:00:00Z",
+    },
+  };
+  const back = () => Response.json({ user: { id: "u1" } });
+
+  it.each([
+    ["deactivated", "Your account is deactivated", "Reactivate my account"],
+    ["deletion_requested", "Your account is going to be deleted", "Cancel deletion and sign in"],
+  ] as const)("offers to restore an account that is %s and signs in", async (kind, title, button) => {
+    search = "next=%2Finvite";
+    const calls = stubFetch({
+      [LOGIN]: () => Response.json(refusals[kind], { status: 409 }),
+      [`POST ${RESTORE}`]: back,
+    });
+    render(<SignInForm />);
+    await fillAndSubmit();
+    expect(await screen.findByRole("heading", { name: title })).toBeTruthy();
+    if (kind === "deletion_requested") expect(screen.getByText(/deleted on 2027-01-24/)).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: button }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/invite"));
+    expect(calls.at(-1)).toEqual({ key: `POST ${RESTORE}`, body: { kind, ticket: TICKET } });
+    expect(window.location.href).not.toContain(TICKET);
+  });
+
+  it("goes back to the form on Not now", async () => {
+    const calls = stubFetch({ [LOGIN]: () => Response.json(refusals.deactivated, { status: 409 }) });
+    render(<SignInForm />);
+    await fillAndSubmit();
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Not now" }));
+    expect(screen.getByRole("form", { name: "Sign in" })).toBeTruthy();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("goes back to the form when the offer expired, and stays on it for other errors", async () => {
+    let answer = Response.json({ code: "service_unavailable" }, { status: 503 });
+    stubFetch({
+      [LOGIN]: () => Response.json(refusals.deletion_requested, { status: 409 }),
+      [`POST ${RESTORE}`]: () => answer,
+    });
+    render(<SignInForm />);
+    await fillAndSubmit();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Cancel deletion and sign in" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/busy/);
+    answer = Response.json({ code: "token_invalid" }, { status: 410 });
+    await user.click(screen.getByRole("button", { name: "Cancel deletion and sign in" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("That took too long. Sign in again.");
+    expect(screen.getByRole("form", { name: "Sign in" })).toBeTruthy();
+  });
+
+  it("offers it after Google too, without ever seeing the ticket", async () => {
+    search = "google=account_closed";
+    const calls = stubFetch({
+      [`GET ${RESTORE}`]: () => Response.json({ kind: "deletion_requested", deletion_at: "2027-01-24T10:00:00Z" }),
+      [`POST ${RESTORE}`]: back,
+      [`DELETE ${RESTORE}`]: () => new Response(null, { status: 204 }),
+    });
+    const first = render(<SignInForm google />);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(calls.at(-1)?.key).toBe(`DELETE ${RESTORE}`));
+    first.unmount();
+    render(<SignInForm google />);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Cancel deletion and sign in" }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/"));
+    expect(calls.at(-1)).toEqual({ key: `POST ${RESTORE}`, body: undefined });
+  });
+
+  it("asks to sign in again when Google's offer is gone", async () => {
+    search = "google=account_closed";
+    stubFetch({});
+    render(<SignInForm google />);
+    expect((await screen.findByRole("alert")).textContent).toBe("That took too long. Sign in again.");
+  });
+
+  it.each([
+    ["deactivated", /reactivate it/],
+    ["deletion", /deleted in 30 days/],
+  ])("says what happened after leaving (%s)", (closed, words) => {
+    search = `closed=${closed}`;
+    render(<SignInForm />);
+    expect(screen.getByRole("status").textContent).toMatch(words);
   });
 });

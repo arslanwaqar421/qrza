@@ -1,4 +1,4 @@
-import { Stack, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { Stack, useLocalSearchParams } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
 
@@ -8,6 +8,7 @@ import type { CursorPage } from "../../../../../../api/paging";
 import { useSession } from "../../../../../../auth/useSession";
 import { formatMoment } from "../../../../../../data/dates";
 import { useQuery } from "../../../../../../data/useQuery";
+import { useScreenFocus } from "../../../../../../data/useScreenFocus";
 import { Button } from "../../../../../../ui/Button";
 import { Loadable } from "../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../ui/Notice";
@@ -40,7 +41,7 @@ export default function GroupActivity() {
   const moreRequest = useRef<AbortController | null>(null);
 
   // An "Older" load still running when the screen leaves is cancelled.
-  useFocusEffect(
+  useScreenFocus(
     useCallback(
       () => () => {
         moreRequest.current?.abort();

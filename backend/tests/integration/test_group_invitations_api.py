@@ -19,7 +19,7 @@ from qrza.modules.groups.api.invitations import ANSWER_PER_USER, INVITE_PER_USER
 from .test_email_password_api import CapturingMailer, link_token
 from .test_expenses_api import body
 from .test_groups_api import Api, Person, Team, add, codes, create_group, team
-from .test_workspaces_api import API, execute, random_ip, verify
+from .test_workspaces_api import API, deactivate, execute, random_ip, verify
 
 pytestmark = pytest.mark.integration
 
@@ -447,3 +447,37 @@ async def test_an_external_with_open_balances_cannot_leave_or_be_removed(
     assert codes(await api.call("DELETE", remove, team.member)) == [(409, "open_balances")]
     # Still taking part.
     assert (await api.call("GET", f"{team.path}/groups/{trip}", team.outsider)).is_success
+
+
+async def test_an_external_participant_with_an_open_debt_cannot_deactivate(
+    api: Api, team: Team, trip: str
+) -> None:
+    """Open balances count in every workspace, members or not: the outsider has no
+    membership here, only the group (migration 0052)."""
+    await joined(api, team, trip)
+    recorded = await api.call(
+        "POST",
+        f"{team.path}/groups/{trip}/expenses",
+        team.outsider,
+        body(team.outsider, team.outsider, team.member),
+    )
+    assert recorded.status_code == 201, recorded.text
+    refused = await api.call("POST", "/me/deactivate", team.outsider)
+    assert (refused.status_code, refused.json()["code"]) == (409, "open_balances")
+
+
+async def test_a_group_invitation_to_a_deactivated_person_is_refused(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    group = await create_group(api, team, team.member)
+    await add(api, team, group, team.member, team.owner)
+    await deactivate(seed, team.other)
+    # A plain Member who manages the group must not learn whose email is whose.
+    quiet = await invite(api, team, group, team.member, team.other.email)
+    assert quiet.status_code == 201, quiet.text
+    refused = await invite(api, team, group, team.owner, team.other.email)
+    assert codes(refused) == [(409, "user_deactivated")]
+    # Someone with no tie to this workspace is not revealed to be deactivated.
+    await deactivate(seed, team.outsider)
+    unrelated = await invite(api, team, group, team.owner, team.outsider.email)
+    assert unrelated.status_code == 201, unrelated.text

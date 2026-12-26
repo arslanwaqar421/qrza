@@ -1,4 +1,4 @@
-import { Stack, useFocusEffect, useRouter } from "expo-router";
+import { Stack, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, ActivityIndicator, Alert, StyleSheet, Text, View } from "react-native";
 
@@ -14,6 +14,7 @@ import {
 import { session } from "../auth/session";
 import { useSession } from "../auth/useSession";
 import { formatMoment } from "../data/dates";
+import { useScreenFocus } from "../data/useScreenFocus";
 import { pendingLinks, useLinkToken } from "../links/pendingLinks";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
@@ -167,7 +168,7 @@ export default function GroupInvite() {
   }
 
   // Coming back here (from sign-in, say) cancels any wish to return after sign-in.
-  useFocusEffect(
+  useScreenFocus(
     useCallback(() => {
       pendingLinks.cancelInviteResume();
     }, []),

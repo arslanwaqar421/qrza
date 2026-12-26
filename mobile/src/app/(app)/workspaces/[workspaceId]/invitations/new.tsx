@@ -127,10 +127,12 @@ export default function NewInvitation() {
     return (
       <Screen>
         <Stack.Screen options={{ title: "Invitation ready" }} />
-        <Text style={styles.title}>{link ? "Share this invitation" : "Share this code"}</Text>
+        <Text style={styles.title}>
+          {kind === "email" ? "Invitation sent" : link ? "Share this invitation" : "Share this code"}
+        </Text>
         <Text style={styles.muted}>
           {kind === "email"
-            ? "Send it to the person you invited. It only works when they sign in with that email."
+            ? "We've emailed this invitation. You can also share it yourself. It only works when they sign in with that email."
             : "Anyone with this code can join until it expires, so share it only with people you mean to invite."}
           {" It's shown only once."}
         </Text>

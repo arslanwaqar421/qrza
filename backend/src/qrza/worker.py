@@ -24,6 +24,12 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from qrza.core.anonymize import (
+    ANONYMIZE_EVERY_SECONDS,
+    ANONYMIZE_QUEUE,
+    ANONYMIZE_TASK,
+    anonymize_accounts,
+)
 from qrza.core.antivirus import ClamdScanner, ScanUnavailableError
 from qrza.core.cleanup import CLEANUP_EVERY_SECONDS, CLEANUP_QUEUE, CLEANUP_TASK, clean_up
 from qrza.core.config import get_settings
@@ -127,6 +133,7 @@ celery_app.conf.update(
         BUILD_TASK: {"queue": EXPORT_QUEUE},
         RELAY_TASK: {"queue": RELAY_QUEUE},
         CLEANUP_TASK: {"queue": CLEANUP_QUEUE},
+        ANONYMIZE_TASK: {"queue": ANONYMIZE_QUEUE},
         RECONCILE_TASK: {"queue": RECONCILE_QUEUE},
     },
     beat_schedule={
@@ -146,6 +153,11 @@ celery_app.conf.update(
             "schedule": CLEANUP_EVERY_SECONDS,
             # A pass not started before the next one is due is dropped.
             "options": {"queue": CLEANUP_QUEUE, "expires": CLEANUP_EVERY_SECONDS},
+        },
+        "anonymize-accounts": {
+            "task": ANONYMIZE_TASK,
+            "schedule": ANONYMIZE_EVERY_SECONDS,
+            "options": {"queue": ANONYMIZE_QUEUE, "expires": ANONYMIZE_EVERY_SECONDS},
         },
         "ledger-reconciliation": {
             "task": RECONCILE_TASK,
@@ -733,6 +745,22 @@ def clean_up_old_data() -> None:
     """Remove old notifications, abandoned uploads, expired exports and delivered
     outbox events, and mark expired invitations (run by Beat, hourly)."""
     log.info("cleanup_done", **asyncio.run(_clean_up()))
+
+
+async def _anonymize_accounts() -> dict[str, int]:
+    engine = create_engine(settings)
+    try:
+        done = await anonymize_accounts(create_session_factory(engine))
+    finally:
+        await engine.dispose()
+    return asdict(done)
+
+
+@celery_app.task(name=ANONYMIZE_TASK, ignore_result=True)
+def anonymize_deleted_accounts() -> None:
+    """Erase the personal data of accounts whose deletion was requested 30 days ago
+    (run by Beat, hourly)."""
+    log.info("anonymize_done", **asyncio.run(_anonymize_accounts()))
 
 
 async def _reconcile() -> None:

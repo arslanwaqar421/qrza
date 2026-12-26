@@ -5,11 +5,21 @@
 
 export type FieldError = { pointer: string; message: string };
 
+/** What a 409 `account_deletion_requested` carries: how to cancel, and until when. */
+export type Cancellation = { ticket: string; deletionAt: string | null };
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly fieldErrors: FieldError[];
   readonly requestId: string | null;
+  /**
+   * The single-use ticket on a 409 `account_deactivated`. Held only in memory:
+   * never logged or stored.
+   */
+  readonly reactivationTicket: string | null;
+  /** The same for a 409 `account_deletion_requested`: a single-use ticket, only in memory. */
+  readonly cancellation: Cancellation | null;
 
   constructor(
     status: number,
@@ -17,6 +27,8 @@ export class ApiError extends Error {
     detail: string | null,
     fieldErrors: FieldError[] = [],
     requestId: string | null = null,
+    reactivationTicket: string | null = null,
+    cancellation: Cancellation | null = null,
   ) {
     super(detail ?? code);
     this.name = "ApiError";
@@ -24,6 +36,8 @@ export class ApiError extends Error {
     this.code = code;
     this.fieldErrors = fieldErrors;
     this.requestId = requestId;
+    this.reactivationTicket = reactivationTicket;
+    this.cancellation = cancellation;
   }
 }
 
@@ -121,6 +135,12 @@ const MESSAGES = new Map<string, string>(
     invalid_settlement: "Some details of this payment aren't right. Check them and try again.",
     idempotency_key_reused:
       "A payment from this screen was already saved. Check Settle up before recording another.",
+    account_deactivated: "This account is deactivated.",
+    account_deletion_requested: "This account is going to be deleted.",
+    member_has_open_balances:
+      "Settle all your balances and pending payments first, in every workspace.",
+    last_owner: "You still own a workspace. Hand it over to someone else or archive it first.",
+    user_deactivated: "Someone here has a deactivated account, so they can't be added.",
     token_invalid: "This link is invalid or has expired. Ask for a new one.",
     email_not_verified: "Verify your email address first, then answer the invitation.",
     invitation_email_mismatch:
@@ -129,11 +149,16 @@ const MESSAGES = new Map<string, string>(
       "You're already a member of this workspace. Ask a group manager to add you to the group.",
     invalid_current_password: "The current password is incorrect.",
     account_exists_link_required:
-      "An account with this email already exists. Sign in with your password. Linking Google to it comes later.",
+      "An account with this email already exists. Sign in with your password, then link Google from the Account screen.",
     oauth_failed: "Signing in with Google didn't work. Try again.",
     reveal_rate_limited:
       "You've seen too many full account numbers in the last hour. Try again later.",
-    reauthentication_required: "Confirm your password to see the full number.",
+    reauthentication_required: "Confirm your password to continue.",
+    identity_already_linked: "That Google account is already linked to another QRZA account.",
+    provider_already_linked: "A Google account is already linked to your account.",
+    identity_not_found: "No Google account is linked to your account.",
+    last_sign_in_method:
+      "Google is your only way to sign in. Use \"Forgot your password?\" on the sign-in screen to set a password first.",
     invalid_provider: "Choose a bank or wallet from the list.",
     invalid_iban: "Enter a valid Pakistani IBAN for the chosen bank (PK and 22 more characters).",
     invalid_account_number: "Enter a valid account number for the chosen bank or wallet.",

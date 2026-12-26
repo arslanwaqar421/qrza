@@ -34,6 +34,7 @@ from qrza.modules.membership.public import token_hash
 from qrza.modules.tenancy.api.routes import (
     WORKSPACE_ARCHIVE_PER_USER,
     WORKSPACE_CREATE_PER_USER,
+    WORKSPACE_RESTORE_PER_USER,
     WORKSPACE_UPDATE_PER_USER,
 )
 
@@ -151,6 +152,11 @@ async def execute(seed: AsyncEngine, sql: str, **params: Any) -> None:
         await conn.execute(text(sql), params)
 
 
+async def deactivate(seed: AsyncEngine, who: Person) -> None:
+    """Setup only: the person's account is deactivated (as ``POST /me/deactivate`` leaves it)."""
+    await execute(seed, "UPDATE qrza.users SET status = 'deactivated' WHERE id = :u", u=who.id)
+
+
 async def verify(seed: AsyncEngine, *people: Person) -> None:
     """Mark their emails verified, skipping the verification mail and its token."""
     for who in people:
@@ -249,6 +255,7 @@ async def test_outsiders_get_the_same_404_as_for_no_workspace(api: Api, team: Te
         ("GET", "", None),
         ("PATCH", "", {"name": "Mine"}),
         ("POST", "/archive", None),
+        ("POST", "/restore", None),
         ("PATCH", "/settings", {"settlement_policy": "automatic"}),
         ("GET", "/dashboard", None),
         ("GET", "/members", None),
@@ -485,6 +492,42 @@ async def test_only_the_owner_archives_and_archived_workspaces_are_read_only(
     ] * len(refused)
 
 
+async def test_only_the_owner_restores_and_writes_work_again(api: Api, team: Team) -> None:
+    path = f"/workspaces/{team.ws}"
+    group = (await api.call("POST", f"{path}/groups", team.owner, {"name": "Trip"})).json()["id"]
+    assert (await api.call("POST", f"{path}/groups/{group}/archive", team.owner)).status_code == 200
+    archived = (await api.call("POST", f"{path}/archive", team.owner)).json()
+
+    for who in (team.admin, team.member, team.viewer):
+        refused = await api.call("POST", f"{path}/restore", who)
+        assert (refused.status_code, refused.json()["code"]) == (403, "forbidden")
+    assert (await api.call("PATCH", path, team.owner, {"name": "New"})).status_code == 409
+
+    restored = await api.call("POST", f"{path}/restore", team.owner)
+    assert restored.status_code == 200, restored.text
+    body = restored.json()
+    assert (body["status"], body["archived_at"]) == ("active", None)
+    assert body["version"] == archived["version"] + 1
+
+    again = await api.call("POST", f"{path}/restore", team.owner)
+    assert (again.status_code, again.json()["version"]) == (200, body["version"])
+
+    assert (await api.call("PATCH", path, team.owner, {"name": "New"})).status_code == 200
+    assert (await api.invite(team.ws, team.owner)).status_code == 201
+    kept = await api.call("GET", f"{path}/groups/{group}", team.owner)
+    assert kept.json()["status"] == "archived"
+
+    events = await api.call("GET", f"{path}/audit-events?action=workspace.restored", team.owner)
+    assert [e["action"] for e in events.json()["data"]] == ["workspace.restored"]
+
+
+async def test_restoring_a_personal_workspace_changes_nothing(api: Api) -> None:
+    me = await api.person()
+    [personal] = (await api.call("GET", "/workspaces", me)).json()["data"]
+    restored = await api.call("POST", f"/workspaces/{personal['id']}/restore", me)
+    assert (restored.status_code, restored.json()["version"]) == (200, personal["version"])
+
+
 async def test_a_personal_workspace_cannot_be_archived_or_shared(api: Api) -> None:
     me = await api.person()
     [personal] = (await api.call("GET", "/workspaces", me)).json()["data"]
@@ -530,6 +573,9 @@ async def test_workspace_writes_are_rate_limited(api: Api, team: Team) -> None:
     for _ in range(WORKSPACE_ARCHIVE_PER_USER):
         assert (await api.call("POST", f"{path}/archive", team.member)).status_code == 403
     assert (await api.call("POST", f"{path}/archive", team.member)).status_code == 429
+    for _ in range(WORKSPACE_RESTORE_PER_USER):
+        assert (await api.call("POST", f"{path}/restore", team.member)).status_code == 403
+    assert (await api.call("POST", f"{path}/restore", team.member)).status_code == 429
     # Per user: someone else is not held back.
     renamed = await api.call("PATCH", path, team.owner, {"name": "Flat 5C"})
     assert renamed.status_code == 200
@@ -596,7 +642,14 @@ async def test_members_list_names_and_roles_but_no_emails(api: Api, team: Team) 
         (str(team.member.id), "member"),
         (str(team.viewer.id), "viewer"),
     }
-    assert set(items[0]) == {"id", "display_name", "role", "status", "joined_at"}
+    assert set(items[0]) == {
+        "id",
+        "display_name",
+        "role",
+        "status",
+        "joined_at",
+        "deactivated",
+    }
     assert team.member.email not in response.text
 
 
@@ -1692,3 +1745,31 @@ async def test_joining_needs_an_acceptance_recorded_in_the_same_transaction(
     )
     assert state == "pending:1:true"
     assert (await api.call("GET", f"/workspaces/{team.ws}", guest)).json()["role"] == "viewer"
+
+
+async def rows(api: Api, path: str, who: Person) -> list[dict[str, Any]]:
+    response = await api.call("GET", path, who)
+    assert response.status_code == 200, response.text
+    data: list[dict[str, Any]] = response.json()["data"]
+    return data
+
+
+async def test_members_show_who_is_deactivated_and_a_search_or_the_picker_leaves_them_out(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    await name(seed, team.member, "Zeeshan Khan")
+    await deactivate(seed, team.member)
+    path = f"/workspaces/{team.ws}"
+    listing = await rows(api, f"{path}/members", team.viewer)
+    # History keeps the name; the listing flags the person.
+    assert (str(team.member.id), "Zeeshan Khan", True) in {
+        (m["id"], m["display_name"], m["deactivated"]) for m in listing
+    }
+    assert [m["deactivated"] for m in listing].count(True) == 1
+    searched = await rows(api, f"{path}/members?q=Zeeshan", team.viewer)
+    assert searched == []
+    await name(seed, team.admin, "Bilal Ahmed")
+    assert len(await rows(api, f"{path}/members?q=Bilal", team.viewer)) == 1
+    picker = await rows(api, f"{path}/directory", team.viewer)
+    assert str(team.member.id) not in {p["id"] for p in picker}
+    assert len(picker) == len(listing) - 1

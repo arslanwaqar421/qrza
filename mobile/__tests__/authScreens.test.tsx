@@ -25,6 +25,8 @@ const mockSession = (() => {
     restore: jest.fn(async () => {}),
     refreshUser: jest.fn(async () => {}),
     signIn: jest.fn(async () => {}),
+    reactivate: jest.fn(async (_ticket: string) => {}),
+    cancelDeletion: jest.fn(async (_ticket: string) => {}),
     register: jest.fn(async () => {}),
     signOut: jest.fn(async () => {}),
     signOutEverywhere: jest.fn(async () => {}),
@@ -98,6 +100,13 @@ describe("routing by session", () => {
     await renderRouter("src/app", { initialUrl: "/sign-in" });
     expect(screen).toHavePathname("/");
     expect(screen.getByText("Salaam, Ayesha")).toBeTruthy();
+  });
+
+  it("loads the workspaces right after signing in", async () => {
+    await renderRouter("src/app", { initialUrl: "/sign-in" });
+    await act(async () => mockSession.set({ status: "signedIn", user }));
+    expect(screen).toHavePathname("/");
+    expect(await screen.findByText(/No workspaces yet/)).toBeTruthy();
   });
 
   it("sends a signed-out deep link to the account screen to sign in", async () => {
@@ -176,7 +185,7 @@ describe("sign in", () => {
     it.each([
       [
         new ApiError(409, "account_exists_link_required", "server words"),
-        "An account with this email already exists. Sign in with your password. Linking Google to it comes later.",
+        "An account with this email already exists. Sign in with your password, then link Google from the Account screen.",
       ],
       [
         new ApiError(403, "email_not_verified", "server words"),
@@ -242,6 +251,150 @@ describe("sign in", () => {
     await fireEvent.changeText(screen.getByLabelText("Password"), "correct horse battery");
     await fireEvent.press(screen.getByRole("button", { name: "Sign in" }));
     expect(await screen.findByText("Salaam, Ayesha")).toBeTruthy();
+  });
+});
+
+describe("reactivating a deactivated account", () => {
+  const TICKET = "ticket-123";
+  const deactivated = () => {
+    const error = new ApiError(409, "account_deactivated", "x", [], null, TICKET);
+    return error;
+  };
+
+  async function signInWithPassword() {
+    await renderRouter("src/app", { initialUrl: "/sign-in" });
+    await fireEvent.changeText(screen.getByLabelText("Email"), "ayesha@example.com");
+    await fireEvent.changeText(screen.getByLabelText("Password"), "correct horse battery");
+    await fireEvent.press(screen.getByRole("button", { name: "Sign in" }));
+  }
+
+  /** The prompt's buttons, once it is shown. */
+  async function promptButtons(alert: jest.SpyInstance): Promise<AlertButton[]> {
+    await waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
+    expect(alert.mock.calls[0]?.[0]).toBe("Reactivate your account?");
+    return (alert.mock.calls[0]?.[2] ?? []) as AlertButton[];
+  }
+
+  it("asks, then reactivates with the ticket and moves to the app", async () => {
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    mockSession.signIn.mockRejectedValueOnce(deactivated());
+    mockSession.reactivate.mockImplementationOnce(async () => {
+      mockSession.set({ status: "signedIn", user });
+    });
+    await signInWithPassword();
+    const buttons = await promptButtons(alert);
+    expect(mockSession.reactivate).not.toHaveBeenCalled();
+    await act(async () => {
+      buttons.find((button) => button.text === "Reactivate")?.onPress?.();
+    });
+    expect(mockSession.reactivate).toHaveBeenCalledWith(TICKET);
+    await waitFor(() => expect(screen).toHavePathname("/"));
+  });
+
+  it("drops the ticket when the prompt is cancelled", async () => {
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    mockSession.signIn.mockRejectedValueOnce(deactivated());
+    await signInWithPassword();
+    const buttons = await promptButtons(alert);
+    expect(buttons.find((button) => button.style === "cancel")?.onPress).toBeUndefined();
+    expect(mockSession.reactivate).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
+  });
+
+  it("asks to sign in again when the ticket has expired", async () => {
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    mockSession.signIn.mockRejectedValueOnce(deactivated());
+    mockSession.reactivate.mockRejectedValueOnce(new ApiError(410, "token_invalid", "x"));
+    await signInWithPassword();
+    const buttons = await promptButtons(alert);
+    await act(async () => {
+      buttons.find((button) => button.text === "Reactivate")?.onPress?.();
+    });
+    expect(await screen.findByText("That took too long. Sign in again.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
+    expect(screen).toHavePathname("/sign-in");
+  });
+
+  it("offers the same prompt after Google sign-in", async () => {
+    mockGoogle.clientId = "123-abc.apps.googleusercontent.com";
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    mockGoogle.signIn.mockRejectedValueOnce(deactivated());
+    await renderRouter("src/app", { initialUrl: "/sign-in" });
+    await fireEvent.press(screen.getByRole("button", { name: "Continue with Google" }));
+    const buttons = await promptButtons(alert);
+    await act(async () => {
+      buttons.find((button) => button.text === "Reactivate")?.onPress?.();
+    });
+    expect(mockSession.reactivate).toHaveBeenCalledWith(TICKET);
+    mockGoogle.clientId = null;
+  });
+});
+
+describe("cancelling a requested deletion", () => {
+  const TICKET = "ticket-456";
+  const leaving = () =>
+    new ApiError(409, "account_deletion_requested", "x", [], null, null, {
+      ticket: TICKET,
+      deletionAt: "2027-01-24T10:00:00Z",
+    });
+
+  async function promptAfterPassword(): Promise<AlertButton[]> {
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    mockSession.signIn.mockRejectedValueOnce(leaving());
+    await renderRouter("src/app", { initialUrl: "/sign-in" });
+    await fireEvent.changeText(screen.getByLabelText("Email"), "ayesha@example.com");
+    await fireEvent.changeText(screen.getByLabelText("Password"), "correct horse battery");
+    await fireEvent.press(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
+    expect(alert.mock.calls[0]?.[0]).toBe("Keep your account?");
+    expect(alert.mock.calls[0]?.[1]).toMatch(/will be deleted on .*2027/);
+    return (alert.mock.calls[0]?.[2] ?? []) as AlertButton[];
+  }
+
+  async function choose(buttons: AlertButton[], name: string) {
+    await act(async () => {
+      buttons.find((button) => button.text === name)?.onPress?.();
+    });
+  }
+
+  beforeEach(() => mockSession.cancelDeletion.mockClear());
+
+  it("cancels it with the ticket and moves to the app", async () => {
+    const buttons = await promptAfterPassword();
+    expect(mockSession.cancelDeletion).not.toHaveBeenCalled();
+    mockSession.cancelDeletion.mockImplementationOnce(async () => {
+      mockSession.set({ status: "signedIn", user });
+    });
+    await choose(buttons, "Cancel deletion");
+    expect(mockSession.cancelDeletion).toHaveBeenCalledWith(TICKET);
+    await waitFor(() => expect(screen).toHavePathname("/"));
+  });
+
+  it("leaves the form usable on Not now", async () => {
+    const buttons = await promptAfterPassword();
+    await choose(buttons, "Not now");
+    expect(mockSession.cancelDeletion).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
+  });
+
+  it("asks to sign in again when the ticket has expired", async () => {
+    const buttons = await promptAfterPassword();
+    mockSession.cancelDeletion.mockRejectedValueOnce(new ApiError(410, "token_invalid", "x"));
+    await choose(buttons, "Cancel deletion");
+    expect(await screen.findByText("That took too long. Sign in again.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
+  });
+
+  it("offers it after Google sign-in too", async () => {
+    mockGoogle.clientId = "123-abc.apps.googleusercontent.com";
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    mockGoogle.signIn.mockRejectedValueOnce(leaving());
+    await renderRouter("src/app", { initialUrl: "/sign-in" });
+    await fireEvent.press(screen.getByRole("button", { name: "Continue with Google" }));
+    await waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
+    await choose((alert.mock.calls[0]?.[2] ?? []) as AlertButton[], "Cancel deletion");
+    expect(mockSession.cancelDeletion).toHaveBeenCalledWith(TICKET);
+    mockGoogle.clientId = null;
   });
 });
 

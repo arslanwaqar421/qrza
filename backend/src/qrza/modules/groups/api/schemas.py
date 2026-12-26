@@ -105,6 +105,7 @@ class ParticipantResponse(BaseModel):
     role: Literal["manager", "member", "viewer", "external"]
     status: Literal["active", "left", "removed"]
     joined_at: datetime
+    deactivated: bool
 
 
 class ParticipantListResponse(BaseModel):

@@ -8,9 +8,10 @@ import { SessionGate } from "@/lib/client/session";
 
 import { AppHeader } from "../app-header";
 
-const router = { replace: vi.fn() };
-
-vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => "/" }));
+// A fresh page load, so nothing of this user stays mounted in the tab.
+const leaveTo = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/client/leave", () => ({ leaveTo }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/" }));
 
 const ACCOUNT = {
   id: "u1",
@@ -22,7 +23,7 @@ const ACCOUNT = {
 
 afterEach(() => {
   cleanup();
-  router.replace.mockReset();
+  leaveTo.mockReset();
   window.history.replaceState(null, "", "/");
 });
 
@@ -61,8 +62,8 @@ describe("SessionGate", () => {
     window.history.replaceState(null, "", "/workspaces/w1?tab=members");
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ code: "unauthenticated" }, { status: 401 })));
     renderShell();
-    await vi.waitFor(() => expect(router.replace).toHaveBeenCalled());
-    expect(router.replace).toHaveBeenCalledWith(
+    await vi.waitFor(() => expect(leaveTo).toHaveBeenCalled());
+    expect(leaveTo).toHaveBeenCalledWith(
       `/sign-in?next=${encodeURIComponent("/workspaces/w1?tab=members")}`,
     );
   });
@@ -86,7 +87,7 @@ describe("AppHeader", () => {
     mockFetch(() => new Response(null, { status: 204 }));
     renderShell();
     await userEvent.setup().click(await screen.findByRole("button", { name: "Sign out" }));
-    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/sign-in"));
+    await vi.waitFor(() => expect(leaveTo).toHaveBeenCalledWith("/sign-in"));
   });
 
   it("stays and shows an error when sign-out fails", async () => {
@@ -94,6 +95,6 @@ describe("AppHeader", () => {
     renderShell();
     await userEvent.setup().click(await screen.findByRole("button", { name: "Sign out" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/Sign-out failed/);
-    expect(router.replace).not.toHaveBeenCalled();
+    expect(leaveTo).not.toHaveBeenCalled();
   });
 });

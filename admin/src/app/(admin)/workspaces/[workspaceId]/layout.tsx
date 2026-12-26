@@ -13,6 +13,12 @@ import { WorkspaceContext } from "@/lib/client/workspace";
 import { OwnershipOfferNotice } from "./ownership";
 import { workspaceTabs } from "./tabs";
 
+/** The open section: the page itself, or the section a deeper page belongs to. */
+function currentTab(pathname: string, base: string, path: string): "page" | "true" | undefined {
+  if (pathname === `${base}${path}`) return "page";
+  return path !== "" && pathname.startsWith(`${base}${path}/`) ? "true" : undefined;
+}
+
 export default function WorkspaceLayout({ children }: { children: ReactNode }) {
   const { workspaceId } = useParams<{ workspaceId: string }>();
   const pathname = usePathname();
@@ -39,7 +45,7 @@ export default function WorkspaceLayout({ children }: { children: ReactNode }) {
           {workspaceTabs(workspace).map((tab) => {
             const href = `${base}${tab.path}`;
             return (
-              <Link key={tab.path} href={href} aria-current={pathname === href ? "page" : undefined}>
+              <Link key={tab.path} href={href} aria-current={currentTab(pathname, base, tab.path)}>
                 {tab.label}
               </Link>
             );

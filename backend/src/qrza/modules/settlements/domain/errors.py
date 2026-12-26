@@ -49,6 +49,14 @@ class DebtNotOpenError(SettlementError):
     message = "this debt is already settled or closed"
 
 
+class UserDeactivatedError(SettlementError):
+    """The other person's account is being deleted (migration 0055)."""
+
+    status = 409
+    code = "user_deactivated"
+    message = "a person on this payment has a deactivated account"
+
+
 class GroupArchivedError(SettlementError):
     status = 409
     code = "group_archived"

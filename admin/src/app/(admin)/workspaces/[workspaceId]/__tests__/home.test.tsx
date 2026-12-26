@@ -42,6 +42,11 @@ describe("workspace home", () => {
     expect(within(totals).getByText("You're owed PKR 1,249.50")).toBeTruthy();
     expect(calls.map((c) => c.key)).toEqual([DASHBOARD]);
     expect(screen.getByText("Nothing has happened in your groups yet.")).toBeTruthy();
+    const steps = screen.getByRole("group", { name: "First steps" });
+    expect(within(steps).getByRole("link", { name: "Invite people" }).getAttribute("href")).toBe(
+      `/workspaces/${WORKSPACE_ID}/invitations`,
+    );
+    expect(within(steps).getByRole("link", { name: "Create a group" })).toBeTruthy();
   });
 
   it("says all square and counts payments waiting on a confirmation", async () => {

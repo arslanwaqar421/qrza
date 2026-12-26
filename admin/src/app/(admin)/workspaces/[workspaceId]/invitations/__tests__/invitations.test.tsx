@@ -90,7 +90,7 @@ describe("invitations page", () => {
     const user = userEvent.setup();
     await user.type(screen.getByLabelText("Email"), "sana@example.pk");
     await user.click(screen.getByRole("button", { name: "Create invitation" }));
-    expect(await screen.findByText(/Invitation created for sana@example.pk/)).toBeTruthy();
+    expect(await screen.findByText(/We've emailed the invitation to sana@example.pk/)).toBeTruthy();
     expect(calls.find((c) => c.key === `POST ${BASE}`)?.body).toEqual({
       kind: "email",
       role: "member",

@@ -507,15 +507,24 @@ async def test_token_version_can_only_increase(app_sessions: Sessions) -> None:
         )
 
 
-@pytest.mark.parametrize("assignment", ["status = 'active'", "email = 'new@example.test'"])
-async def test_a_user_cannot_set_their_own_status_or_email(
-    app_sessions: Sessions, assignment: str
-) -> None:
+async def test_a_user_cannot_set_their_own_email(app_sessions: Sessions) -> None:
     alice = await make_user(app_sessions)
     with pytest.raises(DBAPIError, match="permission denied"):
         await run(
             app_sessions,
-            f"UPDATE users SET {assignment} WHERE id = :id",  # noqa: S608
+            "UPDATE users SET email = 'new@example.test' WHERE id = :id",
+            user=alice,
+            id=alice,
+        )
+
+
+async def test_a_user_cannot_anonymize_themselves(app_sessions: Sessions) -> None:
+    """Only the erasing job does (0056)."""
+    alice = await make_user(app_sessions)
+    with pytest.raises(DBAPIError, match="an account is anonymized only by its deletion"):
+        await run(
+            app_sessions,
+            "UPDATE users SET status = 'anonymized' WHERE id = :id",
             user=alice,
             id=alice,
         )

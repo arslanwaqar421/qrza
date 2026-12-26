@@ -21,6 +21,7 @@ from qrza.modules.groups.domain.errors import (
     NotWorkspaceMemberError,
     ParticipantNotFoundError,
     RemoveSelfError,
+    UserDeactivatedError,
 )
 from qrza.modules.groups.domain.model import (
     OVERSIGHT_ROLES,
@@ -60,12 +61,19 @@ async def active_participant_ids(scope: WorkspaceScope, group_id: uuid.UUID) -> 
     return set(await repo.profiles(scope.session, group_id))
 
 
+async def deactivated_among(scope: WorkspaceScope, user_ids: set[uuid.UUID]) -> set[uuid.UUID]:
+    """Those of ``user_ids`` whose accounts are deactivated."""
+    return await repo.deactivated_among(scope.session, sorted(user_ids))
+
+
 async def add_participant(
     scope: WorkspaceScope, group_id: uuid.UUID, user_id: uuid.UUID
 ) -> Participant:
     await managed(scope, group_id)
     if not await repo.is_active_member(scope.session, user_id):
         raise NotWorkspaceMemberError
+    if await repo.is_deactivated(scope.session, user_id):
+        raise UserDeactivatedError
     status = await repo.status_of(scope.session, group_id, user_id)
     if status == "active":
         raise AlreadyParticipantError

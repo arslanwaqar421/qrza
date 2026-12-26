@@ -170,6 +170,22 @@ DEFINER_EXECUTE = {
         "Email verification and password reset: the active user a live single-use token"
         " the caller holds belongs to, before any user is known; nothing else about it."
     ),
+    "app.reactivation_ticket_owner": (
+        "Reactivation: the deactivated user a live reactivation ticket the caller holds"
+        " belongs to, before any user is known; nothing else about it."
+    ),
+    "app.user_is_deactivated": (
+        "Member lists, participants and expense checks: whether the caller, or someone tied to"
+        " the current workspace, has a deactivated account; a boolean, false for anyone else."
+    ),
+    "app.email_is_deactivated": (
+        "Group invitations: the same boolean for the account behind an invitee's email, only"
+        " for someone tied to the current workspace."
+    ),
+    "app.user_has_open_balances": (
+        "Deactivation: whether the context user, and only them, owes or is owed on an open"
+        " debt or is a party to a pending settlement in any workspace; a boolean."
+    ),
     "app.auth_identity_owner": (
         "Google sign-in: the user a linked identity of a provider and subject belongs to,"
         " before any user is known; nothing else about it."
@@ -207,6 +223,22 @@ DEFINER_EXECUTE = {
         "The recurring expense guard: whether the current workspace holds its most"
         " recurring expenses that have not ended; yes or no, nothing else."
     ),
+    "app.owns_active_organization": (
+        "Closing one's own account: whether the caller owns an active organization"
+        " workspace; true or false, nothing else."
+    ),
+    "app.own_deletion_at": "Signing in: when the caller's own requested deletion takes effect.",
+    "app.deletion_ticket_owner": (
+        "Cancelling a deletion: the user a live cancellation ticket whose secret the caller"
+        " holds belongs to; nothing else about them."
+    ),
+    "app.accounts_due_for_deletion": (
+        "The anonymising job: ids of accounts whose deletion was requested 30 days ago."
+    ),
+    "app.anonymize_account": (
+        "Erases one account, only if its deletion was requested 30 days ago and nothing is"
+        " open; answers which of the three it was."
+    ),
     "app.ledger_mismatches": (
         "The nightly reconciliation, with no user in context only: per kind of check,"
         " how many debts or revisions disagree with their ledger entries or totals and"
@@ -241,9 +273,18 @@ NOT_FOR_REPORTS = {
     "app.auth_session_for_refresh",
     "app.auth_token_owner",
     "app.auth_identity_owner",
+    "app.reactivation_ticket_owner",
+    "app.user_has_open_balances",
+    "app.user_is_deactivated",
+    "app.email_is_deactivated",
     "app.outbox_pending_recipients",
     "app.cleanup_workspaces",
     "app.ledger_mismatches",
+    "app.owns_active_organization",
+    "app.own_deletion_at",
+    "app.deletion_ticket_owner",
+    "app.accounts_due_for_deletion",
+    "app.anonymize_account",
     "app.purge_read_notifications",
     "app.purge_abandoned_uploads",
     "app.purge_expired_exports",
@@ -394,7 +435,7 @@ async def test_readonly_and_policy_roles_cannot_write(seed: AsyncEngine) -> None
     assert rows == []
 
 
-async def test_the_janitor_only_deletes_what_it_cleans(seed: AsyncEngine) -> None:
+async def test_the_janitor_writes_only_what_it_cleans_or_erases(seed: AsyncEngine) -> None:
     rows = await catalog(
         seed,
         "SELECT c.relname, has_table_privilege('qrza_janitor', c.oid, 'DELETE') AS deletes,"
@@ -405,7 +446,8 @@ async def test_the_janitor_only_deletes_what_it_cleans(seed: AsyncEngine) -> Non
         " WHERE n.nspname = 'qrza' AND c.relkind IN ('r', 'p')",
     )
     assert {r.relname for r in rows if r.deletes} == JANITOR_DELETES
-    assert [r.relname for r in rows if r.writes] == []
+    # Column-level, on people and the invitations sent to them (0056); never the ledger.
+    assert {r.relname for r in rows if r.writes} == JANITOR_UPDATES
     [role] = await catalog(
         seed,
         "SELECT rolcanlogin, rolsuper, rolbypassrls,"
@@ -452,10 +494,24 @@ JANITOR_FUNCTIONS = {
     "app.purge_abandoned_uploads(integer)",
     "app.purge_expired_exports(integer)",
     "app.purge_delivered_outbox(integer)",
+    "app.anonymize_account(uuid)",
 }
 
-# What qrza_janitor may delete, and its only write privilege anywhere.
-JANITOR_DELETES = {"notifications", "files", "report_exports", "outbox_events"}
+# What qrza_janitor may delete and update, and its only write privileges anywhere:
+# cleaning up (0046) and erasing a deleted account (0056).
+JANITOR_DELETES = {
+    "notifications",
+    "files",
+    "report_exports",
+    "outbox_events",
+    "push_devices",
+    "auth_sessions",
+    "auth_tokens",
+    "auth_identities",
+    "payment_accounts",
+    "notification_preferences",
+}
+JANITOR_UPDATES = {"users", "workspace_invitations", "group_invitations"}
 
 
 async def test_definer_functions_belong_to_the_policy_role(seed: AsyncEngine) -> None:

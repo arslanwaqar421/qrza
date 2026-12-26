@@ -189,7 +189,7 @@ function PaymentForm({
             />
           </label>
           <label>
-            Paid by
+            How it was paid
             <select name="method" value={method} onChange={(event) => setMethod(event.target.value)} required>
               <option value="" disabled>
                 Choose how it was paid

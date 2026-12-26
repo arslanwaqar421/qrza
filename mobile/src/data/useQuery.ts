@@ -1,7 +1,7 @@
-import { useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 
 import { AbortedError, SignedOutError } from "../api/errors";
+import { useScreenFocus } from "./useScreenFocus";
 
 export type Query<T> = {
   data: T | undefined;
@@ -23,7 +23,7 @@ export function useQuery<T>(load: (signal: AbortSignal) => Promise<T>): Query<T>
   const [loading, setLoading] = useState(true);
   const [version, setVersion] = useState(0);
 
-  useFocusEffect(
+  useScreenFocus(
     useCallback(() => {
       const controller = new AbortController();
       setLoading(true);

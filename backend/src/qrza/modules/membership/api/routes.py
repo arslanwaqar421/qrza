@@ -4,14 +4,18 @@ Under /api/v1/workspaces/{workspace_id} (active members only; anyone else gets
 the same 404 as for a workspace that does not exist):
 
 - members: any member lists them (name and role, never an email; ``q`` matches
-  part of a name, ``role`` keeps one role) and reads ``directory``, the same
-  people as a lightweight picker (id, name and role; ``q`` too); Owner and
+  part of a name, ``role`` keeps one role; each shows ``deactivated``, and a search leaves out
+  deactivated accounts) and reads ``directory``, the same
+  people as a lightweight picker (id, name and role; ``q`` too; never
+  deactivated accounts); Owner and
   Admin change roles and remove people as the role matrix allows; anyone but
   the Owner leaves. The list takes ``limit`` (1 to 100) and ``cursor`` and
   answers ``{data, next_cursor}``. Role changes, removals and leaving are rate limited
   per user.
 - invitations: Owner and Admin create, list and revoke them. Creating is rate
-  limited per workspace and per user, revoking per user.
+  limited per workspace and per user, revoking per user. An email invitation is
+  also mailed to the invitee, after the response; its token is still returned
+  once, so the inviter can share it another way.
 - ownership-transfers: the Owner offers ownership to an active member and may
   cancel the offer; its target accepts (becoming Owner, the previous Owner
   becoming Admin) or declines. ``pending`` shows the open offer to those two
@@ -38,11 +42,13 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Query, Request, Response, status
 from pydantic import AfterValidator
 from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
+from qrza.core.logging import get_logger
+from qrza.core.mail import AppLinks, Mailer
 from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, client_key, enforce, refund, reserve
 from qrza.core.text import clean_text
@@ -65,6 +71,7 @@ from qrza.modules.membership.api.schemas import (
     TransferPersonResponse,
     TransferResponse,
 )
+from qrza.modules.membership.domain.emails import workspace_invitation_email
 from qrza.modules.membership.domain.errors import MembershipError
 from qrza.modules.membership.domain.model import (
     Invitation,
@@ -99,6 +106,8 @@ HOUR = 3600
 # Per day (API spec 1.5).
 INVITE_PER_WORKSPACE_DAY = 50
 DAY = 86400
+
+log = get_logger(__name__)
 
 SEARCH_MAX = 80  # a display name is at most 80 characters
 
@@ -139,6 +148,7 @@ def _member(member: Member) -> MemberResponse:
         role=member.role,
         status=member.status,
         joined_at=member.joined_at,
+        deactivated=member.deactivated,
     )
 
 
@@ -192,7 +202,9 @@ async def directory(
     cursor: PageCursor = None,
     search: Search = None,
 ) -> DirectoryResponse:
-    found, following = await members.list_members(scope, limit, cursor, search=search)
+    found, following = await members.list_members(
+        scope, limit, cursor, search=search, hide_deactivated=True
+    )
     return DirectoryResponse(
         data=[
             DirectoryEntryResponse(id=m.user_id, display_name=m.display_name, role=m.role)
@@ -238,6 +250,15 @@ async def leave(scope: WorkspaceSession, request: Request) -> Response:
 # ---------------------------------------------------------------- invitations
 
 
+async def _send(mailer: Mailer, links: AppLinks, email: str, token: str, days: int) -> None:
+    """Hand the mail over after the transaction committed; log, never raise, on failure."""
+    message = workspace_invitation_email(email, links.workspace_invite(token), days)
+    try:
+        await mailer.send(message)
+    except Exception as error:  # any failure: the inviter still has the link to share
+        log.error("email_enqueue_failed", kind="workspace_invitation", error=type(error).__name__)
+
+
 async def _issue(
     scope: WorkspaceScope, new: NewInvitation, request: Request, response: Response
 ) -> CreatedInvitationResponse:
@@ -279,7 +300,11 @@ async def _issue(
     response_model=CreatedInvitationResponse,
 )
 async def create_invitation(
-    body: CreateInvitationRequest, scope: WorkspaceSession, request: Request, response: Response
+    body: CreateInvitationRequest,
+    scope: WorkspaceSession,
+    request: Request,
+    response: Response,
+    background: BackgroundTasks,
 ) -> CreatedInvitationResponse:
     new = NewInvitation(
         kind=body.kind,
@@ -288,7 +313,19 @@ async def create_invitation(
         max_uses=body.max_uses,
         expires_in_days=body.expires_in_days,
     )
-    return await _issue(scope, new, request, response)
+    created = await _issue(scope, new, request, response)
+    if created.email is not None:
+        # Background tasks run after the response, so after the scope's commit.
+        state = request.app.state
+        background.add_task(
+            _send,
+            state.mailer,
+            state.app_links,
+            created.email,
+            created.token,
+            body.expires_in_days,
+        )
+    return created
 
 
 @router.post(

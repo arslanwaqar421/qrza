@@ -91,6 +91,10 @@ export function archiveWorkspace(id: string): Promise<Workspace> {
   return session.authorized<Workspace>(`/workspaces/${segment(id)}/archive`, { method: "POST" });
 }
 
+export function restoreWorkspace(id: string): Promise<Workspace> {
+  return session.authorized<Workspace>(`/workspaces/${segment(id)}/restore`, { method: "POST" });
+}
+
 export const ROLE_LABELS: Record<Role, string> = {
   owner: "Owner",
   admin: "Admin",
@@ -105,5 +109,11 @@ export function canEditWorkspace(workspace: Workspace): boolean {
 export function canArchiveWorkspace(workspace: Workspace): boolean {
   return (
     workspace.status === "active" && workspace.type === "organization" && workspace.role === "owner"
+  );
+}
+
+export function canRestoreWorkspace(workspace: Workspace): boolean {
+  return (
+    workspace.status === "archived" && workspace.type === "organization" && workspace.role === "owner"
   );
 }

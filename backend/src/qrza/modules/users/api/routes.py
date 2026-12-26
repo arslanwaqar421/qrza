@@ -9,8 +9,12 @@ PUT /me/active-workspace remembers the workspace to open next time; a workspace
 the caller is not an active member of is 404, whether or not it exists. POST
 /me/onboarding/complete stamps onboarding as done (a repeat keeps the first
 time). GET /me/workspaces pages the caller's workspaces with their role, unread
-notification count and which one they last opened. Writes are rate limited per
-user; answers are never cached.
+notification count and which one they last opened. POST /me/deactivate (202) ends
+the caller's own account until they reactivate it (409 ``open_balances`` first).
+POST /me/deletion-request (202 ``{deletion_at}``) ends it for good in 30 days unless
+they sign in and cancel (``POST /auth/cancel-deletion``); it needs a sign-in in the
+last five minutes, no open balances and no active organization workspace owned.
+Writes are rate limited per user; answers are never cached.
 """
 
 import re
@@ -25,9 +29,20 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.errors import ApiError
+from qrza.core.mail import Mailer
 from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, enforce
-from qrza.modules.auth.public import CurrentUser, get_own_profile
+from qrza.modules.auth.public import (
+    AccountNotActiveError,
+    CurrentUser,
+    OpenBalancesError,
+    OwnsActiveWorkspaceError,
+    ReauthenticationRequiredError,
+    deactivate,
+    get_own_profile,
+    mailer,
+    request_deletion,
+)
 from qrza.modules.notifications.public import unread_counts
 from qrza.modules.tenancy.public import list_workspaces
 from qrza.modules.users.domain.errors import WorkspaceNotFoundError
@@ -45,6 +60,8 @@ PROFILE_UPDATE_PER_USER = 30
 PHONE_CHANGE_PER_USER_HOURLY = 5
 ACTIVE_WORKSPACE_PER_USER = 60
 ONBOARDING_PER_USER = 10
+DEACTIVATE_PER_USER = 5
+DELETION_REQUESTS_PER_USER = 5
 HOUR_SECONDS = 3600
 
 
@@ -116,6 +133,10 @@ class ActiveWorkspaceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     workspace_id: uuid.UUID
+
+
+class DeletionRequestedResponse(BaseModel):
+    deletion_at: datetime
 
 
 class MyWorkspace(BaseModel):
@@ -210,6 +231,62 @@ async def complete_onboarding(user: CurrentUser, sessions: Sessions, request: Re
     await _limit(request, [RateRule("onboarding:user", str(user.user_id), ONBOARDING_PER_USER)])
     await profile_service.complete_onboarding(sessions, user.user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT, headers={"Cache-Control": NO_STORE})
+
+
+@router.post("/me/deactivate", status_code=status.HTTP_202_ACCEPTED)
+async def deactivate_account(user: CurrentUser, sessions: Sessions, request: Request) -> Response:
+    """Deactivate the caller's own account and end every session. They get it back by
+    signing in and confirming (``POST /auth/reactivate``)."""
+    await _limit(request, [RateRule("deactivate:user", str(user.user_id), DEACTIVATE_PER_USER)])
+    try:
+        await deactivate(sessions, user)
+    except OpenBalancesError:
+        raise ApiError(
+            409,
+            "open_balances",
+            "Settle or cancel your open balances and pending settlements first.",
+        ) from None
+    except AccountNotActiveError:
+        raise ApiError(409, "conflict", "This account cannot be deactivated.") from None
+    return Response(status_code=status.HTTP_202_ACCEPTED, headers={"Cache-Control": NO_STORE})
+
+
+@router.post(
+    "/me/deletion-request",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=DeletionRequestedResponse,
+)
+async def request_account_deletion(
+    user: CurrentUser,
+    sessions: Sessions,
+    mail: Annotated[Mailer, Depends(mailer)],
+    request: Request,
+    response: Response,
+) -> DeletionRequestedResponse:
+    """Ask for the caller's own account to be deleted in 30 days and end every session."""
+    await _limit(
+        request, [RateRule("deletion:user", str(user.user_id), DELETION_REQUESTS_PER_USER)]
+    )
+    try:
+        deletion_at = await request_deletion(sessions, mail, user)
+    except ReauthenticationRequiredError:
+        raise ApiError(
+            403, "reauthentication_required", "Sign in again to delete your account."
+        ) from None
+    except OpenBalancesError:
+        raise ApiError(
+            409,
+            "member_has_open_balances",
+            "Settle or cancel your open balances and pending settlements first.",
+        ) from None
+    except OwnsActiveWorkspaceError:
+        raise ApiError(
+            409, "last_owner", "Transfer or archive the workspaces you own first."
+        ) from None
+    except AccountNotActiveError:
+        raise ApiError(409, "conflict", "This account cannot be deleted.") from None
+    response.headers["Cache-Control"] = NO_STORE
+    return DeletionRequestedResponse(deletion_at=deletion_at)
 
 
 @router.get("/me/workspaces", response_model=MyWorkspaceListResponse)

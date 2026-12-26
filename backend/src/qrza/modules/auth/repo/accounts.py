@@ -159,3 +159,35 @@ async def lock_own_row(session: AsyncSession) -> None:
     """Lock the context user's row until the transaction ends, so work that must not
     run twice at once for one user (issuing a single-use token) takes turns."""
     await session.execute(text("SELECT id FROM users WHERE id = app.current_user_id() FOR UPDATE"))
+
+
+async def has_open_balances(session: AsyncSession) -> bool:
+    """The context user owes or is owed on an open debt, or is a party to a pending
+    settlement, in any workspace (a definer function that answers only for them)."""
+    found = (await session.execute(text("SELECT app.user_has_open_balances()"))).scalar_one()
+    return bool(found)
+
+
+async def owns_active_organization(session: AsyncSession) -> bool:
+    """The context user owns an organization workspace that is not archived."""
+    found = (await session.execute(text("SELECT app.owns_active_organization()"))).scalar_one()
+    return bool(found)
+
+
+async def own_deletion_at(session: AsyncSession) -> datetime | None:
+    """When the context user's requested deletion takes effect (30 days after the
+    request, as the database counts them); None if none was requested."""
+    deletion_at: datetime | None = (
+        await session.execute(text("SELECT app.own_deletion_at()"))
+    ).scalar_one_or_none()
+    return deletion_at
+
+
+async def set_status(session: AsyncSession, status: str) -> None:
+    """Move the context user between ``active`` and ``deactivated`` or
+    ``deletion_requested``. The database accepts only those changes, each under its
+    own conditions (no open balances; a redeemed ticket; migration 0054)."""
+    await session.execute(
+        text("UPDATE users SET status = :status WHERE id = app.current_user_id()"),
+        {"status": status},
+    )

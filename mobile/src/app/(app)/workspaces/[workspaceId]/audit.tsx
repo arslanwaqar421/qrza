@@ -1,4 +1,4 @@
-import { Stack, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { Stack, useLocalSearchParams } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
 
@@ -19,6 +19,7 @@ import { useSession } from "../../../../auth/useSession";
 import { formatMoment } from "../../../../data/dates";
 import { dateError, localToday } from "../../../../data/expenseForm";
 import { useQuery } from "../../../../data/useQuery";
+import { useScreenFocus } from "../../../../data/useScreenFocus";
 import { Button } from "../../../../ui/Button";
 import { Choice } from "../../../../ui/Choice";
 import { Loadable } from "../../../../ui/Loadable";
@@ -269,7 +270,7 @@ function Events({
   const moreRequest = useRef<AbortController | null>(null);
 
   // An "Older" load still running when the screen leaves, or the filters change, is cancelled.
-  useFocusEffect(
+  useScreenFocus(
     useCallback(
       () => () => {
         moreRequest.current?.abort();

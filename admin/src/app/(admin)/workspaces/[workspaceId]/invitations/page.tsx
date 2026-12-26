@@ -209,7 +209,8 @@ function invitationLink(token: string): string {
   return `${window.location.origin}/invite#${new URLSearchParams({ token })}`;
 }
 
-/** The invitation's token, shown once: the API never returns it again. */
+/** The invitation's token, shown once: the API never returns it again. An email
+ * invitation has been mailed too, so sharing it is optional. */
 function NewToken({ invitation, onDone }: { invitation: CreatedInvitation; onDone: () => void }) {
   const [copied, setCopied] = useState<"link" | "code" | null>(null);
   const link = invitationLink(invitation.token);
@@ -226,9 +227,10 @@ function NewToken({ invitation, onDone }: { invitation: CreatedInvitation; onDon
   return (
     <div className="stack card" role="status">
       <p>
-        Invitation created
-        {invitation.email ? ` for ${invitation.email}` : ""}. Share the link, or the code for the QRZA app;
-        they won&apos;t be shown again.
+        {invitation.email
+          ? `We've emailed the invitation to ${invitation.email}. You can also share it yourself, with this link or the code for the QRZA app.`
+          : "Invitation created. Share the link, or the code for the QRZA app."}{" "}
+        They won&apos;t be shown again.
       </p>
       <code className="token">{link}</code>
       <div className="row">

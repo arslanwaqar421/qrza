@@ -1,4 +1,4 @@
-import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Alert, AppState, StyleSheet, Text, View } from "react-native";
 
@@ -19,6 +19,7 @@ import {
 import { formatAmount } from "../../../../../data/money";
 import { payableUnits, whyCantPay } from "../../../../../data/settleUp";
 import { useQuery } from "../../../../../data/useQuery";
+import { useScreenFocus } from "../../../../../data/useScreenFocus";
 import { Button } from "../../../../../ui/Button";
 import { Loadable } from "../../../../../ui/Loadable";
 import { Notice } from "../../../../../ui/Notice";
@@ -101,7 +102,7 @@ export default function DebtScreen() {
   // can close the dialog without telling (Android, when the app goes to the
   // background), so the flag is cleared whenever the screen or app comes back.
   const confirming = useRef(false);
-  useFocusEffect(
+  useScreenFocus(
     useCallback(() => {
       confirming.current = false;
     }, []),

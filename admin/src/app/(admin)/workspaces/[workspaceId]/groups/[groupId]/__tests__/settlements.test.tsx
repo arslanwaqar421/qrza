@@ -72,7 +72,7 @@ describe("group payments", () => {
     });
     const onChanged = vi.fn();
     render(wrap(<Settlements onChanged={onChanged} />));
-    const row = (await screen.findByText(/Sana paid You by Easypaisa/)).closest("tr")!;
+    const row = (await screen.findByText(/Sana paid you by Easypaisa/)).closest("tr")!;
     expect(within(row).getByText("PKR 500.00")).toBeTruthy();
     expect(within(row).getByRole("link", { name: "the expense" }).getAttribute("href")).toBe(
       `/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/expenses/e1`,
@@ -158,7 +158,7 @@ describe("group payments", () => {
   it("offers no actions to a Viewer, through oversight, or on an answered payment", async () => {
     stubFetch({ [LIST]: page([settlement()]) });
     render(wrap(<Settlements onChanged={vi.fn()} />, workspace({ role: "viewer" })));
-    await screen.findByText(/Sana paid You/);
+    await screen.findByText(/Sana paid you/);
     expect(screen.queryByRole("button", { name: /^(Confirm|Reject|Cancel)$/ })).toBeNull();
     cleanup();
 
@@ -180,7 +180,7 @@ describe("group payments", () => {
       [`${LIST}&cursor=c1`]: page([settlement({ id: "s2", note: "Older one" })]),
     });
     render(wrap(<Settlements onChanged={vi.fn()} />));
-    await screen.findByText(/Sana paid You/);
+    await screen.findByText(/Sana paid you/);
     await userEvent.setup().click(screen.getByRole("button", { name: "Show more" }));
     expect(await screen.findByText("(Older one)")).toBeTruthy();
     expect(screen.getAllByRole("row")).toHaveLength(3);

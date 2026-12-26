@@ -1,4 +1,4 @@
-"""List, create, read, edit and archive workspaces.
+"""List, create, read, edit, archive and restore workspaces.
 
 The service checks the role matrix first so callers get a clear answer; the
 database enforces the same rules (policies and guard triggers) and its known
@@ -128,6 +128,19 @@ async def archive_workspace(scope: WorkspaceScope) -> Workspace:
         return current
     with translated():
         await repo.archive(scope.session, scope.workspace_id)
+    return await get_workspace(scope)
+
+
+async def restore_workspace(scope: WorkspaceScope) -> Workspace:
+    """Owner only. An archived workspace becomes active again; restoring an active
+    one changes nothing. Groups archived on their own stay archived."""
+    if not scope.is_owner:
+        raise WorkspaceForbiddenError
+    current = await get_workspace(scope)
+    if not current.archived:
+        return current
+    with translated():
+        await repo.restore(scope.session, scope.workspace_id)
     return await get_workspace(scope)
 
 

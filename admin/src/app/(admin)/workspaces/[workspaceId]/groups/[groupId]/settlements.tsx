@@ -50,6 +50,8 @@ export function Settlements({ onChanged }: { onChanged: () => void }) {
   const view = oversight ? "?view=oversight" : "";
   const name = (person: Settlement["payer"]) =>
     person.id === account.id ? "You" : (person.display_name ?? "Former member");
+  /** The same person after a verb: "paid you", not "paid You". */
+  const whom = (person: Settlement["payer"]) => (person.id === account.id ? "you" : name(person));
 
   async function act(settlement: Settlement, action: Action) {
     const text = `${settlement.amount.currency} ${formatAmount(settlement.amount.amount)?.text ?? "?"}`;
@@ -118,7 +120,7 @@ export function Settlements({ onChanged }: { onChanged: () => void }) {
                 <tr key={s.id}>
                   <td>{localDate(s.created_at)}</td>
                   <td>
-                    {name(s.payer)} paid {name(s.recipient)} by {SETTLEMENT_METHOD_LABEL[s.method] ?? "another way"} for{" "}
+                    {name(s.payer)} paid {whom(s.recipient)} by {SETTLEMENT_METHOD_LABEL[s.method] ?? "another way"} for{" "}
                     <Link href={`/workspaces/${workspace.id}/groups/${group.id}/expenses/${s.expense_id}${view}`}>
                       the expense
                     </Link>

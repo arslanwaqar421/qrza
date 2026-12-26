@@ -1,4 +1,4 @@
-import { Stack, useFocusEffect, useRouter } from "expo-router";
+import { Stack, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AccessibilityInfo, Linking, StyleSheet, Text, View } from "react-native";
 
@@ -11,6 +11,7 @@ import {
 } from "../../api/notifications";
 import { formatMoment } from "../../data/dates";
 import { useQuery } from "../../data/useQuery";
+import { useScreenFocus } from "../../data/useScreenFocus";
 import { enablePush, pushStatus, type PushStatus } from "../../notifications/push";
 import { targetFor } from "../../notifications/targets";
 import { Button } from "../../ui/Button";
@@ -29,7 +30,7 @@ function PushCard() {
   const [status, setStatus] = useState<PushStatus | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useFocusEffect(
+  useScreenFocus(
     useCallback(() => {
       let live = true;
       void (async () => {

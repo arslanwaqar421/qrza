@@ -28,7 +28,7 @@ export function Expenses() {
       <h3>Expenses</h3>
       {canAdd && (
         <p>
-          <Link href={`${base}/new`}>Add an expense</Link>
+          <Link className="button" href={`${base}/new`}>Add an expense</Link>
         </p>
       )}
       {load.state === "loading" && <p className="muted">Loading…</p>}

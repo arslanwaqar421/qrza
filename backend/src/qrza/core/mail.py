@@ -99,6 +99,9 @@ class AppLinks:
     def reset_password(self, token: str) -> str:
         return f"{self.base_url}/reset-password#{urlencode({'token': token})}"
 
+    def workspace_invite(self, token: str) -> str:
+        return f"{self.base_url}/invite#{urlencode({'token': token})}"
+
     def group_invite(self, token: str) -> str:
         return f"{self.base_url}/group-invite#{urlencode({'token': token})}"
 

@@ -88,6 +88,17 @@ button {
   cursor: pointer;
 }
 
+/* A link to the main thing to do on a page. */
+.button {
+  display: inline-block;
+  padding: 0.5rem 0.9rem;
+  border: 1px solid var(--foreground);
+  border-radius: 0.375rem;
+  background: var(--foreground);
+  color: var(--background);
+  text-decoration: none;
+}
+
 button.secondary {
   background: transparent;
   color: var(--foreground);
@@ -149,6 +160,16 @@ a {
   flex-wrap: wrap;
 }
 
+/* A checkbox or radio button beside its text, not above it. */
+label.row {
+  flex-direction: row;
+}
+
+/* A field with its button: the button lines up with the box, not the label. */
+form.row {
+  align-items: flex-end;
+}
+
 .list {
   list-style: none;
   display: flex;
@@ -158,7 +179,8 @@ a {
 
 .tabs {
   display: flex;
-  gap: 1rem;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
   border-bottom: 1px solid var(--muted);
   padding-bottom: 0.5rem;
 }
@@ -167,7 +189,7 @@ a {
   text-decoration: none;
 }
 
-.tabs a[aria-current="page"] {
+.tabs a[aria-current] {
   font-weight: 600;
   text-decoration: underline;
 }
@@ -245,4 +267,11 @@ fieldset {
 
 .replies {
   margin-left: 1.5rem;
+}
+
+.bullets {
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
 }

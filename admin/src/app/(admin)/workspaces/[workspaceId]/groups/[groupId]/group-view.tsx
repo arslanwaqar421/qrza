@@ -90,18 +90,22 @@ function GroupTabs({ workspaceId, groupId, oversight }: { workspaceId: string; g
   );
 }
 
-/** The group's own page: details, participants, outside invitations, balances, expenses and payments. */
+/**
+ * The group's own page: the money first (balances, expenses, payments, debts), then
+ * the people, and last the settings, which are rarely needed.
+ */
 export function GroupView() {
   const [round, setRound] = useState(0);
   return (
     <>
-      <GroupDetails />
-      <Participants onChanged={() => setRound((r) => r + 1)} />
-      <GroupInvitations />
+      <GroupIntro />
       <Balances round={round} />
       <Expenses />
       <Settlements onChanged={() => setRound((r) => r + 1)} />
       <GroupDebts round={round} />
+      <Participants onChanged={() => setRound((r) => r + 1)} />
+      <GroupInvitations />
+      <GroupSettings />
     </>
   );
 }
@@ -118,14 +122,67 @@ function GroupDebts({ round }: { round: number }) {
   );
 }
 
-function GroupDetails() {
-  const { workspace } = useWorkspace();
-  const { group, reload } = useGroup();
-  const manage = useCanManageGroup();
-  const restorable = useCanRestoreGroup();
+/** Runs one change to the group, then reads it again. */
+function useGroupChange() {
+  const { reload } = useGroup();
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+
+  async function run(call: () => Promise<unknown>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await call();
+      reload();
+    } catch (caught) {
+      setError(caught);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return { run, busy, error };
+}
+
+/** What the group is for and, once archived, how to bring it back. */
+function GroupIntro() {
+  const { workspace } = useWorkspace();
+  const { group } = useGroup();
+  const restorable = useCanRestoreGroup();
+  const { run, busy, error } = useGroupChange();
+
+  async function restore() {
+    await run(() => api<Group>(`/workspaces/${workspace.id}/groups/${group.id}/restore`, { method: "POST" }));
+  }
+
+  return (
+    <>
+      {group.description && <p>{group.description}</p>}
+      {restorable && (
+        <div className="stack">
+          <p className="muted">This group is archived and read-only. Restore it to make changes again.</p>
+          {error !== null && <ErrorText error={error} />}
+          <div className="row">
+            <button type="button" disabled={busy} onClick={restore}>
+              Restore group
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Renaming and archiving, for the people who manage the group. */
+function GroupSettings() {
+  const { workspace } = useWorkspace();
+  const { group } = useGroup();
+  const manage = useCanManageGroup();
+  const restorable = useCanRestoreGroup();
+  const { run, busy, error } = useGroupChange();
   const url = `/workspaces/${workspace.id}/groups/${group.id}`;
+
+  if (!manage || restorable) return null;
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -141,49 +198,14 @@ function GroupDetails() {
     await run(() => api<Group>(url, { method: "PATCH", body: changes }));
   }
 
-  async function restore() {
-    await run(() => api<Group>(`${url}/restore`, { method: "POST" }));
-  }
-
   async function archive() {
     if (!window.confirm(`Archive ${group.name}? It becomes read-only.`)) return;
     await run(() => api<Group>(`${url}/archive`, { method: "POST" }));
   }
 
-  async function run(call: () => Promise<unknown>) {
-    setBusy(true);
-    setError(null);
-    try {
-      await call();
-      reload();
-    } catch (caught) {
-      setError(caught);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (restorable) {
-    return (
-      <div className="stack">
-        {group.description && <p>{group.description}</p>}
-        <p className="muted">This group is archived and read-only. Restore it to make changes again.</p>
-        {error !== null && <ErrorText error={error} />}
-        <div className="row">
-          <button type="button" disabled={busy} onClick={restore}>
-            Restore group
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (!manage) {
-    return group.description ? <p>{group.description}</p> : null;
-  }
-
   return (
     <form onSubmit={save} className="stack" aria-label="Group details">
+      <h3>Group settings</h3>
       <label>
         Name
         <input name="name" required maxLength={80} defaultValue={group.name} />
