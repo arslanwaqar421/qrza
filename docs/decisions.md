@@ -214,6 +214,20 @@ Arslan's answer on #155 (option 1): settle first, then cancel-only access.
   `security` notification saying a device was signed out and what to do; it names
   no device or address.
 
+## 2026-12-25: Re-encrypting payment accounts after a key rotation
+
+#202 was deferred on 2026-12-23 until a key is rotated; Recky asked for it now, so
+that it is ready before one has to be.
+
+- Run by hand, never by Beat: `qrza.cli reencrypt-payment-accounts` queues the task
+  and `qrza.cli payment-keys` shows how many accounts each key still seals.
+  Deactivated accounts move too.
+- It runs as `qrza_app` through three SECURITY DEFINER functions that answer only with
+  no user in context. The database sees ciphertext only; the keys stay in the app.
+  `qrza_janitor` may now update the ciphertext and key id of payment accounts.
+- It is not an edit by the owner: version, last change and the duplicate check stay.
+- An account that does not open is left alone and alerted on; the others still move.
+
 ## 2026-12-25: Profile pictures, workspace logos and group images
 
 The specs could not be opened while this was built, so these follow the existing
