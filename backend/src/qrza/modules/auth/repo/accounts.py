@@ -41,6 +41,7 @@ class OwnProfile:
     locale: str
     created_at: datetime
     updated_at: datetime
+    avatar_id: uuid.UUID | None
 
 
 async def insert_user(
@@ -104,7 +105,8 @@ async def own_profile(session: AsyncSession) -> OwnProfile | None:
             text(
                 "SELECT id, email, email_verified_at, display_name, phone_e164, status,"
                 " token_version, onboarding_completed_at, last_active_workspace_id, locale,"
-                " created_at, updated_at FROM app.current_user_profile()"
+                " created_at, updated_at, app.user_avatar(id) AS avatar_id"
+                " FROM app.current_user_profile()"
             )
         )
     ).one_or_none()
@@ -123,6 +125,7 @@ async def own_profile(session: AsyncSession) -> OwnProfile | None:
         locale=row.locale,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        avatar_id=row.avatar_id,
     )
 
 

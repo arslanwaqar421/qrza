@@ -41,6 +41,7 @@ class MemberResponse(BaseModel):
     status: Literal["active", "left", "removed"]
     joined_at: datetime
     deactivated: bool
+    avatar_id: uuid.UUID | None  # GET /pictures/{avatar_id}
 
 
 class MemberListResponse(BaseModel):
@@ -54,6 +55,7 @@ class DirectoryEntryResponse(BaseModel):
     id: uuid.UUID
     display_name: str
     role: Literal["owner", "admin", "member", "viewer"]
+    avatar_id: uuid.UUID | None
 
 
 class DirectoryResponse(BaseModel):

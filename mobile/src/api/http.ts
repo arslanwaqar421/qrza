@@ -34,6 +34,8 @@ export type RequestOptions = {
   ifMatch?: string;
   /** Sent as Idempotency-Key, so a retried write is applied once. */
   idempotencyKey?: string;
+  /** The answer is an image, not JSON: resolves with it as a data URI. */
+  image?: boolean;
   /** Overrides REQUEST_TIMEOUT_MS for this request. */
   timeoutMs?: number;
 };
@@ -73,6 +75,20 @@ function toFieldErrors(value: unknown): FieldError[] {
     .slice(0, 50);
 }
 
+/** An image answer as a data URI, or null when it is not one of the types the API sends. */
+async function readImage(response: Response): Promise<string | null> {
+  const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() ?? "";
+  if (!/^image\/(webp|png|jpeg)$/.test(type)) return null;
+  const blob = await response.blob();
+  const read = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("unreadable image"));
+    reader.readAsDataURL(blob);
+  });
+  return `data:${type};base64,${read.slice(read.indexOf(",") + 1)}`;
+}
+
 function parseJson(text: string): unknown {
   if (!text) return null;
   try {
@@ -97,7 +113,9 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   const onAbort = () => controller.abort();
   options.signal?.addEventListener("abort", onAbort);
 
-  const headers: Record<string, string> = { Accept: "application/json" };
+  const headers: Record<string, string> = {
+    Accept: options.image ? "image/webp, application/json" : "application/json",
+  };
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
   if (options.accessToken) headers.Authorization = `Bearer ${options.accessToken}`;
   if (options.ifMatch !== undefined) headers["If-Match"] = options.ifMatch;
@@ -105,7 +123,8 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   if (X_CLIENT !== null) headers["X-Client"] = X_CLIENT;
 
   let response: Response;
-  let text: string;
+  let text = "";
+  let image: string | null = null;
   try {
     response = await fetch(url, {
       method: options.method ?? "GET",
@@ -114,7 +133,8 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
       signal: controller.signal,
       credentials: "omit",
     });
-    text = response.status === 204 ? "" : await response.text();
+    if (options.image && response.ok) image = await readImage(response);
+    else if (response.status !== 204) text = await response.text();
   } catch {
     if (timedOut) throw new NetworkError("timeout");
     if (options.signal?.aborted) throw new AbortedError();
@@ -131,7 +151,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   if (response.status === 204 || (response.status === 202 && text === "")) {
     return undefined as T;
   }
-  const data = parseJson(text);
+  const data = options.image && response.ok ? image : parseJson(text);
   if (response.ok) {
     // A success the app cannot read is not a success.
     if (data === null) throw new ApiError(response.status, "bad_response", null);

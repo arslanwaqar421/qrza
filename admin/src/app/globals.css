@@ -275,3 +275,71 @@ fieldset {
   flex-direction: column;
   gap: 0.25rem;
 }
+
+/* A profile picture, workspace logo or group picture, or the initials in its place. */
+.picture {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 20%;
+  background: color-mix(in srgb, var(--foreground) 10%, var(--background));
+  color: var(--foreground);
+  font-weight: 600;
+  line-height: 1;
+}
+
+.picture.person {
+  border-radius: 50%;
+}
+
+.picture img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* A logo may be wide: show all of it, on white as logos are drawn for. */
+.picture.workspace img {
+  object-fit: contain;
+  background: #fff;
+}
+
+.named {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  vertical-align: middle;
+}
+
+.picture-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+}
+
+/* A bank's or wallet's logo. Logos are drawn for white, in dark mode too. */
+.provider-logo {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 4rem;
+  height: 2rem;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--muted) 40%, transparent);
+  border-radius: 0.375rem;
+  background: #fff;
+  color: #171717;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.provider-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}

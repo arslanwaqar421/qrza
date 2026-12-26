@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { ApiError, messageFor } from "../../../../../../../../api/errors";
 import {
@@ -11,6 +11,7 @@ import {
   type Expense,
   getExpense,
   getExpenseHistory,
+  GUESTS_CANT_CHANGE,
   isOpenDebt,
   REASON_MAX,
   REVISION_KIND_LABELS,
@@ -21,11 +22,13 @@ import {
 } from "../../../../../../../../api/expenses";
 import { loadGroupWithWorkspace } from "../../../../../../../../api/groups";
 import { listParticipants } from "../../../../../../../../api/participants";
+import { isGuest } from "../../../../../../../../api/sharedGroups";
 import { useSession } from "../../../../../../../../auth/useSession";
 import { formatDay, formatMoment } from "../../../../../../../../data/dates";
 import { myNetText } from "../../../../../../../../data/expenseText";
 import { formatAmount } from "../../../../../../../../data/money";
 import { cleanMultiline, reasonError } from "../../../../../../../../data/textRules";
+import { pendingReceipts } from "../../../../../../../../data/pendingReceipts";
 import { useQuery } from "../../../../../../../../data/useQuery";
 import { Attachments } from "../../../../../../../../ui/Attachments";
 import { Button } from "../../../../../../../../ui/Button";
@@ -35,7 +38,7 @@ import { Notice } from "../../../../../../../../ui/Notice";
 import { Row } from "../../../../../../../../ui/Row";
 import { Screen } from "../../../../../../../../ui/Screen";
 import { TextField } from "../../../../../../../../ui/TextField";
-import { colors, space } from "../../../../../../../../ui/theme";
+import { makeStyles, radius, space } from "../../../../../../../../ui/theme";
 
 /** What the split method took from this person, when it takes anything. */
 function splitInput(line: SplitLine, currency: string): string | undefined {
@@ -46,6 +49,7 @@ function splitInput(line: SplitLine, currency: string): string | undefined {
 }
 
 export default function ExpenseScreen() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -54,6 +58,8 @@ export default function ExpenseScreen() {
     groupId = "",
     expenseId = "",
   } = useLocalSearchParams<{ workspaceId: string; groupId: string; expenseId: string }>();
+  // Picked while adding the expense: it goes up now that there is one to put it on.
+  const [receipt] = useState(() => pendingReceipts.take(expenseId));
 
   const load = useCallback(
     async (signal: AbortSignal) => {
@@ -108,6 +114,15 @@ export default function ExpenseScreen() {
       data.workspace.status === "active",
       data.group.status === "active",
     );
+
+  // A guest who added the expense is told why there is no Edit here.
+  const guestsOwn =
+    !!data &&
+    isGuest(data.workspace) &&
+    data.workspace.status === "active" &&
+    data.group.status === "active" &&
+    expense?.status === "active" &&
+    expense.created_by.id === myId;
 
   // Either person on a debt may record a payment against it, but not a Viewer,
   // and not once the workspace or group is archived. The server still decides.
@@ -272,6 +287,7 @@ export default function ExpenseScreen() {
                 canRemoveReceipt(item, expense, myId, data.workspace, data.group, data.participants)
               }
               onChanged={query.reload}
+              start={receipt}
             />
 
             <Text style={styles.heading} accessibilityRole="header">
@@ -363,7 +379,8 @@ export default function ExpenseScreen() {
                 />
               </View>
             ) : null}
-            {!reversible && expense.status === "active" && expense.has_completed_settlements ? (
+            {guestsOwn ? <Text style={styles.muted}>{GUESTS_CANT_CHANGE}</Text> : null}
+            {!guestsOwn && !reversible && expense.status === "active" && expense.has_completed_settlements ? (
               <Text style={styles.muted}>
                 {"Money has already been settled against this expense, so it can't be edited or reversed."}
               </Text>
@@ -412,6 +429,7 @@ export default function ExpenseScreen() {
 }
 
 function ExpenseHeader({ expense }: { expense: Expense }) {
+  const styles = useStyles();
   return (
     <View style={styles.header}>
       <Text style={styles.title}>{expense.title}</Text>
@@ -427,7 +445,7 @@ function ExpenseHeader({ expense }: { expense: Expense }) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   header: { gap: space.xs },
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
   amount: { fontSize: 20, fontWeight: "600", color: colors.text },
@@ -441,8 +459,8 @@ const styles = StyleSheet.create({
     gap: 2,
     paddingVertical: 12,
     paddingHorizontal: space.md,
-    borderRadius: 8,
+    borderRadius: radius.md,
     backgroundColor: colors.surface,
   },
   revisionTitle: { fontSize: 16, fontWeight: "600", color: colors.text },
-});
+}));

@@ -20,6 +20,8 @@ export type MyWorkspace = {
   id: string;
   type: "personal" | "organization";
   name: string;
+  /** The logo, null for none. */
+  logo_id?: string | null;
   base_currency: string;
   status: "active" | "archived";
   role: Role;

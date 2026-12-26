@@ -106,7 +106,7 @@ describe("requests", () => {
 
   it("uploads, completes and attaches", async () => {
     serve([null]);
-    await expect(run()).resolves.toEqual({ status: "attached" });
+    await expect(run()).resolves.toEqual({ status: "attached", fileId: "f1" });
     expect(mockAuthorized.mock.calls.map((call) => [call[0], call[1]?.body])).toEqual([
       [
         "/workspaces/w1/uploads",
@@ -174,7 +174,7 @@ describe("waiting for the check", () => {
       await jest.advanceTimersByTimeAsync(1);
       expect(calls(ATTACH)).toHaveLength(++count);
     }
-    await expect(result).resolves.toEqual({ status: "attached" });
+    await expect(result).resolves.toEqual({ status: "attached", fileId: "f1" });
   });
 
   it("says refused when the check finished and the file still isn't ready", async () => {
@@ -195,7 +195,7 @@ describe("waiting for the check", () => {
     mockAuthorized.mockClear();
     mockFetch.mockClear();
     serve([null]);
-    await expect(resumeAttach("w1", target, "f1")).resolves.toEqual({ status: "attached" });
+    await expect(resumeAttach("w1", target, "f1")).resolves.toEqual({ status: "attached", fileId: "f1" });
     expect(mockAuthorized.mock.calls.map((call) => call[0])).toEqual([ATTACH]);
     expect(mockFetch).not.toHaveBeenCalled();
   });
@@ -205,7 +205,7 @@ describe("waiting for the check", () => {
     serve([new NetworkError(), refusal("already_attached")]);
     const result = run();
     await jest.advanceTimersByTimeAsync(1000);
-    await expect(result).resolves.toEqual({ status: "attached" });
+    await expect(result).resolves.toEqual({ status: "attached", fileId: "f1" });
   });
 
   it("passes on other refusals", async () => {

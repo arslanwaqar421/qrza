@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Text, View } from "react-native";
 
 import { AbortedError, SignedOutError } from "../../../../../api/errors";
 import type { PersonRef } from "../../../../../api/expenses";
@@ -11,7 +11,7 @@ import {
   METHOD_LABELS,
   STATUS_LABELS,
 } from "../../../../../api/settlements";
-import { getWorkspace } from "../../../../../api/workspaces";
+import { getGroupWorkspace } from "../../../../../api/sharedGroups";
 import { useSession } from "../../../../../auth/useSession";
 import { formatMoment } from "../../../../../data/dates";
 import { changeLabel, labelFor } from "../../../../../data/debtDetail";
@@ -22,13 +22,14 @@ import { Button } from "../../../../../ui/Button";
 import { Loadable } from "../../../../../ui/Loadable";
 import { Row } from "../../../../../ui/Row";
 import { Screen } from "../../../../../ui/Screen";
-import { colors, space } from "../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../ui/theme";
 
 /**
  * One payment: who paid whom, how, where it stands and every step it went
  * through. Answering a pending payment happens in Settle up.
  */
 export default function PaymentScreen() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -40,7 +41,7 @@ export default function PaymentScreen() {
   const load = useCallback(
     async (signal: AbortSignal) => {
       const [workspace, payment] = await Promise.all([
-        getWorkspace(workspaceId, signal),
+        getGroupWorkspace(workspaceId, signal),
         getSettlement(workspaceId, settlementId, signal),
       ]);
       // The group says whether it's archived; one that can't be read is left
@@ -186,7 +187,7 @@ export default function PaymentScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   header: { gap: space.xs },
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
   subtitle: { fontSize: 17, color: colors.text },
@@ -194,4 +195,4 @@ const styles = StyleSheet.create({
   label: { fontSize: 14, fontWeight: "600", color: colors.muted },
   body: { fontSize: 15, color: colors.text },
   list: { gap: space.xs },
-});
+}));

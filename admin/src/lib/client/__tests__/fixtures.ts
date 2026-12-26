@@ -29,7 +29,7 @@ export function stubFetch(routes: Record<string, Route>) {
   const calls: { key: string; body: unknown }[] = [];
   const fetchMock = async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const key = `${init.method ?? "GET"} ${String(input)}`;
-    calls.push({ key, body: init.body ? JSON.parse(String(init.body)) : undefined });
+    calls.push({ key, body: typeof init.body === "string" ? JSON.parse(init.body) : undefined });
     const route = routes[key];
     return route ? route(init) : Response.json({ code: "not_found" }, { status: 404 });
   };

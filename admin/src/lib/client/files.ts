@@ -1,13 +1,13 @@
 import { api, ApiError, CSRF_HEADERS, notifySignedOut, toError } from "./api";
-import type { Attachment } from "./types";
+import type { Attachment, CursorPage, Workspace } from "./types";
 
 /** The API's limits (API spec 8.4); it still makes the final decision. */
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 export const ACCEPTED_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
 export const ACCEPT_ATTRIBUTE = ACCEPTED_TYPES.join(",");
 
-export type FilePurpose = "expense_receipt" | "settlement_proof";
-
+export type PicturePurpose = "avatar" | "workspace_logo" | "group_image";
+export type FilePurpose = "expense_receipt" | "settlement_proof" | PicturePurpose;
 
 /**
  * Throws the error the API would give for a wrong type (415) or size (413), so
@@ -23,6 +23,11 @@ export function checkFile(file: Pick<File, "type" | "size">): void {
 /** Where the browser loads a file from: through the admin server, never a storage URL. */
 export function fileUrl(workspaceId: string, fileId: string, oversight: boolean): string {
   return `/api/files/${workspaceId}/${fileId}${oversight ? "?oversight=true" : ""}`;
+}
+
+/** Where the browser loads a profile picture, logo or group image from. An id never changes its picture. */
+export function pictureUrl(pictureId: string): string {
+  return `/api/pictures/${pictureId}`;
 }
 
 /** "340 KB" / "2.1 MB". */
@@ -69,12 +74,12 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 export async function attachFile<T = Attachment>(
   attachPath: string,
   fileId: string,
-  options: { delays?: readonly number[]; sleep?: (ms: number) => Promise<void> } = {},
+  options: { method?: "POST" | "PUT"; delays?: readonly number[]; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<T> {
-  const { delays = RETRY_DELAYS_MS, sleep = wait } = options;
+  const { method = "POST", delays = RETRY_DELAYS_MS, sleep = wait } = options;
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await api<T>(attachPath, { method: "POST", body: { file_id: fileId } });
+      return await api<T>(attachPath, { method, body: { file_id: fileId } });
     } catch (error) {
       const notReady = error instanceof ApiError && error.status === 409 && error.code === "file_not_ready";
       if (!notReady || attempt >= delays.length) throw error;
@@ -93,4 +98,43 @@ export async function uploadAndAttach<T = Attachment>(
 ): Promise<T> {
   const fileId = await uploadFile(workspaceId, purpose, file);
   return attachFile<T>(attachPath, fileId, options);
+}
+
+/** Upload a picture and make it the one shown at ``path`` (e.g. "/workspaces/{id}/logo"); resolves with its id. */
+async function setPicture(
+  workspaceId: string,
+  purpose: PicturePurpose,
+  path: string,
+  file: File,
+  options?: Omit<NonNullable<Parameters<typeof attachFile>[2]>, "method">,
+): Promise<string> {
+  const { id } = await uploadAndAttach<{ id: string }>(workspaceId, purpose, path, file, { ...options, method: "PUT" });
+  return id;
+}
+
+export const logoPath = (workspaceId: string) => `/workspaces/${workspaceId}/logo`;
+export const groupImagePath = (workspaceId: string, groupId: string) =>
+  `/workspaces/${workspaceId}/groups/${groupId}/image`;
+export const AVATAR_PATH = "/me/avatar";
+
+export function setLogo(workspaceId: string, file: File): Promise<string> {
+  return setPicture(workspaceId, "workspace_logo", logoPath(workspaceId), file);
+}
+
+export function setGroupImage(workspaceId: string, groupId: string, file: File): Promise<string> {
+  return setPicture(workspaceId, "group_image", groupImagePath(workspaceId, groupId), file);
+}
+
+/** A profile picture belongs to no organization, so it is uploaded in the user's personal workspace. */
+export async function setAvatar(file: File): Promise<string> {
+  checkFile(file);
+  // The API lists the personal workspace first.
+  const { data } = await api<CursorPage<Workspace>>("/workspaces?limit=1");
+  if (data[0]?.type !== "personal") throw new ApiError(502, "bad_upstream_response");
+  return setPicture(data[0].id, "avatar", AVATAR_PATH, file);
+}
+
+/** Go back to showing initials. */
+export function removePicture(path: string): Promise<void> {
+  return api<void>(path, { method: "DELETE" });
 }

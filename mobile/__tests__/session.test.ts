@@ -26,6 +26,7 @@ const user = {
   email: "a@example.com",
   display_name: "Ayesha",
   email_verified_at: null,
+  avatar_id: null,
   last_active_workspace_id: null,
 };
 

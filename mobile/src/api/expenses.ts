@@ -6,11 +6,16 @@ import { segment } from "./http";
 import type { Group } from "./groups";
 import type { CursorPage } from "./paging";
 import type { Participant } from "./participants";
-import type { Role, Workspace } from "./workspaces";
+import type { GroupWorkspace } from "./workspaces";
 
 /** Decimal text and its currency, e.g. { amount: "6000.00", currency: "PKR" }. */
 export type Money = { amount: string; currency: string };
-export type PersonRef = { id: string; display_name: string | null };
+export type PersonRef = {
+  id: string;
+  display_name: string | null;
+  /** Only where the API sends it: debts and balances. */
+  avatar_id?: string | null;
+};
 export type SplitMethod = "equal" | "exact" | "percentage" | "shares";
 
 export type ExpenseSummary = {
@@ -26,6 +31,9 @@ export type ExpenseSummary = {
   revision_no: number;
   version: number;
   created_by: PersonRef;
+  /** Who paid, or paid the most of it; null only when that can't be told. */
+  paid_by?: PersonRef | null;
+  payer_count?: number;
   /** The signed-in person's share, unsigned decimal text. */
   my_share: string;
   /** What they paid minus their share: signed decimal text, negative when they owe. */
@@ -256,24 +264,28 @@ export async function reverseExpense(
 /**
  * Who may edit or reverse an expense: its creator, or a workspace Owner or
  * Admin, while the workspace and group are active, nothing has been settled
- * against it and it isn't reversed already. Never a Viewer.
+ * against it and it isn't reversed already. Never a Viewer or a guest.
  */
 export function canChange(
   expense: Pick<Expense, "status" | "created_by" | "has_completed_settlements">,
   me: string | null,
-  workspaceRole: Role,
+  workspaceRole: GroupWorkspace["role"],
   workspaceActive: boolean,
   groupActive: boolean,
 ): boolean {
   if (!workspaceActive || !groupActive) return false;
   if (expense.status !== "active" || expense.has_completed_settlements) return false;
-  if (workspaceRole === "viewer") return false;
+  if (workspaceRole === "viewer" || workspaceRole === "external") return false;
   return (
     workspaceRole === "owner" ||
     workspaceRole === "admin" ||
     (me !== null && expense.created_by.id === me)
   );
 }
+
+/** Said to a guest who would otherwise look for Edit on an expense they added. */
+export const GUESTS_CANT_CHANGE =
+  "Guests can't edit or reverse expenses. Ask someone who manages the group to do it.";
 
 /** The API's limit on one expense's receipts. */
 export const MAX_RECEIPTS = 10;
@@ -282,7 +294,7 @@ export const MAX_RECEIPTS = 10;
 function mayWriteReceipts(
   expense: Pick<Expense, "status">,
   me: string | null,
-  workspace: Pick<Workspace, "status" | "role">,
+  workspace: Pick<GroupWorkspace, "status" | "role">,
   group: Pick<Group, "status">,
   participants: Pick<Participant, "user_id" | "role" | "status">[],
 ): boolean {
@@ -303,7 +315,7 @@ function mayWriteReceipts(
 export function canAttachReceipt(
   expense: Pick<Expense, "status" | "created_by" | "payers" | "splits" | "attachments">,
   me: string | null,
-  workspace: Pick<Workspace, "status" | "role">,
+  workspace: Pick<GroupWorkspace, "status" | "role">,
   group: Pick<Group, "status">,
   participants: Pick<Participant, "user_id" | "role" | "status">[],
 ): boolean {
@@ -321,7 +333,7 @@ export function canRemoveReceipt(
   attachment: Pick<Attachment, "attached_by">,
   expense: Pick<Expense, "status">,
   me: string | null,
-  workspace: Pick<Workspace, "status" | "role">,
+  workspace: Pick<GroupWorkspace, "status" | "role">,
   group: Pick<Group, "status">,
   participants: Pick<Participant, "user_id" | "role" | "status">[],
 ): boolean {
@@ -339,7 +351,7 @@ export function canRemoveReceipt(
 export function whyCantEditExpense(
   expense: Pick<Expense, "status" | "created_by" | "has_completed_settlements" | "amount">,
   me: string | null,
-  workspace: Pick<Workspace, "status" | "role" | "base_currency">,
+  workspace: Pick<GroupWorkspace, "status" | "role" | "base_currency">,
   group: Pick<Group, "status">,
   participants: Pick<Participant, "user_id" | "status">[],
 ): string | null {
@@ -347,6 +359,7 @@ export function whyCantEditExpense(
   if (expense.has_completed_settlements) {
     return "Money has already been settled against this expense, so it can't be changed.";
   }
+  if (workspace.role === "external") return GUESTS_CANT_CHANGE;
   const inGroup = participants.some(
     (participant) => participant.user_id === me && participant.status === "active",
   );
@@ -372,7 +385,7 @@ export function whyCantEditExpense(
  * an active workspace.
  */
 export function whyCantAddExpense(
-  workspace: Pick<Workspace, "status" | "role">,
+  workspace: Pick<GroupWorkspace, "status" | "role">,
   group: Pick<Group, "status">,
   participants: Pick<Participant, "user_id" | "role" | "status">[],
   me: string | null,

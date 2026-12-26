@@ -1,11 +1,11 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { type DebtView, isPayable, listMyOpenDebts, myBalances } from "../../../../../api/debts";
-import { ApiError, messageFor } from "../../../../../api/errors";
+import { messageFor } from "../../../../../api/errors";
 import type { PersonRef } from "../../../../../api/expenses";
-import { listGroups } from "../../../../../api/groups";
+import { listGroupNames } from "../../../../../api/groups";
 import {
   cancelSettlement,
   confirmSettlement,
@@ -15,11 +15,11 @@ import {
   rejectSettlement,
   type Settlement,
 } from "../../../../../api/settlements";
-import { getWorkspace } from "../../../../../api/workspaces";
+import { getGroupWorkspace } from "../../../../../api/sharedGroups";
 import { useSession } from "../../../../../auth/useSession";
 import { formatMoment } from "../../../../../data/dates";
 import { direction, formatAmount } from "../../../../../data/money";
-import {
+import { confirmError,
   GROUP_ARCHIVED_PAYMENTS,
   netsFromDebts,
   netWithText,
@@ -30,10 +30,11 @@ import { useQuery } from "../../../../../data/useQuery";
 import { Button } from "../../../../../ui/Button";
 import { Loadable } from "../../../../../ui/Loadable";
 import { Notice } from "../../../../../ui/Notice";
+import { Picture } from "../../../../../ui/Picture";
 import { Row } from "../../../../../ui/Row";
 import { Screen } from "../../../../../ui/Screen";
 import { TextField } from "../../../../../ui/TextField";
-import { colors, space } from "../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../ui/theme";
 
 const nameOf = (person: PersonRef) => person.display_name ?? "Former member";
 
@@ -48,10 +49,6 @@ function paymentLine(settlement: Settlement): string {
   return parts.join(" · ");
 }
 
-/** Confirming failed because the debt went down after the payment was recorded. */
-const EXCEEDS_ON_CONFIRM =
-  "The debt has gone down since this was recorded. Reject it and ask them to record it again.";
-
 /** A debt still to pay: open or partly paid, with something outstanding. */
 function stillOwed(debt: DebtView): boolean {
   return isPayable(debt) && direction(debt.outstanding.amount) === "owed";
@@ -63,15 +60,20 @@ function stillOwed(debt: DebtView): boolean {
  * an answer.
  */
 export default function SettleUp() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
-  const params = useLocalSearchParams<{ workspaceId: string; groupId?: string }>();
+  const params = useLocalSearchParams<{
+    workspaceId: string;
+    groupId?: string;
+    personId?: string;
+  }>();
   const workspaceId = params.workspaceId ?? "";
   const groupId = params.groupId || undefined;
 
   const loadWorkspace = useCallback(
-    (signal: AbortSignal) => getWorkspace(workspaceId, signal),
+    (signal: AbortSignal) => getGroupWorkspace(workspaceId, signal),
     [workspaceId],
   );
   const query = useQuery(loadWorkspace);
@@ -89,7 +91,7 @@ export default function SettleUp() {
     async (signal: AbortSignal) => {
       const [debts, groups] = await Promise.all([
         listMyOpenDebts(workspaceId, signal, groupId ? { group_id: groupId } : {}),
-        listGroups(workspaceId, signal),
+        listGroupNames(workspaceId, signal),
       ]);
       return {
         debts: debts.filter((debt) => stillOwed(debt) && (!groupId || debt.group_id === groupId)),
@@ -106,7 +108,7 @@ export default function SettleUp() {
   );
   const pending = useQuery(loadPending);
 
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(params.personId || null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState<{ id: string; note: string; error?: string } | null>(
@@ -223,9 +225,7 @@ export default function SettleUp() {
           () => confirmSettlement(workspaceId, settlement.id),
           "Payment confirmed",
           (error) =>
-            error instanceof ApiError && error.code === "settlement_exceeds_outstanding"
-              ? EXCEEDS_ON_CONFIRM
-              : messageFor(error),
+            confirmError(error),
         ),
     );
   }
@@ -450,6 +450,13 @@ export default function SettleUp() {
                     {people.map((item) => (
                       <Row
                         key={item.person.id}
+                        leading={
+                          <Picture
+                            name={item.person.display_name}
+                            id={item.person.avatar_id}
+                            kind="person"
+                          />
+                        }
                         title={nameOf(item.person)}
                         detail={netWithText(item.net, currency)}
                         onPress={() =>
@@ -525,7 +532,7 @@ export default function SettleUp() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   header: { gap: space.xs },
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
   heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: space.md },
@@ -534,4 +541,4 @@ const styles = StyleSheet.create({
   archived: { fontSize: 14, color: colors.danger },
   list: { gap: space.xs },
   item: { gap: space.xs },
-});
+}));

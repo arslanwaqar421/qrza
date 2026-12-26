@@ -595,7 +595,7 @@ describe("the expense form", () => {
     const ctx = context({ active: new Set(["u1", "u3"]) });
     const shared = failure(checkExpenseForm(form(), ctx));
     expect(shared.errors.splitPeople).toEqual({
-      u9: "No longer in the group, so they can't be on this expense: untick them.",
+      u9: "No longer in the group, so they can't be on this expense: tap them to take them off.",
     });
     const paid = failure(
       checkExpenseForm(form({ payerMode: "other", otherPayer: "u9", included: ["u1"] }), ctx),

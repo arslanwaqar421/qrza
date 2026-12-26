@@ -113,12 +113,6 @@ class InvitationNotFoundError(GroupNotFoundError):
     """No such invitation to this group, or the caller may not see it."""
 
 
-class PersonalWorkspaceRestrictedError(GroupsError):
-    status = 409
-    code = "personal_workspace_restricted"
-    message = "A personal workspace takes no one from outside."
-
-
 class AlreadyWorkspaceMemberError(GroupsError):
     status = 409
     code = "already_workspace_member"

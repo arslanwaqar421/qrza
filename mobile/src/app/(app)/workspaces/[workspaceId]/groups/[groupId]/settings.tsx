@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { messageFor } from "../../../../../../api/errors";
 import {
@@ -17,11 +17,13 @@ import { useQuery } from "../../../../../../data/useQuery";
 import { Button } from "../../../../../../ui/Button";
 import { Loadable } from "../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../ui/Notice";
+import { PictureEditor } from "../../../../../../ui/PictureEditor";
 import { Screen } from "../../../../../../ui/Screen";
 import { TextField } from "../../../../../../ui/TextField";
-import { colors, space } from "../../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../../ui/theme";
 
 export default function GroupSettings() {
+  const styles = useStyles();
   const router = useRouter();
   const { workspaceId = "", groupId = "" } = useLocalSearchParams<{
     workspaceId: string;
@@ -135,6 +137,13 @@ export default function GroupSettings() {
         {group && manageable ? (
           <>
             <Notice message={notice} />
+            <PictureEditor
+              target={{ kind: "group", workspaceId, groupId: group.id }}
+              name={group.name}
+              id={group.image_id}
+              noun="picture"
+              onChanged={query.reload}
+            />
             <TextField
               label="Name"
               value={name}
@@ -174,7 +183,7 @@ export default function GroupSettings() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   muted: { fontSize: 15, color: colors.muted },
   danger: { marginTop: space.lg },
-});
+}));

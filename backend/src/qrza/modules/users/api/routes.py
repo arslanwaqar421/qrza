@@ -89,6 +89,7 @@ class ProfileResponse(BaseModel):
     last_active_workspace_id: uuid.UUID | None
     created_at: datetime
     updated_at: datetime
+    avatar_id: uuid.UUID | None  # GET /pictures/{avatar_id}
 
 
 class UpdateProfileRequest(BaseModel):
@@ -148,6 +149,7 @@ class MyWorkspace(BaseModel):
     role: Literal["owner", "admin", "member", "viewer"]
     unread_count: int
     unread_more: bool
+    logo_id: uuid.UUID | None
     last_active: bool
 
 
@@ -173,6 +175,7 @@ async def _profile(
         last_active_workspace_id=profile.last_active_workspace_id,
         created_at=profile.created_at,
         updated_at=profile.updated_at,
+        avatar_id=profile.avatar_id,
     )
 
 
@@ -313,6 +316,7 @@ async def my_workspaces(
                 role=w.role,
                 unread_count=counts.get(w.id, (0, False))[0],
                 unread_more=counts.get(w.id, (0, False))[1],
+                logo_id=w.logo_id,
                 last_active=w.id == last_active,
             )
             for w in found

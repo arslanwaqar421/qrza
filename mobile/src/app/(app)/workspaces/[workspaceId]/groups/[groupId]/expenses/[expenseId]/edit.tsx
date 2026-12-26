@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useState } from "react";
-import { StyleSheet, Text } from "react-native";
+import { Text } from "react-native";
 
 import { type Category, listCategories } from "../../../../../../../../api/categories";
 import { ApiError } from "../../../../../../../../api/errors";
@@ -12,7 +12,7 @@ import {
   whyCantEditExpense,
 } from "../../../../../../../../api/expenses";
 import { loadGroupWithWorkspace } from "../../../../../../../../api/groups";
-import { listParticipants } from "../../../../../../../../api/participants";
+import { faces, listParticipants } from "../../../../../../../../api/participants";
 import { useSession } from "../../../../../../../../auth/useSession";
 import {
   type ExpenseForm,
@@ -21,11 +21,12 @@ import {
   localToday,
 } from "../../../../../../../../data/expenseForm";
 import { useQuery } from "../../../../../../../../data/useQuery";
+import { EditorHeader } from "../../../../../../../../ui/EditorHeader";
 import { ExpenseEditor } from "../../../../../../../../ui/ExpenseEditor";
 import { Loadable } from "../../../../../../../../ui/Loadable";
 import { Notice } from "../../../../../../../../ui/Notice";
 import { Screen } from "../../../../../../../../ui/Screen";
-import { colors } from "../../../../../../../../ui/theme";
+import { makeStyles } from "../../../../../../../../ui/theme";
 
 /**
  * The categories to pick from: the workspace's own, and the expense's category
@@ -47,6 +48,7 @@ function categoryOptions(categories: Category[], expense: Expense): Category[] {
 }
 
 export default function EditExpense() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -105,6 +107,8 @@ export default function EditExpense() {
   const nameOf = (userId: string) =>
     userId === myId ? "You" : (names.get(userId) ?? "Former participant");
 
+  const faceOf = faces(data?.participants ?? []);
+
   // The same rule as the expense screen's Edit button.
   const blocked =
     data && expense
@@ -147,46 +151,51 @@ export default function EditExpense() {
         }
       : null;
 
+  const place = data ? `in ${data.group.name}` : "";
+  if (expense && !blocked && form && context) {
+    return (
+      <>
+        <Stack.Screen options={{ title: "Edit expense", headerShown: false }} />
+        <ExpenseEditor
+          // A new revision (someone else's edit) starts the editor afresh, so
+          // a split checked against the old one can't be saved over it.
+          key={revisionKey}
+          title="Edit expense"
+          place={place}
+          form={form}
+          setForm={setForm}
+          context={context}
+          nameOf={nameOf}
+          faceOf={faceOf}
+          categories={categoryOptions(data.categories, expense)}
+          workspaceId={workspaceId}
+          groupId={groupId}
+          editing
+          saveLabel="Save changes"
+          notice={notice}
+          setNotice={setNotice}
+          onSave={save}
+          onSaveError={saveFailed}
+        />
+      </>
+    );
+  }
   return (
-    <Screen>
-      <Stack.Screen options={{ title: "Edit expense" }} />
+    <Screen top={<EditorHeader title="Edit expense" place={place} />}>
+      <Stack.Screen options={{ title: "Edit expense", headerShown: false }} />
       <Loadable
         loading={query.loading}
         error={query.error}
         hasData={data !== undefined}
         onRetry={query.reload}
       >
-        {data && blocked ? (
-          <>
-            <Notice message={notice} />
-            <Text style={styles.muted}>{blocked}</Text>
-          </>
-        ) : null}
-        {data && !blocked && form && context ? (
-          <ExpenseEditor
-            // A new revision (someone else's edit) starts the editor afresh, so
-            // a split checked against the old one can't be saved over it.
-            key={revisionKey}
-            form={form}
-            setForm={setForm}
-            context={context}
-            nameOf={nameOf}
-            categories={expense ? categoryOptions(data.categories, expense) : data.categories}
-            workspaceId={workspaceId}
-            groupId={groupId}
-            editing
-            saveLabel="Save changes"
-            notice={notice}
-            setNotice={setNotice}
-            onSave={save}
-            onSaveError={saveFailed}
-          />
-        ) : null}
+        <Notice message={notice} />
+        <Text style={styles.muted}>{blocked}</Text>
       </Loadable>
     </Screen>
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   muted: { fontSize: 15, color: colors.muted },
-});
+}));

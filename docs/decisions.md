@@ -213,3 +213,69 @@ Arslan's answer on #155 (option 1): settle first, then cancel-only access.
 - Reuse still ends the whole session family. The person now also gets a mandatory
   `security` notification saying a device was signed out and what to do; it names
   no device or address.
+
+## 2026-12-25: Profile pictures, workspace logos and group images
+
+The specs could not be opened while this was built, so these follow the existing
+upload conventions. They are open to change.
+
+- They use the receipts' upload flow with three more purposes: `avatar`,
+  `workspace_logo` and `group_image`. A profile picture is uploaded in the person's
+  personal workspace, because it belongs to no organization.
+- `PUT` and `DELETE` on `/me/avatar`, `{ws}/logo` and `{ws}/groups/{id}/image` set and
+  remove one. The person, an Owner or Admin, and a group manager may do so.
+- Only one small WEBP (at most 384 pixels) is kept, never the original. Profile and
+  group pictures are cut to the centre square; logos stay whole.
+- `GET /pictures/{id}` sends the bytes and may be cached, as an id never changes its
+  picture. A profile picture is visible to people sharing a workspace or group with its
+  owner, a logo to members, a group image to participants (and through oversight).
+  Anyone else gets the same 404 as for an id that does not exist.
+- A picture nothing uses any more is deleted by the hourly clean-up, at the earliest a
+  day after it was uploaded. Deleting an account removes its picture.
+- Changing a logo or group image is audited; changing a profile picture is not, as it
+  concerns no workspace.
+
+## 2026-12-25: Bank and wallet logos
+
+- The apps carry the logo files themselves, by provider `code`. `logo_key` stays unused.
+- Only logos Wikimedia Commons lists as public domain are included (15 of 21, sources in
+  `admin/public/providers/SOURCES.md`). The other six show their short name until their
+  owners' artwork is cleared.
+
+## 2026-12-25: Guests take a full part in their group
+
+Asked for by Recky. A guest is an external participant: in one group by invitation, no
+member of its workspace.
+
+- Groups of a personal workspace can be shared with guests, as item 13 of 2026-12-21
+  already said. The workspace itself still takes no members. Because every personal
+  workspace is called "Personal", a guest sees "<Owner>'s personal workspace".
+- A guest reads the group's balances, debts and payments, records, confirms, rejects
+  and cancels payments as a member does, previews a split, reads an expense's history,
+  and attaches receipts and payment proof. Leaving still needs a zero balance.
+- A guest still cannot edit or reverse an expense, not even one they added, write off a
+  debt, or read reports, recurring expenses, the member list or anything else of the
+  workspace. `GET /workspaces/{id}` still answers 404 to them.
+- A guest sees payment proof only for payments they made or got: it may show bank
+  details. The payments themselves are the group's, as they are for members.
+- Being a party to an old debt or payment no longer shows it to someone who has left
+  the workspace and come back as a guest of another group, nor do their old uploads.
+- `GET /me/shared-groups` lists the groups the caller is a guest of, across workspaces,
+  with who shared each, its currency and settlement policy, and the caller's own net.
+  Both apps show it on their home screen as "Shared with you", and only when there are
+  any.
+
+## 2026-12-25: The mobile app's new look, and one home across workspaces
+
+Recky approved the design (Home, Group and Add expense, light and dark).
+
+- `GET /me/home` answers the home screen in one call: what the caller owes and is
+  owed, the payments waiting for them to confirm, and every group they are in, as a
+  member or a guest, with their own net. `GET /me/activity` pages what happened in
+  those groups. Each workspace is read in its own transaction as the caller, so
+  row-level security decides what counts, and oversight is never on.
+- Totals are per currency and never added together. As in `/balances/me`, they are
+  netted per person inside a workspace, never between workspaces.
+- The app follows the phone's light or dark setting. Recky picked the Orange colours.
+  Each setting has five (background, text, buttons, "owed to you" and "you owe") in
+  `mobile/src/ui/theme.ts`, and the app works out every other colour from those.

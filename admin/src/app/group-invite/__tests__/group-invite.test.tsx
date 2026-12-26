@@ -71,6 +71,7 @@ describe("GroupInvite", () => {
     render(<GroupInvite />);
     await userEvent.setup().click(await screen.findByRole("button", { name: "Join the group" }));
     expect((await screen.findByRole("status")).textContent).toBe("You've joined Hunza trip in Friends.");
+    expect(screen.getByRole("link", { name: "Open the group" }).getAttribute("href")).toBe("/workspaces/w1/groups/g1");
     expect(window.sessionStorage.getItem(INVITATION_KEY)).toBeNull();
     const accept = fetchMock.mock.calls.find((c) => c[0] === "/api/bff/group-invitations/accept");
     expect(JSON.parse(String((accept![1] as RequestInit).body))).toEqual({ token: "tok_1" });

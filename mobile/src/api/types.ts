@@ -14,6 +14,8 @@ export type Account = {
   display_name: string;
   email_verified_at: string | null;
   last_active_workspace_id: string | null;
+  /** The profile picture, null for none; only the full profile carries it. */
+  avatar_id?: string | null;
   /**
    * Null until the person has finished the first-run welcome. Only the full
    * profile (GET /me) carries it; a sign-in answer leaves it out.

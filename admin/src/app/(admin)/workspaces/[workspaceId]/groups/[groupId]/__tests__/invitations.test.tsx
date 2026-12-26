@@ -153,6 +153,12 @@ describe("group invitations", () => {
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
+  it("invites from a personal workspace too", async () => {
+    stubFetch({ [LIST]: () => Response.json({ data: [], next_cursor: null }) });
+    renderWith(group(), workspace({ type: "personal", role: "owner" }));
+    expect(await screen.findByLabelText("Invite by email")).toBeTruthy();
+  });
+
   it("shows an archived group's invitations read-only", async () => {
     stubFetch({ [LIST]: () => Response.json({ data: INVITATIONS, next_cursor: null }) });
     renderWith(group({ status: "archived" }));
@@ -164,7 +170,6 @@ describe("group invitations", () => {
   it.each([
     ["a participant who doesn't manage the group", group({ is_manager: false }), workspace({ role: "member" }), false],
     ["oversight", group({ is_manager: false }), workspace({ role: "admin" }), true],
-    ["a personal workspace", group(), workspace({ type: "personal", role: "owner" }), false],
     ["a group creator demoted to Viewer", group(), workspace({ role: "viewer" }), false],
   ])("asks nothing for %s", (_, g, ws, oversight) => {
     const calls = stubFetch({});

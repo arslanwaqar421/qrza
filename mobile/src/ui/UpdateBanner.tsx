@@ -1,11 +1,12 @@
 import { useSyncExternalStore } from "react";
-import { Platform, StyleSheet, Text, View } from "react-native";
+import { Platform, Text, View } from "react-native";
 
 import { isUpdateRecommended, subscribeClientUpdate } from "../api/client";
-import { colors, space } from "./theme";
+import { makeStyles, radius, space } from "./theme";
 
 /** Shown once the API has said this build is outdated (X-Client-Update). */
 export function UpdateBanner() {
+  const styles = useStyles();
   const recommended = useSyncExternalStore(
     subscribeClientUpdate,
     isUpdateRecommended,
@@ -23,8 +24,8 @@ export function UpdateBanner() {
   );
 }
 
-const styles = StyleSheet.create({
-  banner: { gap: space.xs, padding: space.md, borderRadius: 8, backgroundColor: colors.surface },
+const useStyles = makeStyles((colors) => ({
+  banner: { gap: space.xs, padding: space.md, borderRadius: radius.md, backgroundColor: colors.surface },
   title: { fontSize: 16, fontWeight: "600", color: colors.text },
   body: { fontSize: 15, color: colors.text },
-});
+}));

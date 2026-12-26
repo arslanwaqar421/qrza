@@ -10,6 +10,7 @@ import { amountPattern } from "@/lib/client/currencies";
 import { useGroup } from "@/lib/client/group";
 import { RECURRING_RULE_LABEL } from "@/lib/client/labels";
 import { trimDecimal } from "@/lib/client/money";
+import { isGuest } from "@/lib/client/permissions";
 import type {
   Category,
   Expense,
@@ -328,7 +329,8 @@ function Fields({
           onChange={(e) => setAmount(e.target.value)}
         />
       </label>
-      {!expense && (
+      {/* Recurring expenses are the workspace's own: a guest is offered none. */}
+      {!expense && !isGuest(workspace) && (
         <label>
           Repeat
           <select name="repeat" value={repeat} onChange={(e) => setRepeat(e.target.value as RecurringRule | "")}>

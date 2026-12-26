@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { messageFor } from "../../../../../api/errors";
 import {
@@ -18,7 +18,7 @@ import { Loadable } from "../../../../../ui/Loadable";
 import { Notice } from "../../../../../ui/Notice";
 import { Row } from "../../../../../ui/Row";
 import { Screen } from "../../../../../ui/Screen";
-import { colors, space } from "../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../ui/theme";
 
 function describe(invitation: Invitation): string {
   const parts = [ROLE_LABELS[invitation.role], INVITATION_STATUS_LABELS[invitation.status]];
@@ -32,6 +32,7 @@ function describe(invitation: Invitation): string {
 }
 
 export default function Invitations() {
+  const styles = useStyles();
   const router = useRouter();
   const { workspaceId = "" } = useLocalSearchParams<{ workspaceId: string }>();
   const load = useCallback(
@@ -141,7 +142,7 @@ export default function Invitations() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   list: { gap: space.xs },
   muted: { fontSize: 15, color: colors.muted },
-});
+}));

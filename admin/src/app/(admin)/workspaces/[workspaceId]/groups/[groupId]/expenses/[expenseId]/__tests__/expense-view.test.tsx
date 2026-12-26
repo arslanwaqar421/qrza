@@ -357,7 +357,7 @@ describe("receipts", () => {
     const user = userEvent.setup({ applyAccept: false });
     await screen.findByRole("button", { name: "Add receipt" });
     await user.upload(screen.getByTestId("receipt-input"), new File(["%PDF"], "r.pdf", { type: "application/pdf" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("Only JPEG, PNG or WEBP pictures can be attached.");
+    expect((await screen.findByRole("alert")).textContent).toBe("Only JPEG, PNG or WEBP pictures can be added.");
     const big = new File(["x"], "big.png", { type: "image/png" });
     Object.defineProperty(big, "size", { value: 10 * 1024 * 1024 + 1 });
     await user.upload(screen.getByTestId("receipt-input"), big);

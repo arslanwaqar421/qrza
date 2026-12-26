@@ -10,7 +10,7 @@ import { localDate } from "@/lib/client/dates";
 import { useGroup, useParticipantNames } from "@/lib/client/group";
 import { isUuid } from "@/lib/client/ids";
 import { formatAmount, trimDecimal } from "@/lib/client/money";
-import { canChangeExpense } from "@/lib/client/permissions";
+import { canChangeExpense, isGuest } from "@/lib/client/permissions";
 import { useAccount } from "@/lib/client/session";
 import type { Expense, ExpenseRevision, ExpenseSplit, SplitMethod } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
@@ -209,6 +209,14 @@ function Changes({ expense, path, onReversed }: { expense: Expense; path: string
   const [noReason, setNoReason] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  if (isGuest(workspace) && group.status === "active" && workspace.status === "active") {
+    if (expense.status !== "active" || expense.created_by.id !== account.id) return null;
+    return (
+      <p className="muted">
+        Guests can&apos;t edit or reverse expenses. Ask someone who manages the group to do it.
+      </p>
+    );
+  }
   if (oversight || group.status !== "active" || !canChangeExpense(workspace, expense, account.id)) return null;
 
   async function reverse(event: FormEvent<HTMLFormElement>) {

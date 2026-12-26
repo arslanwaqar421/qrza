@@ -135,16 +135,35 @@ afterEach(() => {
 const requested = (path: string) =>
   mockSession.authorized.mock.calls.some((call) => call[0] === path);
 
+async function openPeople() {
+  await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+  await fireEvent.press(await screen.findByRole("tab", { name: "People" }));
+}
+
+async function openOptions() {
+  await fireEvent.press(screen.getByRole("button", { name: "Group options" }));
+}
+
 describe("group people and balances", () => {
   it("shows who owes and who gets back, in the group's currency", async () => {
     serve(trip);
-    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
-    expect(await screen.findByText("Gets back PKR 1,500.00")).toBeTruthy();
-    expect(screen.getByText("Owes PKR 1,500.00")).toBeTruthy();
-    expect(screen.getByText("Former participant")).toBeTruthy();
-    expect(screen.getByText("Settled up")).toBeTruthy();
-    expect(screen.getByText("Ayesha (you)")).toBeTruthy();
-    expect(screen.getByText("You")).toBeTruthy();
+    await openPeople();
+    expect(await screen.findByLabelText("You, Manager, get back PKR 1,500")).toBeTruthy();
+    expect(screen.getByLabelText("Sana, Member, owes PKR 1,500")).toBeTruthy();
+    // Someone who left with nothing open has no line.
+    expect(screen.queryByText("Former participant")).toBeNull();
+  });
+
+  it("still shows someone who left with a balance open", async () => {
+    balances = {
+      currency: "PKR",
+      items: [{ user_id: "u9", display_name: null, net: "-20.00" }],
+    };
+    serve(trip);
+    await openPeople();
+    expect(
+      await screen.findByLabelText("Former participant, No longer in the group, owes PKR 20"),
+    ).toBeTruthy();
   });
 
   it("says a balance is unavailable when its amount can't be read", async () => {
@@ -153,32 +172,31 @@ describe("group people and balances", () => {
       items: [{ user_id: "u3", display_name: "Sana", net: "1e3" }],
     };
     serve(trip);
-    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
-    expect(await screen.findByText("Balance unavailable")).toBeTruthy();
-    expect(screen.queryByText("Settled up")).toBeNull();
+    await openPeople();
+    expect(await screen.findByLabelText("Sana, Member, Balance unavailable")).toBeTruthy();
   });
 
   it("doesn't let a manager press their own row", async () => {
     serve(trip);
-    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await openPeople();
     const sana = await screen.findByRole("button", { name: /Sana/ });
     expect(sana.props.accessibilityHint).toBe("Removes them from the group");
-    expect(screen.queryByRole("button", { name: /Ayesha/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^You,/ })).toBeNull();
   });
 
   it("doesn't offer removing an Owner or Admin to a manager who is a workspace Member", async () => {
     roster = withAnotherManager;
     serve(trip, undefined, "member");
-    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await openPeople();
     expect(await screen.findByRole("button", { name: /Sana/ })).toBeTruthy();
-    expect(screen.getByText("Bilal")).toBeTruthy();
+    expect(screen.getByLabelText(/^Bilal, Manager/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Bilal/ })).toBeNull();
   });
 
   it("lets an Owner or Admin remove another manager", async () => {
     roster = withAnotherManager;
     serve(trip, undefined, "owner");
-    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await openPeople();
     expect(await screen.findByRole("button", { name: /Bilal/ })).toBeTruthy();
   });
 
@@ -188,18 +206,18 @@ describe("group people and balances", () => {
       if (path.endsWith("/balances") && fail) throw new ApiError(503, "service_unavailable", null);
       return undefined;
     });
-    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await openPeople();
     expect(await screen.findByText("QRZA is busy right now. Try again shortly.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Group settings" })).toBeTruthy();
+    expect(screen.getByText("Hunza trip")).toBeTruthy();
     fail = false;
     await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByText("Owes PKR 1,500.00")).toBeTruthy();
+    expect(await screen.findByLabelText("Sana, Member, owes PKR 1,500")).toBeTruthy();
   });
 
   it("lets a manager remove someone after confirming", async () => {
     serve(trip, (path, options) => (options.method === "DELETE" ? null : undefined));
     const alert = jest.spyOn(Alert, "alert");
-    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await openPeople();
     await fireEvent.press(await screen.findByRole("button", { name: /Sana/ }));
     await pressDestructive(alert);
     expect(mockSession.authorized).toHaveBeenCalledWith(
@@ -210,16 +228,20 @@ describe("group people and balances", () => {
 
   it("doesn't let non-managers remove or add people", async () => {
     serve({ ...trip, is_manager: false });
-    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
-    expect(await screen.findByText("Owes PKR 1,500.00")).toBeTruthy();
+    await openPeople();
+    expect(await screen.findByLabelText("Sana, Member, owes PKR 1,500")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Sana/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add people" })).toBeNull();
+    await openOptions();
     expect(screen.queryByRole("button", { name: "Add people" })).toBeNull();
     expect(screen.getByRole("button", { name: "Leave group" })).toBeTruthy();
   });
 
   it("doesn't let the only manager leave, and says why", async () => {
     serve(trip);
-    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await openPeople();
+    await screen.findByLabelText(/^Sana/);
+    await openOptions();
     expect(
       await screen.findByText(
         "You're the only manager, so you can't leave yet. Another manager is needed first: add a workspace Owner or Admin to the group.",
@@ -236,7 +258,9 @@ describe("group people and balances", () => {
       return undefined;
     });
     const alert = jest.spyOn(Alert, "alert");
-    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await openPeople();
+    await screen.findByLabelText(/^Bilal/);
+    await openOptions();
     await fireEvent.press(await screen.findByRole("button", { name: "Leave group" }));
     await pressDestructive(alert);
     expect(
@@ -250,7 +274,9 @@ describe("group people and balances", () => {
       path === "/workspaces/w1/groups/g1/leave" && options.method === "POST" ? null : undefined,
     );
     const alert = jest.spyOn(Alert, "alert");
-    await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+    await openPeople();
+    await screen.findByLabelText(/^Bilal/);
+    await openOptions();
     await fireEvent.press(await screen.findByRole("button", { name: "Leave group" }));
     expect(alert.mock.calls[0][1]).toContain("settled or written off first");
     await pressDestructive(alert);

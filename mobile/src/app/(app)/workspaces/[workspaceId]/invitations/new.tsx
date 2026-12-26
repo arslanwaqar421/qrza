@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Platform, Share, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Platform, Share, Text, View } from "react-native";
 
 import { messageFor } from "../../../../../api/errors";
 import {
@@ -14,7 +14,7 @@ import {
   USES_OPTIONS,
 } from "../../../../../api/members";
 import { getWorkspace, ROLE_LABELS } from "../../../../../api/workspaces";
-import { EMAIL_MAX, emailError, normaliseEmail } from "../../../../../auth/validation";
+import { EMAIL_MAX, inviteeEmailError, normaliseEmail } from "../../../../../auth/validation";
 import { useQuery } from "../../../../../data/useQuery";
 import { invitationLink } from "../../../../../links/inviteLink";
 import { Button } from "../../../../../ui/Button";
@@ -23,7 +23,7 @@ import { Loadable } from "../../../../../ui/Loadable";
 import { Notice } from "../../../../../ui/Notice";
 import { Screen } from "../../../../../ui/Screen";
 import { TextField } from "../../../../../ui/TextField";
-import { colors, space } from "../../../../../ui/theme";
+import { makeStyles, radius, space } from "../../../../../ui/theme";
 
 type Kind = "link" | "email";
 type Expiry = (typeof EXPIRY_OPTIONS)[number]["value"];
@@ -33,12 +33,8 @@ const KIND_OPTIONS = [
   { value: "email", label: "One person by email" },
 ] as const;
 
-/** The invitation's own wording for a missing email; the rest is shared. */
-function inviteeEmailError(value: string): string | undefined {
-  return value.trim() ? emailError(value) : "Enter their email address.";
-}
-
 export default function NewInvitation() {
+  const styles = useStyles();
   const router = useRouter();
   const { workspaceId = "" } = useLocalSearchParams<{ workspaceId: string }>();
   const load = useCallback((signal: AbortSignal) => getWorkspace(workspaceId, signal), [workspaceId]);
@@ -219,15 +215,15 @@ export default function NewInvitation() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   title: { fontSize: 22, fontWeight: "700", color: colors.text },
   muted: { fontSize: 15, color: colors.muted },
   codeBox: {
     padding: space.md,
-    borderRadius: 8,
+    borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.surface,
   },
   code: { fontSize: 16, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), color: colors.text },
-});
+}));

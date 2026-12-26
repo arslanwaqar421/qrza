@@ -5,6 +5,7 @@ import { Alert, type AlertButton } from "react-native";
 import { ApiError, NetworkError } from "../src/api/errors";
 import type { SessionState } from "../src/auth/session";
 import { pendingLinks } from "../src/links/pendingLinks";
+import { emptyHome } from "./emptyHome";
 
 const mockSession = (() => {
   let state: SessionState = { status: "signedOut" };
@@ -27,7 +28,7 @@ const mockSession = (() => {
     signIn: jest.fn(async () => {}),
     register: jest.fn(async () => {}),
     signOut: jest.fn(async () => {}),
-    authorized: jest.fn(async () => ({ data: [], next_cursor: null })),
+    authorized: jest.fn(async () => ({ ...emptyHome, data: [], next_cursor: null })),
   };
 })();
 

@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
+from qrza.core.sql import display_name_sql
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +38,9 @@ class SummaryRow:
     version: int
     created_by: uuid.UUID
     created_by_name: str | None
+    payer_id: uuid.UUID | None
+    payer_name: str | None
+    payer_count: int
     my_share: Decimal
     my_paid: Decimal
     created_at: datetime
@@ -112,7 +116,10 @@ _SUMMARY = (
     "SELECT e.id, e.group_id, e.status, sh.title, sh.amount, e.currency, sh.category_id,"  # noqa: S608
     " c.name AS category_name, sh.expense_date, sh.split_method,"
     " e.current_revision_no AS revision_no, e.version, e.created_by,"
-    " u.display_name AS created_by_name,"
+    f" {display_name_sql('u', 'e.created_by', 'e.group_id')} AS created_by_name,"
+    " top.user_id AS payer_id,"
+    f" {display_name_sql('up', 'top.user_id', 'e.group_id')} AS payer_name,"
+    " coalesce(top.payers, 0) AS payer_count,"
     " coalesce((SELECT s.share_amount FROM expense_splits s"
     f"  WHERE s.revision_id = {_CURRENT} AND s.user_id = app.current_user_id()), 0)"
     " AS my_share,"
@@ -122,6 +129,10 @@ _SUMMARY = (
     " e.created_at, e.updated_at, sh.description, sh.id AS shown_revision_id"
     " FROM expenses e"
     f" JOIN LATERAL ({_SHOWN}) sh ON true"
+    # Who paid most of what is shown, and how many people paid.
+    " LEFT JOIN LATERAL (SELECT p.user_id, count(*) OVER () AS payers FROM expense_payers p"
+    "  WHERE p.revision_id = sh.id ORDER BY p.amount DESC, p.user_id LIMIT 1) top ON true"
+    " LEFT JOIN users up ON up.id = top.user_id"
     " LEFT JOIN categories c ON c.id = sh.category_id"
     " LEFT JOIN users u ON u.id = e.created_by"
     " WHERE e.workspace_id = app.current_workspace()"
@@ -174,6 +185,9 @@ def _summary(row: Any) -> SummaryRow:
         version=row.version,
         created_by=row.created_by,
         created_by_name=row.created_by_name,
+        payer_id=row.payer_id,
+        payer_name=row.payer_name,
+        payer_count=row.payer_count,
         my_share=row.my_share,
         my_paid=row.my_paid,
         created_at=row.created_at,
@@ -318,10 +332,12 @@ async def has_settlements(session: AsyncSession, expense_id: uuid.UUID) -> bool:
 async def revisions_of(session: AsyncSession, expense_id: uuid.UUID) -> list[RevisionRow]:
     rows = await session.execute(
         text(
-            "SELECT r.id, r.revision_no, r.kind, r.title, r.description, r.amount, r.currency,"
+            "SELECT r.id, r.revision_no, r.kind, r.title, r.description, r.amount, r.currency,"  # noqa: S608
             " r.category_id, r.expense_date, r.split_method, r.reason, r.created_by,"
-            " u.display_name AS created_by_name, r.created_at"
-            " FROM expense_revisions r LEFT JOIN users u ON u.id = r.created_by"
+            f" {display_name_sql('u', 'r.created_by', 'e.group_id')} AS created_by_name,"
+            " r.created_at"
+            " FROM expense_revisions r JOIN expenses e ON e.id = r.expense_id"
+            " LEFT JOIN users u ON u.id = r.created_by"
             " WHERE r.expense_id = :e ORDER BY r.revision_no"
         ),
         {"e": expense_id},

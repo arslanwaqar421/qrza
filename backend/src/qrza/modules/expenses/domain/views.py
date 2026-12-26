@@ -62,6 +62,8 @@ class ExpenseSummary:
     revision_no: int
     version: int
     created_by: Person
+    paid_by: Person | None  # whoever paid most
+    payer_count: int
     my_share: Money
     my_net: int
     created_at: datetime

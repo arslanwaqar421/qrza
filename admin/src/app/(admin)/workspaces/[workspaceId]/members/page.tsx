@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { Named } from "@/components/picture";
 import { ShowMore } from "@/components/show-more";
 import { useAllPages } from "@/lib/client/all-pages";
 import { api } from "@/lib/client/api";
@@ -83,8 +84,10 @@ export default function MembersPage() {
               return (
                 <tr key={member.id}>
                   <td>
-                    {member.display_name}
-                    {self && <span className="muted"> (you)</span>}
+                    <Named name={member.display_name} id={member.avatar_id} kind="person">
+                      {member.display_name}
+                      {self && <span className="muted"> (you)</span>}
+                    </Named>
                   </td>
                   <td>
                     {roles.length > 0 ? (

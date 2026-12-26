@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { Picture } from "@/components/picture";
 import { ShowMore } from "@/components/show-more";
 import { api } from "@/lib/client/api";
 import { localDateTime } from "@/lib/client/dates";
@@ -157,8 +158,9 @@ function CommentItem({
 
   return (
     <article className="stack">
-      <p>
-        <strong>{author}</strong>{" "}
+      <p className="named">
+        <Picture name={comment.author?.display_name} id={comment.author?.avatar_id} kind="person" />
+        <strong>{author}</strong>
         <span className="muted">
           {localDateTime(comment.created_at)}
           {comment.edited_at && " (edited)"}

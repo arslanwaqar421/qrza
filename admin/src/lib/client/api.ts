@@ -135,6 +135,7 @@ export interface Account {
   /** Only on the full profile (GET /me); sign-in answers leave them out. */
   phone_e164?: string | null;
   locale?: Locale;
+  avatar_id?: string | null;
 }
 
 export type Locale = "en" | "ur";
@@ -372,7 +373,7 @@ export function describeError(error: unknown): string {
     payment_account_deactivated: "This payment account is deactivated, so it can't be changed.",
     payment_account_not_found: "That payment account doesn't exist or you can't see it.",
     payment_account_unavailable: "This payment account can't be shown right now. Try again later.",
-    file_type_not_allowed: "Only JPEG, PNG or WEBP pictures can be attached.",
+    file_type_not_allowed: "Only JPEG, PNG or WEBP pictures can be added.",
     file_too_large: "That file is over 10 MB. Choose a smaller one.",
     file_not_ready: "Still checking the file, try again shortly.",
     attachment_limit_reached: "No more files can be attached here: the limit is reached.",

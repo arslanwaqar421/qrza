@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { messageFor } from "../../../../../api/errors";
 import {
@@ -16,11 +16,13 @@ import { useQuery } from "../../../../../data/useQuery";
 import { Button } from "../../../../../ui/Button";
 import { Loadable } from "../../../../../ui/Loadable";
 import { Notice } from "../../../../../ui/Notice";
+import { Picture } from "../../../../../ui/Picture";
 import { Row } from "../../../../../ui/Row";
 import { Screen } from "../../../../../ui/Screen";
-import { colors, space } from "../../../../../ui/theme";
+import { makeStyles, space } from "../../../../../ui/theme";
 
 export default function Members() {
+  const styles = useStyles();
   const router = useRouter();
   const state = useSession();
   const myId = state.status === "signedIn" ? state.user.id : null;
@@ -94,6 +96,9 @@ export default function Members() {
                 return (
                   <Row
                     key={member.id}
+                    leading={
+                      <Picture name={member.display_name} id={member.avatar_id} kind="person" />
+                    }
                     title={isMe ? `${member.display_name} (you)` : member.display_name}
                     detail={ROLE_LABELS[member.role]}
                     onPress={
@@ -154,8 +159,8 @@ export default function Members() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   list: { gap: space.xs },
   muted: { fontSize: 15, color: colors.muted },
   danger: { marginTop: space.lg },
-});
+}));

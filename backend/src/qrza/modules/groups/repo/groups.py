@@ -19,7 +19,8 @@ from qrza.core.paging import KeyShape, KeyValue, after_key_first_descending, aft
 
 _SELECT = (
     "SELECT g.id, g.name, g.description, g.status, g.created_by, g.archived_at, g.version,"
-    " g.created_at, g.updated_at, app.is_group_manager(g.id) AS is_manager"
+    " g.created_at, g.updated_at, g.image_file_id AS image_id,"
+    " app.is_group_manager(g.id) AS is_manager"
     " FROM groups g"
     " WHERE g.workspace_id = app.current_workspace() AND app.can_access_group(g.id)"
 )
@@ -44,6 +45,7 @@ class GroupRow:
     created_at: datetime
     updated_at: datetime
     is_manager: bool
+    image_id: uuid.UUID | None
 
 
 def _group(row: Any) -> GroupRow:
@@ -58,6 +60,7 @@ def _group(row: Any) -> GroupRow:
         created_at=row.created_at,
         updated_at=row.updated_at,
         is_manager=bool(row.is_manager),
+        image_id=row.image_id,
     )
 
 

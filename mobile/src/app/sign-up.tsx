@@ -1,6 +1,6 @@
 import { Link } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text } from "react-native";
+import { AccessibilityInfo, Text } from "react-native";
 
 import { failedFields, messageFor } from "../api/errors";
 import { session } from "../auth/session";
@@ -18,7 +18,7 @@ import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { Screen } from "../ui/Screen";
 import { TextField } from "../ui/TextField";
-import { colors } from "../ui/theme";
+import { makeStyles } from "../ui/theme";
 
 type Errors = { name?: string; email?: string; password?: string };
 
@@ -30,6 +30,7 @@ const FIELD_WORDS = {
 };
 
 export default function SignUp() {
+  const styles = useStyles();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -121,7 +122,7 @@ export default function SignUp() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   title: { fontSize: 26, fontWeight: "700", color: colors.text },
   link: {
     minHeight: 44,
@@ -131,4 +132,4 @@ const styles = StyleSheet.create({
     textAlign: "center",
     textAlignVertical: "center",
   },
-});
+}));

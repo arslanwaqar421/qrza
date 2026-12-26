@@ -6,7 +6,7 @@ import type { Group } from "./groups";
 import { segment } from "./http";
 import { allPages } from "./paging";
 import type { Participant } from "./participants";
-import type { Workspace } from "./workspaces";
+import type { GroupWorkspace } from "./workspaces";
 
 /** "once" is a scheduled one-off expense: added on its start date, then ended. */
 export type RecurringRule = "once" | "daily" | "weekly" | "monthly" | "yearly";
@@ -109,7 +109,7 @@ export function endRecurring(workspaceId: string, id: string): Promise<void> {
 export function recurringActions(
   item: Pick<RecurringExpense, "status" | "rule" | "created_by">,
   me: string | null,
-  workspace: Pick<Workspace, "status" | "role">,
+  workspace: Pick<GroupWorkspace, "status" | "role">,
   group: Pick<Group, "status">,
   participants: Pick<Participant, "user_id" | "role" | "status">[],
 ): RecurringAction[] {

@@ -1,6 +1,6 @@
 import { Stack } from "expo-router";
 import { useRef, useState } from "react";
-import { AccessibilityInfo, Alert, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Text, View } from "react-native";
 
 import { type Identity, getIdentities, linkGoogle, unlinkGoogle } from "../../api/identities";
 import { ApiError, messageFor, SignedOutError } from "../../api/errors";
@@ -11,7 +11,7 @@ import { ConfirmPassword } from "../../ui/ConfirmPassword";
 import { Loadable } from "../../ui/Loadable";
 import { Notice } from "../../ui/Notice";
 import { Screen } from "../../ui/Screen";
-import { colors, space } from "../../ui/theme";
+import { makeStyles, radius, space } from "../../ui/theme";
 
 const LINK_FAILED = "Linking Google didn't work. Try again.";
 const NOT_AVAILABLE = "Linking Google isn't available in this version of the app.";
@@ -26,6 +26,7 @@ function announce(message: string) {
 
 /** Show whether Google is linked to this account, and link or unlink it. */
 export default function GoogleSignIn() {
+  const styles = useStyles();
   const query = useQuery(getIdentities);
   const [notice, setNotice] = useState<string | null>(null);
   const [needsPassword, setNeedsPassword] = useState<Action | null>(null);
@@ -159,10 +160,10 @@ export default function GoogleSignIn() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   box: { gap: space.md },
-  card: { gap: space.xs, padding: space.md, borderRadius: 8, backgroundColor: colors.surface },
+  card: { gap: space.xs, padding: space.md, borderRadius: radius.md, backgroundColor: colors.surface },
   title: { fontSize: 18, fontWeight: "600", color: colors.text },
   body: { fontSize: 15, color: colors.text },
   muted: { fontSize: 14, color: colors.muted },
-});
+}));

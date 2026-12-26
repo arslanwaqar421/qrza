@@ -25,12 +25,12 @@
     "plugins": [
       ["expo-secure-store", { "faceIDPermission": false }],
       "expo-router",
-      ["expo-notifications", { "color": "#0f766e" }],
+      ["expo-notifications", { "color": "#C2410C" }],
       [
         "expo-image-picker",
         {
-          "cameraPermission": "QRZA uses the camera to photograph receipts and payment proofs.",
-          "photosPermission": "QRZA reads the photos you choose, to add receipts and payment proofs.",
+          "cameraPermission": "QRZA uses the camera to photograph receipts, payment proofs and pictures you add.",
+          "photosPermission": "QRZA reads the photos you choose, to add receipts, payment proofs and pictures.",
           "microphonePermission": false
         }
       ]

@@ -1,9 +1,10 @@
-import { StyleSheet, Text } from "react-native";
+import { Text } from "react-native";
 
-import { colors } from "./theme";
+import { makeStyles } from "./theme";
 
 /** A one-line message above a form, read out by screen readers when it appears. */
 export function Notice({ message }: { message: string | null }) {
+  const styles = useStyles();
   if (!message) return null;
   return (
     <Text style={styles.text} accessibilityRole="alert" accessibilityLiveRegion="polite">
@@ -12,6 +13,6 @@ export function Notice({ message }: { message: string | null }) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   text: { fontSize: 14, color: colors.danger },
-});
+}));

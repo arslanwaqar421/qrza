@@ -32,7 +32,11 @@ async def test_people_list_only_their_own_debts(api: Api, team: Team) -> None:
     assert listed["id"] == debt["id"]
     assert listed["group_id"] == group
     assert listed["expense_title"] == "Groceries"
-    assert listed["debtor"] == {"id": str(team.other.id), "display_name": "Other"}
+    assert listed["debtor"] == {
+        "id": str(team.other.id),
+        "display_name": "Other",
+        "avatar_id": None,
+    }
     assert listed["creditor"]["id"] == str(team.member.id)
     assert listed["original"] == {"amount": "150.00", "currency": "PKR"}
     assert listed["outstanding"] == {"amount": "150.00", "currency": "PKR"}

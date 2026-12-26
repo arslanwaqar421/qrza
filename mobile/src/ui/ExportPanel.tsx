@@ -1,17 +1,18 @@
 import { useEffect } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Text, View } from "react-native";
 
 import { PREPARING_TEXT, STALLED_TEXT } from "../exports/exportText";
 import { type ReportExportTarget, useReportExport } from "../exports/useReportExport";
 import { Button } from "./Button";
 import { Notice } from "./Notice";
-import { colors, space } from "./theme";
+import { makeStyles, space } from "./theme";
 
 /**
  * Export the report shown: a CSV or a PDF, shared from the phone. Put it under
  * a key for the report's period, so a new period starts without the old file.
  */
 export function ExportPanel(target: ReportExportTarget) {
+  const styles = useStyles();
   const { phase, notice, busy, start, checkAgain, retryDownload, shareAgain } =
     useReportExport(target);
 
@@ -75,10 +76,10 @@ export function ExportPanel(target: ReportExportTarget) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   box: { gap: space.xs },
   buttons: { gap: space.xs },
   heading: { fontSize: 18, fontWeight: "600", color: colors.text },
   muted: { fontSize: 13, color: colors.muted },
   status: { fontSize: 15, color: colors.text },
-});
+}));

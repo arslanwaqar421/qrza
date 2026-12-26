@@ -649,6 +649,7 @@ async def test_members_list_names_and_roles_but_no_emails(api: Api, team: Team) 
         "status",
         "joined_at",
         "deactivated",
+        "avatar_id",
     }
     assert team.member.email not in response.text
 
@@ -713,7 +714,7 @@ async def test_the_directory_lists_names_and_roles_for_every_member(
         (str(team.member.id), "member"),
         (str(team.viewer.id), "viewer"),
     }
-    assert set(body["data"][0]) == {"id", "display_name", "role"}
+    assert set(body["data"][0]) == {"id", "display_name", "role", "avatar_id"}
     refused = await api.call("GET", f"{path}?q=%00", team.viewer)
     assert (refused.status_code, refused.json()["code"]) == (422, "validation_failed")
     assert team.member.email not in response.text

@@ -84,7 +84,11 @@ def _response(found: Comment) -> CommentResponse:
         author=(
             None
             if found.author_id is None
-            else AuthorResponse(id=found.author_id, display_name=found.author_name)
+            else AuthorResponse(
+                id=found.author_id,
+                display_name=found.author_name,
+                avatar_id=found.author_avatar_id,
+            )
         ),
         body=found.body,
         deleted=found.deleted,
