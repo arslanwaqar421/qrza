@@ -3,9 +3,21 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { Loading } from "@/components/loading";
 import { Pager, usePageTrail } from "@/components/pager";
+import { Picture } from "@/components/picture";
+import { When } from "@/components/when";
 import { useAllPages } from "@/lib/client/all-pages";
-import { actionLabel, actorName, AUDIT_ACTIONS, auditQuery, localDateTime, NO_FILTERS, type AuditFilters } from "@/lib/client/audit";
+import {
+  actionLabel,
+  actorName,
+  AUDIT_ACTIONS,
+  auditQuery,
+  fieldChanges,
+  localDateTime,
+  NO_FILTERS,
+  type AuditFilters,
+} from "@/lib/client/audit";
 import { canReadAuditLog } from "@/lib/client/permissions";
 import type { AuditEvent, CursorPage, Group, Member } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
@@ -37,6 +49,7 @@ function AuditLog() {
 
   return (
     <section className="stack">
+      <h1>Audit log</h1>
       <p className="muted">
         Changes in this workspace and in the groups you take part in, newest first. Other groups&apos; events show in
         their Activity tab, read through oversight. Account numbers, tokens and email addresses are masked.
@@ -46,7 +59,7 @@ function AuditLog() {
         groups={groups.state === "ready" ? groups.data : []}
         onApply={apply}
       />
-      {load.state === "loading" && <p className="muted">Loading…</p>}
+      {load.state === "loading" && <Loading />}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" &&
         (load.data.data.length === 0 ? (
@@ -54,14 +67,8 @@ function AuditLog() {
         ) : (
           <ol className="list" aria-label="Audit events">
             {load.data.data.map((event) => (
-              <li key={event.id} className="stack">
-                <span>{event.summary}</span>
-                <span className="muted">
-                  {actorName(event)} · <time dateTime={event.created_at}>{localDateTime(event.created_at)}</time> ·{" "}
-                  <code>{event.action}</code>
-                  {event.group_id !== null && ` · ${groupNames.get(event.group_id) ?? "a group"}`}
-                </span>
-                {(event.before !== null || event.after !== null) && <Change event={event} />}
+              <li key={event.id} className="event">
+                <Event event={event} group={event.group_id && (groupNames.get(event.group_id) ?? "a group")} />
               </li>
             ))}
           </ol>
@@ -71,29 +78,52 @@ function AuditLog() {
   );
 }
 
-/** What changed, as the API recorded it (already masked). React escapes it as text. */
-function Change({ event }: { event: AuditEvent }) {
+/** One event: what happened, who did it and when. It opens to what changed, as the API recorded it (already masked). */
+function Event({ event, group }: { event: AuditEvent; group: string | null }) {
+  const changes = fieldChanges(event);
   return (
     <details>
-      <summary>What changed</summary>
-      <dl className="facts">
-        {event.before !== null && (
-          <>
-            <dt>Before</dt>
-            <dd>
-              <pre>{JSON.stringify(event.before, null, 2)}</pre>
-            </dd>
-          </>
+      <summary className="line">
+        <Picture name={actorName(event)} id={null} kind="person" size={2.4} />
+        <span className="grow">
+          <span>{event.summary}</span>
+          <span className="sub">
+            {actorName(event)}
+            {group && ` in ${group}`}, <When at={event.created_at} />
+          </span>
+        </span>
+      </summary>
+      <div className="stack">
+        <dl className="facts">
+          <dt>Action</dt>
+          <dd>{actionLabel(event.action)}</dd>
+          <dt>When</dt>
+          <dd>{localDateTime(event.created_at)}</dd>
+        </dl>
+        {changes.length > 0 && (
+          <div className="scroll">
+            <table className="small">
+              <caption>What changed</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Detail</th>
+                  <th scope="col">Before</th>
+                  <th scope="col">After</th>
+                </tr>
+              </thead>
+              <tbody>
+                {changes.map((change) => (
+                  <tr key={change.field}>
+                    <th scope="row">{change.field}</th>
+                    <td>{change.before}</td>
+                    <td>{change.after}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
-        {event.after !== null && (
-          <>
-            <dt>After</dt>
-            <dd>
-              <pre>{JSON.stringify(event.after, null, 2)}</pre>
-            </dd>
-          </>
-        )}
-      </dl>
+      </div>
     </details>
   );
 }
@@ -134,61 +164,64 @@ function FilterForm({
   }
 
   return (
-    <form onSubmit={submit} onReset={clear} className="stack card" aria-label="Filter audit log">
-      <div className="row">
-        <label>
-          Who
-          <select name="actor_id" defaultValue="">
-            <option value="">Anyone</option>
-            {members.map((member) => (
-              <option key={member.id} value={member.id}>
-                {member.display_name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          What
-          <select name="action" defaultValue="">
-            <option value="">Any action</option>
-            {AUDIT_ACTIONS.map((action) => (
-              <option key={action} value={action}>
-                {actionLabel(action)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Group
-          <select name="group_id" defaultValue="">
-            <option value="">Any</option>
-            {groups.map((group) => (
-              <option key={group.id} value={group.id}>
-                {group.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          From
-          <input type="date" name="from" />
-        </label>
-        <label>
-          To
-          <input type="date" name="to" />
-        </label>
-      </div>
-      {error && (
-        <p role="alert" className="fail">
-          {error}
-        </p>
-      )}
-      <div className="row">
-        <button type="submit">Apply filters</button>
-        <button type="reset" className="secondary">
-          Clear
-        </button>
-      </div>
-    </form>
+    <details>
+      <summary>Filter</summary>
+      <form onSubmit={submit} onReset={clear} className="stack card" aria-label="Filter audit log">
+        <div className="row">
+          <label>
+            Who
+            <select name="actor_id" defaultValue="">
+              <option value="">Anyone</option>
+              {members.map((member) => (
+                <option key={member.id} value={member.id}>
+                  {member.display_name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            What
+            <select name="action" defaultValue="">
+              <option value="">Any action</option>
+              {AUDIT_ACTIONS.map((action) => (
+                <option key={action} value={action}>
+                  {actionLabel(action)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Group
+            <select name="group_id" defaultValue="">
+              <option value="">Any</option>
+              {groups.map((group) => (
+                <option key={group.id} value={group.id}>
+                  {group.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            From
+            <input type="date" name="from" />
+          </label>
+          <label>
+            To
+            <input type="date" name="to" />
+          </label>
+        </div>
+        {error && (
+          <p role="alert" className="fail">
+            {error}
+          </p>
+        )}
+        <div className="row">
+          <button type="submit">Apply filters</button>
+          <button type="reset" className="secondary">
+            Clear
+          </button>
+        </div>
+      </form>
+    </details>
   );
 }

@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { actorName, auditQuery, NO_FILTERS, startOfLocalDay } from "../audit";
+import {
+  actorName,
+  auditQuery,
+  fieldChanges,
+  NO_FILTERS,
+  startOfLocalDay,
+} from "../audit";
 
 const ID = "6f1c2b9e-1d4a-4c39-9d8e-2a6b5c4d3e21";
 
@@ -33,5 +39,21 @@ describe("audit helpers", () => {
       auditQuery({ actor_id: "x&y", action: "DROP TABLE", group_id: "../", from: "x", to: "y" }, null),
     );
     expect([...junk.keys()]).toEqual(["limit"]);
+  });
+});
+
+describe("fieldChanges", () => {
+  it("names the fields that changed, in plain words", () => {
+    expect(
+      fieldChanges({
+        before: { role: "member", name: "Same", oversight_enabled: false, tags: ["a"] },
+        after: { role: "admin", name: "Same", oversight_enabled: true, tags: ["a"], description: "New" },
+      }),
+    ).toEqual([
+      { field: "Role", before: "member", after: "admin" },
+      { field: "Oversight enabled", before: "No", after: "Yes" },
+      { field: "Description", before: "None", after: "New" },
+    ]);
+    expect(fieldChanges({ before: null, after: null })).toEqual([]);
   });
 });

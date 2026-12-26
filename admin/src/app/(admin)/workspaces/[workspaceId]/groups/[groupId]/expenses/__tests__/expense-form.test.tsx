@@ -86,7 +86,7 @@ function wrap(children: ReactNode) {
 }
 
 async function fillBasics(user: ReturnType<typeof userEvent.setup>, amount = "3000") {
-  await user.type(await screen.findByLabelText("Title"), "Dinner");
+  await user.type(await screen.findByLabelText("What was it for?"), "Dinner");
   await user.type(screen.getByLabelText("Amount (PKR)"), amount);
   await user.selectOptions(screen.getByLabelText("Category"), "c1");
 }
@@ -111,6 +111,32 @@ describe("expense form", () => {
       payers: [{ user_id: "me", amount: "3000" }],
       split: { method: "equal", participants: [{ user_id: "me" }, { user_id: "u2" }] },
     });
+  });
+
+  it("hands the expense back instead of opening its page when it was added in a dialog", async () => {
+    push.mockClear();
+    routes();
+    const onAdded = vi.fn();
+    render(wrap(<ExpenseForm userId="me" onAdded={onAdded} />));
+    const user = userEvent.setup();
+    await fillBasics(user);
+    await user.click(screen.getByRole("button", { name: "Add expense" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith(SAVED));
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it("folds the options most people leave alone, and unfolds them for a field the browser refuses", async () => {
+    const calls = routes();
+    render(wrap(<ExpenseForm userId="me" />));
+    const user = userEvent.setup();
+    await fillBasics(user);
+    const more = document.querySelector("details")!;
+    expect(more.open).toBe(false);
+    expect(more.querySelector("summary")?.textContent).toMatch(/2 people.*More\s+options/);
+    await user.clear(screen.getByLabelText("Date"));
+    await user.click(screen.getByRole("button", { name: "Add expense" }));
+    expect(more.open).toBe(true);
+    expect(calls.some((c) => c.key.startsWith("POST"))).toBe(false);
   });
 
   it("takes no decimals in a JPY amount", async () => {
@@ -187,7 +213,7 @@ describe("expense form", () => {
     await user.type(screen.getByLabelText("Payer 2 paid"), "1000");
     await user.click(screen.getByRole("button", { name: "Add expense" }));
     await waitFor(() => expect(push).toHaveBeenCalled());
-    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("What was it for?") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Amount (PKR)") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Category") as HTMLSelectElement).value).toBe("");
     expect(screen.queryByLabelText("Payer 2")).toBeNull();
@@ -205,7 +231,7 @@ describe("expense form", () => {
     await user.click(screen.getByRole("button", { name: "Add expense" }));
     expect((await screen.findByRole("alert")).textContent).toBe("the payers must add up to the amount");
     expect(push).not.toHaveBeenCalled();
-    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Dinner");
+    expect((screen.getByLabelText("What was it for?") as HTMLInputElement).value).toBe("Dinner");
     expect((screen.getByRole("button", { name: "Add expense" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
@@ -324,14 +350,14 @@ describe("expense form", () => {
       end_date: "2027-06-01",
     });
     expect((screen.getByLabelText("Repeat") as HTMLSelectElement).value).toBe("");
-    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("What was it for?") as HTMLInputElement).value).toBe("");
     expect(screen.queryByLabelText("Every")).toBeNull();
   });
 
   it("shows no Repeat field when editing an expense", async () => {
     routes();
     render(wrap(<ExpenseForm userId="me" expense={edited()} />));
-    await screen.findByLabelText("Title");
+    await screen.findByLabelText("What was it for?");
     expect(screen.queryByLabelText("Repeat")).toBeNull();
   });
 });

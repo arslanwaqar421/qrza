@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
 import { group, GROUP_ID } from "@/lib/client/__tests__/group-fixture";
+import { dialogs } from "@/lib/client/dialogs";
 import { GroupContext } from "@/lib/client/group";
 import type { DirectoryEntry, Group, Participant, Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
@@ -50,13 +51,12 @@ function wrap(children: ReactNode, g: Group = group(), oversight = false, ws: Wo
 
 describe("participants", () => {
   it("adds a workspace member who isn't in the group yet", async () => {
-    const onChanged = vi.fn();
     const calls = stubFetch({
       [PARTICIPANTS]: () => Response.json({ data: PEOPLE, next_cursor: null }),
       [MEMBER_LIST]: () => Response.json({ data: MEMBERS, next_cursor: null }),
       [`POST ${BASE}/participants`]: () => Response.json(PEOPLE[1], { status: 201 }),
     });
-    render(wrap(<Participants onChanged={onChanged} />));
+    render(wrap(<Participants />));
     await screen.findByText("Sana");
     expect(screen.queryByText("Old")).toBeNull();
     const form = await screen.findByRole("form", { name: "Add participant" });
@@ -65,7 +65,7 @@ describe("participants", () => {
     const user = userEvent.setup();
     await user.selectOptions(within(form).getByRole("combobox"), "u3");
     await user.click(within(form).getByRole("button", { name: "Add" }));
-    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    await waitFor(() => expect(calls.filter((c) => c.key === PARTICIPANTS)).toHaveLength(2));
     expect(calls.find((c) => c.key === `POST ${BASE}/participants`)?.body).toEqual({ user_id: "u3" });
   });
 
@@ -77,7 +77,7 @@ describe("participants", () => {
         Response.json({ data: [{ id: "u9", display_name: "Zara", role: "viewer" }, MEMBERS[1]], next_cursor: null }),
       [`POST ${BASE}/participants`]: () => Response.json(PEOPLE[1], { status: 201 }),
     });
-    render(wrap(<Participants onChanged={vi.fn()} />));
+    render(wrap(<Participants />));
     await screen.findByRole("form", { name: "Add participant" });
     const user = userEvent.setup();
     await user.type(screen.getByRole("searchbox", { name: "Find a member" }), "zara");
@@ -94,7 +94,7 @@ describe("participants", () => {
       [PARTICIPANTS]: () => Response.json({ data: PEOPLE, next_cursor: null }),
       [MEMBER_LIST]: () => Response.json({ data: MEMBERS.slice(0, 2), next_cursor: null }),
     });
-    render(wrap(<Participants onChanged={vi.fn()} />));
+    render(wrap(<Participants />));
     expect(await screen.findByText("Everyone in the workspace is already in this group.")).toBeTruthy();
     expect(screen.queryByRole("search")).toBeNull();
   });
@@ -103,15 +103,14 @@ describe("participants", () => {
     stubFetch({
       [`GET ${BASE}/participants?oversight=true&limit=100`]: () => Response.json({ data: PEOPLE, next_cursor: null }),
     });
-    render(wrap(<Participants onChanged={vi.fn()} />, group(), true));
+    render(wrap(<Participants />, group(), true));
     await screen.findByText("Sana");
-    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Leave group" })).toBeNull();
   });
 
   it("leaves the group and goes back to the list, only after the API agrees", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    const onChanged = vi.fn();
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     let refuse = true;
     stubFetch({
       [PARTICIPANTS]: () =>
@@ -119,7 +118,7 @@ describe("participants", () => {
       [`POST ${BASE}/leave`]: () =>
         refuse ? Response.json({ code: "group_has_debts" }, { status: 409 }) : new Response(null, { status: 204 }),
     });
-    render(wrap(<Participants onChanged={onChanged} />, group({ is_manager: false })));
+    render(wrap(<Participants />, group({ is_manager: false })));
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Leave group" }));
     expect(await screen.findByRole("alert")).toBeTruthy();
@@ -127,7 +126,6 @@ describe("participants", () => {
     refuse = false;
     await user.click(screen.getByRole("button", { name: "Leave group" }));
     await waitFor(() => expect(replace).toHaveBeenCalledWith(`/workspaces/${WORKSPACE_ID}/groups`));
-    expect(onChanged).not.toHaveBeenCalled();
   });
 
   it("does not offer the last manager to leave", async () => {
@@ -135,7 +133,7 @@ describe("participants", () => {
       [PARTICIPANTS]: () => Response.json({ data: PEOPLE, next_cursor: null }),
       [MEMBER_LIST]: () => Response.json({ data: MEMBERS, next_cursor: null }),
     });
-    render(wrap(<Participants onChanged={vi.fn()} />));
+    render(wrap(<Participants />));
     await screen.findByText("Sana");
     expect(screen.queryByRole("button", { name: "Leave group" })).toBeNull();
   });
@@ -157,11 +155,11 @@ describe("participants", () => {
           next_cursor: null,
         }),
     });
-    render(wrap(<Participants onChanged={vi.fn()} />, group(), false, workspace({ role: "member" })));
+    render(wrap(<Participants />, group(), false, workspace({ role: "member" })));
     await screen.findByText("Bilal");
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(1));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /^Remove/ })).toHaveLength(1));
     const bilal = screen.getByText("Bilal").closest("li");
-    expect(bilal && within(bilal).getByRole("button", { name: "Remove" })).toBeTruthy();
+    expect(bilal && within(bilal).getByRole("button", { name: /^Remove/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Leave group" })).toBeTruthy();
   });
 
@@ -174,7 +172,7 @@ describe("participants", () => {
           next_cursor: null,
         }),
     });
-    render(wrap(<Participants onChanged={vi.fn()} />, group({ is_manager: false })));
+    render(wrap(<Participants />, group({ is_manager: false })));
     await userEvent.setup().click(await screen.findByRole("button", { name: "Show more" }));
     expect(await screen.findByText("Bilal")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
@@ -195,8 +193,11 @@ describe("balances", () => {
         }),
     });
     render(wrap(<Balances round={0} />));
-    expect(await screen.findByText("is owed PKR 1,500.00")).toBeTruthy();
-    expect(screen.getByText("owes PKR 1,500.00")).toBeTruthy();
+    const rows = await screen.findAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringMatching(/Arslan.*is owed PKR 1,500\.00$/),
+      expect.stringMatching(/Sana.*owes PKR 1,500\.00$/),
+    ]);
     expect(screen.queryByText("Bilal")).toBeNull();
   });
 

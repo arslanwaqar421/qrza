@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
 import { group, GROUP_ID } from "@/lib/client/__tests__/group-fixture";
+import { dialogs } from "@/lib/client/dialogs";
 import { GroupContext } from "@/lib/client/group";
 import type { Group, RecurringExpense, Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
@@ -80,7 +81,7 @@ function show({
 }
 
 async function row(title: string) {
-  return (await screen.findByText(title)).closest("tr") as HTMLTableRowElement;
+  return (await screen.findByText(title)).closest("li") as HTMLElement;
 }
 
 /** The row's action names: the Edit link and the buttons. */
@@ -98,7 +99,7 @@ describe("recurring expenses list", () => {
     ]);
     show();
     const rent = await row("Rent");
-    for (const text of ["PKR 3,000", "Every month", "2027-01-01", "Ends on 2027-12-01", "Skipping 2027-02-01", "Active"]) {
+    for (const text of ["PKR 3,000", "Every month", "2027-01-01", "Ends on 2027-12-01", "Skipping 2027-02-01"]) {
       expect(rent.textContent).toContain(text);
     }
     await waitFor(() => expect(rent.textContent).toContain("Arslan"));
@@ -178,7 +179,7 @@ describe("recurring expenses list", () => {
     ["Skip next", "skip", {}, { date: "2027-01-01" }],
     ["Delete", "", {}, undefined],
   ])("%s calls the API and reads the list again", async (button, path, overrides, body) => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "confirm").mockResolvedValue(true);
     const key = path ? `POST ${API}/recurring-expenses/r1/${path}` : `DELETE ${API}/recurring-expenses/r1`;
     const calls = routes([item("r1", "Rent", overrides)], {
       [key]: () => (path ? Response.json(item("r1", "Rent")) : new Response(null, { status: 204 })),
@@ -191,7 +192,7 @@ describe("recurring expenses list", () => {
   });
 
   it("asks before skipping, deleting or resuming a passed one-off, and does nothing when refused", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const confirm = vi.spyOn(dialogs, "confirm").mockResolvedValue(false);
     const calls = routes([
       item("r1", "Rent"),
       item("r2", "Deposit", { rule: "once", status: "paused", start_date: "2020-01-01" }),
@@ -199,11 +200,11 @@ describe("recurring expenses list", () => {
     show();
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Skip next" }));
-    expect(confirm).toHaveBeenLastCalledWith("Skip Rent on 2027-01-01?");
+    expect(confirm).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Skip 2027-01-01?" }));
     await user.click(within(await row("Deposit")).getByRole("button", { name: "Resume" }));
-    expect(confirm.mock.lastCall?.[0]).toContain("resuming ends it without adding it");
+    expect(confirm.mock.lastCall?.[0].text).toContain("Resuming ends Deposit without adding it");
     await user.click(within(await row("Rent")).getByRole("button", { name: "Delete" }));
-    expect(confirm.mock.lastCall?.[0]).toContain("Those already added stay.");
+    expect(confirm.mock.lastCall?.[0].text).toContain("Those already added stay.");
     expect(calls.filter((c) => !c.key.startsWith("GET"))).toEqual([]);
   });
 

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
+import { Loading } from "@/components/loading";
 import { ApiError, describeError, publicCall } from "@/lib/client/api";
 import { takeFragmentToken } from "@/lib/client/fragment";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/client/passwords";
@@ -45,16 +46,16 @@ export function ResetPasswordForm() {
     }
   }
 
-  if (state.kind === "reading") return <p className="muted">Loading…</p>;
+  if (state.kind === "reading") return <Loading />;
   if (state.kind === "done") {
     return (
       <>
         <p role="status" className="ok">
           Your password is changed. You&apos;ve been signed out everywhere.
         </p>
-        <p>
-          <Link href="/sign-in">Sign in with your new password</Link>
-        </p>
+        <Link className="button" href="/sign-in">
+          Sign in with your new password
+        </Link>
       </>
     );
   }
@@ -64,9 +65,9 @@ export function ResetPasswordForm() {
         <p role="alert" className="fail">
           {error ?? "This link is incomplete. Open the link from your email again."}
         </p>
-        <p>
-          <Link href="/forgot-password">Ask for a new link</Link>
-        </p>
+        <Link className="button" href="/forgot-password">
+          Ask for a new link
+        </Link>
       </>
     );
   }

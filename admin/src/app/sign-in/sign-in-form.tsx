@@ -141,12 +141,13 @@ export function SignInForm({ google = false }: { google?: boolean }) {
         </button>
       </form>
       {google && (
-        <p>
-          {/* A full page load: the server sends the browser on to Google. */}
-          <a href={next === "/" ? "/api/session/google" : `/api/session/google?next=${encodeURIComponent(next)}`}>
-            Continue with Google
-          </a>
-        </p>
+        // A full page load: the server sends the browser on to Google.
+        <a
+          className="button quiet"
+          href={next === "/" ? "/api/session/google" : `/api/session/google?next=${encodeURIComponent(next)}`}
+        >
+          Continue with Google
+        </a>
       )}
       <p>
         <Link href="/forgot-password">Forgot your password?</Link>

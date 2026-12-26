@@ -2,6 +2,8 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
+import { PageLoading } from "@/components/loading";
+
 import { currentUser, safeNextPath, setSignedOutHandler, type Account } from "./api";
 import { leaveTo } from "./leave";
 
@@ -64,12 +66,25 @@ export function SessionGate({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  if (state.kind === "loading") return <p className="muted">Loading…</p>;
+  if (state.kind === "loading") {
+    return (
+      <div className="app">
+        <div className="side" />
+        <main className="main">
+          <div className="page">
+            <PageLoading />
+          </div>
+        </main>
+      </div>
+    );
+  }
   if (state.kind === "failed") {
     return (
-      <p role="alert" className="fail">
-        The QRZA API can&apos;t be reached right now. Reload the page to try again.
-      </p>
+      <main className="narrow">
+        <p role="alert" className="fail">
+          The QRZA API can&apos;t be reached right now. Reload the page to try again.
+        </p>
+      </main>
     );
   }
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

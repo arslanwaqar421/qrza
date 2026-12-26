@@ -48,3 +48,8 @@ export function fromMinor(minor: bigint, exponent: number): string {
   const digits = abs.padStart(exponent + 1, "0");
   return `${sign}${digits.slice(0, -exponent)}.${digits.slice(-exponent)}`;
 }
+
+/** An amount for reading at a glance: "11550.00" is "11,550", "250.50" stays "250.50". */
+export function tidyAmount(decimal: string): string {
+  return formatAmount(decimal)?.text.replace(/\.0+$/, "") ?? "?";
+}

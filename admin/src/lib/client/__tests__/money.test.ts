@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatAmount, fromMinor, toMinor, trimDecimal } from "../money";
+import { formatAmount, fromMinor, tidyAmount, toMinor, trimDecimal } from "../money";
 
 describe("formatAmount", () => {
   it.each([
@@ -69,5 +69,18 @@ describe("toMinor and fromMinor", () => {
     ["0", 0, "0"],
   ] as const)("%s back to %s places", (minor, exponent, text) => {
     expect(fromMinor(BigInt(minor), exponent)).toBe(text);
+  });
+});
+
+describe("tidyAmount", () => {
+  it.each([
+    ["11550.00", "11,550"],
+    ["250.50", "250.50"],
+    ["100", "100"],
+    ["0.00", "0"],
+    ["9999999999999999.99", "9,999,999,999,999,999.99"],
+    ["1.5e3", "?"],
+  ])("%s reads %s", (decimal, text) => {
+    expect(tidyAmount(decimal)).toBe(text);
   });
 });

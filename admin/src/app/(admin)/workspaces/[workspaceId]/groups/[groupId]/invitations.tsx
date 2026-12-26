@@ -3,8 +3,10 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { Loading } from "@/components/loading";
 import { ShowMore } from "@/components/show-more";
 import { api, ApiError } from "@/lib/client/api";
+import { dialogs } from "@/lib/client/dialogs";
 import { useCanManageGroup, useGroup } from "@/lib/client/group";
 import { canInviteToGroup, seesGroupInvitations } from "@/lib/client/permissions";
 import type { GroupInvitation } from "@/lib/client/types";
@@ -50,7 +52,13 @@ export function GroupInvitations() {
   if (!shown) return null;
 
   async function revoke(invitation: GroupInvitation) {
-    if (!window.confirm(`Revoke the invitation for ${invitation.email}?`)) return;
+    const sure = await dialogs.confirm({
+      title: "Take back the invitation?",
+      text: `The link sent to ${invitation.email} stops working.`,
+      action: "Revoke",
+      stop: true,
+    });
+    if (!sure) return;
     setError(null);
     setSent(null);
     try {
@@ -64,7 +72,7 @@ export function GroupInvitations() {
 
   return (
     <section className="stack">
-      <h3>People from outside the workspace</h3>
+      <h2>People from outside the workspace</h2>
       {invite && (
         <InviteForm
           url={base}
@@ -78,40 +86,42 @@ export function GroupInvitations() {
       )}
       {sent !== null && <p className="ok">Invitation sent to {sent}.</p>}
       {error !== null && <ErrorText error={error} />}
-      {load.state === "loading" && <p className="muted">Loading…</p>}
+      {load.state === "loading" && <Loading />}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" &&
         (items.length === 0 ? (
           <p className="muted">No one from outside the workspace has been invited.</p>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>Email</th>
-                <th>Status</th>
-                <th>Expires</th>
-                <th>
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((invitation) => (
-                <tr key={invitation.id}>
-                  <td>{invitation.email}</td>
-                  <td>{STATUS_LABEL[invitation.status]}</td>
-                  <td>{expiresLabel(invitation)}</td>
-                  <td>
-                    {invite && invitation.status === "pending" && (
-                      <button type="button" className="secondary" onClick={() => revoke(invitation)}>
-                        Revoke
-                      </button>
-                    )}
-                  </td>
+          <div className="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Email</th>
+                  <th>Status</th>
+                  <th>Expires</th>
+                  <th>
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {items.map((invitation) => (
+                  <tr key={invitation.id}>
+                    <td>{invitation.email}</td>
+                    <td>{STATUS_LABEL[invitation.status]}</td>
+                    <td>{expiresLabel(invitation)}</td>
+                    <td>
+                      {invite && invitation.status === "pending" && (
+                        <button type="button" className="link" onClick={() => revoke(invitation)}>
+                          Revoke
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         ))}
       <ShowMore list={list} />
     </section>

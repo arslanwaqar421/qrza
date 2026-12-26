@@ -10,8 +10,11 @@ export const metadata: Metadata = { title: "Sign in · QRZA Admin" };
 export default function SignInPage() {
   return (
     <main className="narrow">
-      <h1>QRZA Admin</h1>
-      <p className="muted">Sign in with your QRZA account.</p>
+      <span className="mark big" aria-hidden="true">
+        Q
+      </span>
+      <h1>Sign in to QRZA</h1>
+      <p className="muted">Split costs with your people and see who owes whom.</p>
       <Suspense>
         <SignInForm google={googleSignInEnabled()} />
       </Suspense>

@@ -5,6 +5,9 @@ import { useParams, useSearchParams } from "next/navigation";
 import { useState } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { PageLoading } from "@/components/loading";
+import { BackLink } from "@/components/page-head";
+import { Hero } from "@/components/totals";
 import { api } from "@/lib/client/api";
 import { localDate } from "@/lib/client/dates";
 import { isUuid } from "@/lib/client/ids";
@@ -41,7 +44,7 @@ export function DebtView() {
   );
 
   if (!valid) return <p className="fail">That debt doesn&apos;t exist.</p>;
-  if (load.state === "loading") return <p className="muted">Loading…</p>;
+  if (load.state === "loading") return <PageLoading />;
   if (load.state === "failed") return <ErrorText error={load.error} />;
 
   const debt = load.data;
@@ -69,20 +72,17 @@ export function DebtView() {
 
   return (
     <section className="stack">
-      <p>
-        {isGuest(workspace) ? (
-          <Link href={`/workspaces/${workspace.id}/groups/${debt.group_id}`}>Back to the group</Link>
-        ) : (
-          <Link href={`/workspaces/${workspace.id}/debts`}>All your debts</Link>
-        )}
-      </p>
-      <h2>
+      {isGuest(workspace) ? (
+        <BackLink href={`/workspaces/${workspace.id}/groups/${debt.group_id}`}>Back to the group</BackLink>
+      ) : (
+        <BackLink href={`/workspaces/${workspace.id}/debts`}>All your debts</BackLink>
+      )}
+      <h1>
         {name(debt.debtor)} {debt.debtor.id === account.id ? "owe" : "owes"} {whom(debt.creditor)}
-      </h2>
+      </h1>
+      <Hero currency={debt.outstanding.currency} amount={debt.outstanding.amount} />
       {oversight && <p className="muted">You&apos;re viewing this debt as a workspace admin. It is read-only here.</p>}
       <dl className="facts">
-        <dt>Still owed</dt>
-        <dd>{moneyText(debt.outstanding)}</dd>
         <dt>Debt</dt>
         <dd>
           {moneyText(debt.current)}
@@ -108,55 +108,59 @@ export function DebtView() {
         )}
       </dl>
 
-      <h3>Ledger</h3>
-      <table>
-        <thead>
-          <tr>
-            <th>Date</th>
-            <th>Entry</th>
-            <th>Change</th>
-            <th>Still owed after</th>
-          </tr>
-        </thead>
-        <tbody>
-          {debt.entries.map((entry, index) => (
-            <tr key={`${entry.created_at}:${index}`}>
-              <td>{localDate(entry.created_at)}</td>
-              <td>
-                {LEDGER_ENTRY_LABEL[entry.entry_type] ?? entry.entry_type}
-                <span className="muted"> by {actor(entry.actor_id)}</span>
-              </td>
-              <td>{amount(entry.amount)}</td>
-              <td>{amount(entry.outstanding_after)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-
-      <h3>Payments</h3>
-      {debt.settlements.length === 0 ? (
-        <p className="muted">No payments recorded against this debt.</p>
-      ) : (
+      <h2>Ledger</h2>
+      <div className="scroll">
         <table>
           <thead>
             <tr>
               <th>Date</th>
-              <th>Amount</th>
-              <th>Method</th>
-              <th>Status</th>
+              <th>Entry</th>
+              <th className="number">Change</th>
+              <th className="number">Still owed after</th>
             </tr>
           </thead>
           <tbody>
-            {debt.settlements.map((s) => (
-              <tr key={s.id}>
-                <td>{localDate(s.created_at)}</td>
-                <td>{amount(s.amount)}</td>
-                <td>{SETTLEMENT_METHOD_LABEL[s.method as SettlementMethod] ?? "Other"}</td>
-                <td>{SETTLEMENT_STATUS_LABEL[s.status as SettlementStatus] ?? s.status}</td>
+            {debt.entries.map((entry, index) => (
+              <tr key={`${entry.created_at}:${index}`}>
+                <td>{localDate(entry.created_at)}</td>
+                <td>
+                  {LEDGER_ENTRY_LABEL[entry.entry_type] ?? entry.entry_type}
+                  <span className="muted"> by {actor(entry.actor_id)}</span>
+                </td>
+                <td className="number">{amount(entry.amount)}</td>
+                <td className="number">{amount(entry.outstanding_after)}</td>
               </tr>
             ))}
           </tbody>
         </table>
+      </div>
+
+      <h2>Payments</h2>
+      {debt.settlements.length === 0 ? (
+        <p className="muted">No payments recorded against this debt.</p>
+      ) : (
+        <div className="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Amount</th>
+                <th>Method</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {debt.settlements.map((s) => (
+                <tr key={s.id}>
+                  <td>{localDate(s.created_at)}</td>
+                  <td>{amount(s.amount)}</td>
+                  <td>{SETTLEMENT_METHOD_LABEL[s.method as SettlementMethod] ?? "Other"}</td>
+                  <td>{SETTLEMENT_STATUS_LABEL[s.status as SettlementStatus] ?? s.status}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {result === "done" && (
@@ -213,8 +217,8 @@ function WriteOff({ debt, onResult }: { debt: DebtDetail; onResult: (result: { e
   }
 
   return (
-    <section className="danger-zone stack" aria-label="Write off">
-      <h3>Write off</h3>
+    <section className="stack" aria-label="Write off">
+      <h2>Write off</h2>
       {!confirming ? (
         <>
           <p className="muted">

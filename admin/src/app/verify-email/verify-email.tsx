@@ -39,9 +39,9 @@ export function VerifyEmail() {
           <p role="status" className="ok">
             Your email address is verified.
           </p>
-          <p>
-            <Link href="/">Continue to QRZA Admin</Link>
-          </p>
+          <Link className="button" href="/">
+            Continue to QRZA Admin
+          </Link>
         </>
       );
     case "no-token":

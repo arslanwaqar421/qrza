@@ -1,6 +1,7 @@
 "use client";
 
 import { ErrorText } from "@/components/error-text";
+import { Loading } from "@/components/loading";
 import { ProviderLogo } from "@/components/provider-logo";
 import { RevealNumber } from "@/components/reveal-number";
 import type { PaymentAccount } from "@/lib/client/types";
@@ -18,8 +19,8 @@ export function PayeeAccounts({ userId, name }: { userId: string; name: string }
   const { load } = useLoad<{ items: PaymentAccount[] }>(base);
   return (
     <section className="stack" aria-label={`Payment accounts of ${name}`}>
-      <h5>Where to pay {name}</h5>
-      {load.state === "loading" && <p className="muted">Loading…</p>}
+      <h3>Where to pay {name}</h3>
+      {load.state === "loading" && <Loading />}
       {load.state === "failed" && <ErrorText error={load.error} />}
       {load.state === "ready" &&
         (load.data.items.length === 0 ? (

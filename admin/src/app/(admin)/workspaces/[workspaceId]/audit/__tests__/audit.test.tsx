@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -81,11 +81,13 @@ describe("audit log page", () => {
     });
     renderAs(workspace({ role: "admin" }));
     expect(await screen.findByText("Ayesha made Bilal an Admin")).toBeTruthy();
-    expect(screen.getByText(/QRZA ·/)).toBeTruthy();
-    expect(screen.getByText(/A former member ·/)).toBeTruthy();
-    await waitFor(() => expect(screen.getByText(/· Hunza trip/)).toBeTruthy());
-    expect(screen.getAllByText("What changed")).toHaveLength(2);
-    expect(screen.getAllByText(/"role": "admin"/)[0]).toBeTruthy();
+    expect(await screen.findByText(/^QRZA in Hunza trip,/)).toBeTruthy();
+    expect(screen.getByText(/^A former member,/)).toBeTruthy();
+    // In plain words, and only where something changed.
+    const changes = screen.getAllByRole("table", { name: "What changed", hidden: true });
+    expect(changes).toHaveLength(2);
+    expect(within(changes[0]).getByRole("row", { name: "Role member admin", hidden: true })).toBeTruthy();
+    expect(screen.getAllByText("Expense created", { selector: "dd" })).toHaveLength(1);
   });
 
   it("filters by person, action and dates and starts again from the newest", async () => {

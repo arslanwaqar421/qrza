@@ -5,13 +5,19 @@ import { useParams, usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 
 import { ErrorText } from "@/components/error-text";
-import { Named } from "@/components/picture";
+import { Icon } from "@/components/icon";
+import { Loading, PageLoading } from "@/components/loading";
+import { PageHead } from "@/components/page-head";
+import { Picture } from "@/components/picture";
 import { isUuid } from "@/lib/client/ids";
+import { ROLE_LABEL } from "@/lib/client/labels";
 import { readWorkspace, type WorkspaceEntry } from "@/lib/client/shared-groups";
 import { useRead } from "@/lib/client/use-load";
-import { WorkspaceContext } from "@/lib/client/workspace";
+import { useWaiting, WaitingProvider, waitingText } from "@/lib/client/waiting";
+import { useWorkspace, WorkspaceContext } from "@/lib/client/workspace";
 
-import { SharedGroupLinks } from "../../shared-with-you";
+import { SharedGroupLinks } from "../../(general)/shared-with-you";
+import { Shell, SideNav } from "../../shell";
 import { OwnershipOfferNotice } from "./ownership";
 import { workspaceTabs } from "./tabs";
 
@@ -27,9 +33,20 @@ export default function WorkspaceLayout({ children }: { children: ReactNode }) {
   const valid = isUuid(workspaceId);
   const { load, reload } = useRead<WorkspaceEntry>(valid ? `/workspaces/${workspaceId}` : null, null, readWorkspace);
 
-  if (!valid) return <p className="fail">That workspace doesn&apos;t exist.</p>;
-  if (load.state === "loading") return <p className="muted">Loading…</p>;
-  if (load.state === "failed") return <ErrorText error={load.error} />;
+  if (!valid) {
+    return (
+      <Shell>
+        <p className="fail">That workspace doesn&apos;t exist.</p>
+      </Shell>
+    );
+  }
+  if (load.state !== "ready") {
+    return (
+      <Shell nav={load.state === "loading" ? <Loading lines={6} /> : undefined}>
+        {load.state === "loading" ? <PageLoading /> : <ErrorText error={load.error} />}
+      </Shell>
+    );
+  }
 
   const { workspace, shared } = load.data;
   const base = `/workspaces/${workspace.id}`;
@@ -38,48 +55,69 @@ export default function WorkspaceLayout({ children }: { children: ReactNode }) {
     const theirs = [`${base}/groups/`, `${base}/debts/`].some((prefix) => pathname.startsWith(prefix));
     return (
       <WorkspaceContext.Provider value={{ workspace, reload }}>
-        <div className="stack">
-          <p>
-            <Link href="/">Home</Link>
-          </p>
+        <Shell>
           {theirs ? (
             children
           ) : (
             <>
-              <h1>{workspace.name}</h1>
-              <p className="muted">You&apos;re a guest here, so you see only what is shared with you.</p>
+              <PageHead
+                title={workspace.name}
+                sub="You're a guest here, so you see only what is shared with you."
+              />
               <SharedGroupLinks groups={shared} />
             </>
           )}
-        </div>
+        </Shell>
       </WorkspaceContext.Provider>
     );
   }
   return (
     <WorkspaceContext.Provider value={{ workspace, reload }}>
-      <div className="stack">
-        <p>
-          <Link href="/">All workspaces</Link>
-        </p>
-        <h1>
-          <Named name={workspace.name} id={workspace.logo_id} kind="workspace" size={2.5}>
-            {workspace.name}
-            {workspace.status === "archived" && <span className="muted"> (archived)</span>}
-          </Named>
-        </h1>
-        <nav className="tabs" aria-label="Workspace">
-          {workspaceTabs(workspace).map((tab) => {
-            const href = `${base}${tab.path}`;
-            return (
-              <Link key={tab.path} href={href} aria-current={currentTab(pathname, base, tab.path)}>
-                {tab.label}
-              </Link>
-            );
-          })}
-        </nav>
-        <OwnershipOfferNotice />
-        {children}
-      </div>
+      <WaitingProvider>
+        <Shell top={<Switcher />} nav={<WorkspaceNav />}>
+          <OwnershipOfferNotice />
+          {children}
+        </Shell>
+      </WaitingProvider>
     </WorkspaceContext.Provider>
+  );
+}
+
+/** Which workspace this is; it leads to the others. */
+function Switcher() {
+  const { workspace } = useWorkspace();
+  const archived = workspace.status === "archived";
+  return (
+    <Link href="/" className="switcher" aria-label={`${workspace.name}. Switch workspace`}>
+      <Picture name={workspace.name} id={workspace.logo_id} kind="workspace" size={2.4} />
+      <span className="grow">
+        <span>{workspace.name}</span>
+        <span className="sub">
+          {ROLE_LABEL[workspace.role]}
+          {archived && " · archived"}
+        </span>
+      </span>
+      <Icon name="switch" size={20} />
+    </Link>
+  );
+}
+
+function WorkspaceNav() {
+  const { workspace } = useWorkspace();
+  const pathname = usePathname();
+  const waiting = waitingText(useWaiting());
+  const base = `/workspaces/${workspace.id}`;
+  return (
+    <SideNav
+      label="Workspace"
+      items={workspaceTabs(workspace).map((tab) => ({
+        href: `${base}${tab.path}`,
+        label: tab.label,
+        icon: tab.icon,
+        gap: tab.gap,
+        current: currentTab(pathname, base, tab.path),
+        ...(tab.path === "" && { count: waiting, waiting: `${waiting} waiting for you` }),
+      }))}
+    />
   );
 }

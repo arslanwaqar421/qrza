@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
 import { group } from "@/lib/client/__tests__/group-fixture";
+import { dialogs } from "@/lib/client/dialogs";
 import { GroupContext } from "@/lib/client/group";
 import type { Comment, Expense, Group, Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
@@ -138,7 +139,7 @@ describe("expense comments", () => {
   });
 
   it("lets the author edit and delete their comment", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const confirm = vi.spyOn(dialogs, "confirm").mockResolvedValue(false);
     let deleted = false;
     const calls = stubFetch({
       [LIST]: () =>
@@ -167,7 +168,7 @@ describe("expense comments", () => {
 
     await user.click(screen.getByRole("button", { name: "Delete" }));
     expect(calls.some((c) => c.key.startsWith("DELETE"))).toBe(false);
-    confirm.mockReturnValue(true);
+    confirm.mockResolvedValue(true);
     await user.click(screen.getByRole("button", { name: "Delete" }));
     expect(await screen.findByText("Comment deleted")).toBeTruthy();
   });

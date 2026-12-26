@@ -5,6 +5,7 @@ import { useState } from "react";
 import { AttachmentList, UploadButton } from "@/components/attachments";
 import { ErrorText } from "@/components/error-text";
 import { api } from "@/lib/client/api";
+import { dialogs } from "@/lib/client/dialogs";
 import { checkFile, uploadAndAttach } from "@/lib/client/files";
 import { useGroup, useParticipantNames } from "@/lib/client/group";
 import { canAttachReceipt, canRemoveReceipt } from "@/lib/client/permissions";
@@ -45,7 +46,13 @@ export function Receipts({ expense, onChanged }: { expense: Expense; onChanged: 
   }
 
   async function remove(attachment: Attachment) {
-    if (!window.confirm("Remove this receipt?")) return;
+    const sure = await dialogs.confirm({
+      title: "Remove this receipt?",
+      text: "It is taken off the expense.",
+      action: "Remove",
+      stop: true,
+    });
+    if (!sure) return;
     setBusy(true);
     setError(null);
     try {
@@ -60,7 +67,7 @@ export function Receipts({ expense, onChanged }: { expense: Expense; onChanged: 
 
   return (
     <section className="stack" aria-label="Receipts">
-      <h4>Receipts</h4>
+      <h2>Receipts</h2>
       <AttachmentList
         workspaceId={workspace.id}
         attachments={expense.attachments}
