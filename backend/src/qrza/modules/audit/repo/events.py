@@ -16,9 +16,28 @@ from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
+from qrza.core.sql import display_name_sql
 
+
+def _guest_name_sql(user_id: str) -> str:
+    """SQL naming a guest from any group of the workspace the caller can open, for
+    what belongs to no group. ``user_id`` is a fixed column or parameter name."""
+    return (
+        "(SELECT gp.display_name FROM group_participants p,"  # noqa: S608
+        " LATERAL app.group_profiles(p.group_id) gp"
+        f" WHERE p.user_id = {user_id} AND p.status = 'active'"
+        f" AND p.workspace_id = app.current_workspace() AND gp.user_id = {user_id} LIMIT 1)"
+    )
+
+
+# A guest is no co-member, so users hides them: their groups name them instead.
+_ACTOR_NAME = (
+    f"CASE WHEN e.group_id IS NOT NULL"
+    f" THEN {display_name_sql('u', 'e.actor_user_id', 'e.group_id')}"
+    f" ELSE coalesce(u.display_name, {_guest_name_sql('e.actor_user_id')}) END"
+)
 _COLUMNS = (
-    "SELECT e.id, e.group_id, e.actor_user_id, e.actor_type, u.display_name AS actor_name,"
+    f"SELECT e.id, e.group_id, e.actor_user_id, e.actor_type, {_ACTOR_NAME} AS actor_name,"  # noqa: S608
     " e.action, e.entity_type, e.entity_id, e.summary, e.before, e.after, e.created_at, e.seq"
     " FROM audit_events e LEFT JOIN users u ON u.id = e.actor_user_id"
 )
@@ -144,9 +163,13 @@ async def insert_event(
 
 
 async def actor_name(session: AsyncSession, user_id: uuid.UUID) -> str | None:
-    result = await session.execute(
-        text("SELECT left(display_name, 60) FROM users WHERE id = :id"), {"id": user_id}
+    """Their name, cut to 60 characters, if the caller shares the workspace or a
+    group in it with them."""
+    named = (
+        "SELECT left(coalesce((SELECT u.display_name FROM users u WHERE u.id = :id),"  # noqa: S608
+        f" {_guest_name_sql(':id')}), 60)"
     )
+    result = await session.execute(text(named), {"id": user_id})
     name = result.scalar_one_or_none()
     return str(name) if name is not None else None
 

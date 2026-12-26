@@ -48,6 +48,38 @@ async def test_an_external_participant_who_owes_sees_and_reveals(
     assert MEEZAN_IBAN not in str(event)
 
 
+async def test_a_reveal_names_a_guest_on_either_side(
+    api: Api, team: Team, seed: AsyncEngine
+) -> None:
+    """The event belongs to the workspace, not a group: an Owner who shares a group
+    with the guest still reads who looked, and at whose account."""
+    group = await create_group(api, team, team.member)
+    await add(api, team, group, team.member, team.owner)
+    guest = team.outsider
+    await verify(seed, guest)
+    token = await invited_token(api, team, group, team.member, guest)
+    assert (await answer(api, "accept", guest, token)).status_code == 200
+
+    await owed_by(api, team, group, guest)
+    bank = await added(api, team.member, "meezan", iban=MEEZAN_IBAN)
+    reveal = f"{team.path}/users/{team.member.id}/payment-accounts/{bank['id']}/reveal"
+    await api.ok("POST", reveal, guest)
+    expense = body(guest, team.owner, guest, amount="50.00")
+    await api.ok("POST", f"{team.path}/groups/{group}/expenses", guest, expense)
+    wallet = await added(api, guest, "jazzcash", account_number="03001234567")
+    reveal = f"{team.path}/users/{guest.id}/payment-accounts/{wallet['id']}/reveal"
+    await api.ok("POST", reveal, team.owner)
+
+    events = (await log(api, team, team.owner, action="payment_account.revealed"))["data"]
+    assert [(e["actor"]["display_name"], e["summary"]) for e in events] == [
+        ("Owner", "Owner viewed Outsider's payment account ending 4567"),
+        (
+            "Outsider",
+            f"Outsider viewed Member's payment account ending {MEEZAN_IBAN[-4:]}",
+        ),
+    ]
+
+
 async def test_a_viewer_who_owes_still_sees_no_one_elses_accounts(api: Api, team: Team) -> None:
     group = await create_group(api, team, team.member)
     await add(api, team, group, team.member, team.other)
