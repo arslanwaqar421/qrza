@@ -130,7 +130,7 @@ PUSH_BODIES: dict[str, str] = {
     "settlement_pending": "A settlement needs your attention.",
     "settlement_confirmed": "A settlement was confirmed.",
     "settlement_rejected": "A settlement was rejected.",
-    "invitation": "You have a new invitation.",
+    "invitation": "You were added to a group.",
     "role_changed": "Your role in a workspace changed.",
     "ownership_transfer": "There is an update about a workspace's ownership.",
     "security": "There is a security update about your account.",
@@ -146,6 +146,9 @@ def _push(note: NotificationRow, token: str) -> PushMessage:
     if note.entity_type is not None and note.entity_id is not None:
         data["entity_type"] = note.entity_type
         data["entity_id"] = str(note.entity_id)
+    # Several payments made together open the list of them, not the first alone.
+    if isinstance(count := note.data.get("count"), int) and count > 1:
+        data["count"] = str(count)
     body = PUSH_BODIES.get(note.category, PUSH_FALLBACK_BODY)
     return PushMessage(to=token, title=PUSH_TITLE, body=body, data=data)
 

@@ -299,23 +299,158 @@ async def test_a_key_is_per_workspace(api: Api, team: Team) -> None:
     assert again.json()["debt_id"] == debt2["id"]
 
 
-async def test_a_viewer_on_a_debt_cannot_record_or_answer_payments(api: Api, team: Team) -> None:
+async def test_a_viewer_settles_their_own_debts(api: Api, team: Team) -> None:
     await policy(api, team, "recipient_confirmation")
     _, debt = await owing(api, team)
-    pending = (await pay(api, team, team.other, payment(debt, "10.00"))).json()
-    assert pending["status"] == "pending"
-    # The debtor, now a Viewer, can no longer record a payment or cancel theirs.
     await demote(api, team, team.other)
-    assert codes(await pay(api, team, team.other, payment(debt, "1.00"))) == [(403, "forbidden")]
-    path = f"{team.path}/settlements/{pending['id']}"
-    assert codes(await api.call("POST", f"{path}/cancel", team.other)) == [(403, "forbidden")]
-    # Nor can the recipient, once a Viewer, confirm or reject it.
     await demote(api, team, team.member)
-    for action in ("confirm", "reject"):
-        assert codes(await api.call("POST", f"{path}/{action}", team.member)) == [
-            (403, "forbidden")
-        ]
-    assert (await api.ok("GET", path, team.member))["status"] == "pending"
+    path = f"{team.path}/settlements"
+    # The debtor pays and withdraws it, the creditor rejects one and confirms another.
+    for payer_action, recipient_action in (("cancel", None), (None, "reject"), (None, "confirm")):
+        made = await pay(api, team, team.other, payment(debt, "150.00"))
+        assert (made.status_code, made.json()["status"]) == (201, "pending"), made.text
+        action, who = (
+            (payer_action, team.other) if payer_action else (recipient_action, team.member)
+        )
+        await api.ok("POST", f"{path}/{made.json()['id']}/{action}", who)
+    assert await outstanding(api, team, team.owner, made.json()["expense_id"]) == "0.00"
+    # Settled, they can leave; before, they were stuck with the debt.
+    await api.call("POST", f"{team.path}/leave", team.other)
+    assert (await api.call("GET", team.path, team.other)).status_code == 404
+
+
+async def bills(api: Api, team: Team, *amounts: str) -> tuple[str, list[dict[str, Any]]]:
+    """One group where ``other`` owes the member half of each amount, oldest first."""
+    group = await trip(api, team)
+    debts = []
+    for amount in amounts:
+        draft = body(team.member, team.member, team.other, amount=amount)
+        created = await post(api, team, group, team.member, draft)
+        assert created.status_code == 201, created.text
+        debts += created.json()["debts"]
+    return group, debts
+
+
+def together(items: list[tuple[dict[str, Any], str]], **extra: Any) -> dict[str, Any]:
+    return {
+        "items": [
+            {"debt_id": debt["id"], "amount": {"amount": amount, "currency": "PKR"}}
+            for debt, amount in items
+        ],
+        "method": "jazzcash",
+        **extra,
+    }
+
+
+async def pay_together(
+    api: Api, team: Team, who: Person, json: Any, key: str | None = None
+) -> httpx2.Response:
+    headers = {**who.headers, "Idempotency-Key": key or uuid.uuid4().hex}
+    return await api.http.post(f"/api/v1{team.path}/settlements/batch", json=json, headers=headers)
+
+
+async def test_one_payment_covers_several_debts(api: Api, team: Team) -> None:
+    await policy(api, team, "recipient_confirmation")
+    _, debts = await bills(api, team, "300.00", "100.00")
+    key = uuid.uuid4().hex
+    sent = together([(debts[0], "150.00"), (debts[1], "20.00")], note="both")
+    paid = await pay_together(api, team, team.other, sent, key)
+    assert paid.status_code == 201, paid.text
+    assert paid.headers["cache-control"] == "private, no-store"
+    made = paid.json()["data"]
+    assert {(s["debt_id"], s["amount"]["amount"], s["status"], s["note"]) for s in made} == {
+        (debts[0]["id"], "150.00", "pending", "both"),
+        (debts[1]["id"], "20.00", "pending", "both"),
+    }
+    assert len({s["created_at"] for s in made}) == 1  # the apps show them as one payment
+
+    # The same request again records nothing new; another body is refused.
+    again = await pay_together(api, team, team.other, sent, key)
+    assert again.headers["idempotent-replayed"] == "true"
+    assert {s["id"] for s in again.json()["data"]} == {s["id"] for s in made}
+    for other_body in (
+        together([(debts[0], "150.00")], note="both"),
+        together([(debts[0], "150.00"), (debts[1], "21.00")], note="both"),
+        together([(debts[0], "150.00"), (debts[1], "20.00")]),
+    ):
+        reused = await pay_together(api, team, team.other, other_body, key)
+        assert codes(reused) == [(409, "idempotency_key_reused")]
+
+    ids = {"settlement_ids": [s["id"] for s in made]}
+    path = f"{team.path}/settlements/batch"
+    assert codes(await api.call("POST", f"{path}/confirm", team.other, ids)) == [
+        (403, "not_settlement_recipient")
+    ]
+    assert codes(await api.call("POST", f"{path}/cancel", team.member, ids)) == [
+        (403, "not_settlement_payer")
+    ]
+    noted = await api.call("POST", f"{path}/confirm", team.member, {**ids, "note": "x"})
+    assert codes(noted) == [(422, "invalid_settlement")]
+    confirmed = await api.ok("POST", f"{path}/confirm", team.member, ids)
+    assert {s["status"] for s in confirmed["data"]} == {"completed"}
+    left = [await outstanding(api, team, team.member, s["expense_id"]) for s in made]
+    assert sorted(left) == ["0.00", "30.00"]
+    assert codes(await api.call("POST", f"{path}/reject", team.member, ids)) == [
+        (409, "settlement_not_pending")
+    ]
+
+
+async def test_a_batch_is_all_or_nothing(api: Api, team: Team) -> None:
+    group, debts = await bills(api, team, "300.00", "100.00")
+    [back] = (
+        await post(
+            api, team, group, team.other, body(team.other, team.member, team.other, amount="40.00")
+        )
+    ).json()["debts"]
+    refused = [
+        # One amount is over, so the other is not recorded either.
+        ([(debts[0], "150.00"), (debts[1], "50.01")], (422, "settlement_exceeds_outstanding")),
+        ([(debts[0], "1.00"), (debts[0], "1.00")], (422, "invalid_settlement")),
+        # Owed the other way round.
+        ([(debts[0], "1.00"), (back, "1.00")], (422, "invalid_settlement")),
+        ([(debts[0], "1.00"), ({"id": str(uuid.uuid4())}, "1.00")], (404, "debt_not_found")),
+        ([(debts[0], "1.00"), (debts[1], "0.00")], (422, "invalid_money")),
+    ]
+    for items, expected in refused:
+        assert codes(await pay_together(api, team, team.other, together(items))) == [expected]
+    assert codes(await pay_together(api, team, team.owner, together([(debts[0], "1.00")]))) == [
+        (403, "forbidden")
+    ]
+    assert (await pay_together(api, team, team.other, together([]))).status_code == 422
+    assert (await api.ok("GET", f"{team.path}/settlements", team.other))["data"] == []
+
+    # One answered already: none of them moves.
+    await policy(api, team, "recipient_confirmation")
+    sent = together([(debts[0], "10.00"), (debts[1], "10.00")])
+    made = (await pay_together(api, team, team.other, sent)).json()["data"]
+    await api.ok("POST", f"{team.path}/settlements/{made[0]['id']}/confirm", team.member)
+    ids = {"settlement_ids": [s["id"] for s in made]}
+    answered = await api.call("POST", f"{team.path}/settlements/batch/reject", team.member, ids)
+    assert codes(answered) == [(409, "settlement_not_pending")]
+    left = await api.ok("GET", f"{team.path}/settlements/{made[1]['id']}", team.member)
+    assert left["status"] == "pending"
+
+
+async def test_the_recipient_records_several_and_others_race_without_a_deadlock(
+    api: Api, team: Team
+) -> None:
+    await policy(api, team, "recipient_confirmation")
+    _, debts = await bills(api, team, *["300.00"] * 6)
+    forward = [(d, "5.00") for d in debts]
+    received = await pay_together(api, team, team.member, together(forward, method="cash"))
+    assert {s["status"] for s in received.json()["data"]} == {"completed"}
+    waiting = (await pay_together(api, team, team.other, together(forward))).json()["data"]
+    ids = [s["id"] for s in waiting]
+    confirm = f"{team.path}/settlements/batch/confirm"
+    raced = await asyncio.gather(
+        pay_together(api, team, team.other, together(forward[::-1])),
+        pay_together(api, team, team.member, together(forward)),
+        api.call("POST", confirm, team.member, {"settlement_ids": ids[::-1]}),
+        api.call("POST", confirm, team.member, {"settlement_ids": ids}),
+        api.call("POST", f"{team.path}/settlements/{ids[3]}/confirm", team.member),
+    )
+    assert {r.status_code for r in raced[:2]} == {201}
+    assert {r.status_code for r in raced[2:]} <= {200, 409}
 
 
 async def test_answers_are_not_cached_and_only_the_recipient_confirms(api: Api, team: Team) -> None:

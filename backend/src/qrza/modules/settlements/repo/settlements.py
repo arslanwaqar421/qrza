@@ -8,7 +8,7 @@ parameters; the only SQL assembled here is from fixed fragments.
 """
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -152,6 +152,16 @@ async def lock_key(session: AsyncSession, key: str) -> None:
     )
 
 
+async def lock_debts(session: AsyncSession, debt_ids: Sequence[uuid.UUID]) -> None:
+    """Take the ledger locks of these debts in id order, as every ledger write does,
+    so writes that touch several debts never wait for each other in a circle."""
+    for debt_id in sorted(debt_ids):
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended('qrza.debt:' || :d, 0))"),
+            {"d": str(debt_id)},
+        )
+
+
 async def by_key(session: AsyncSession, key: str) -> uuid.UUID | None:
     """The caller's own settlement in this workspace recorded with this
     Idempotency-Key, if any."""
@@ -165,48 +175,96 @@ async def by_key(session: AsyncSession, key: str) -> uuid.UUID | None:
     return rows.scalar_one_or_none()
 
 
+async def by_batch_key(session: AsyncSession, key: str) -> list[uuid.UUID]:
+    """The caller's own settlements in this workspace recorded together with this
+    Idempotency-Key (each under ``batch_key``)."""
+    rows = await session.execute(
+        text(
+            "SELECT s.id FROM settlements s WHERE s.workspace_id = app.current_workspace()"
+            " AND s.recorded_by = app.current_user_id()"
+            " AND starts_with(s.idempotency_key, :k || ':')"
+        ),
+        {"k": key},
+    )
+    return list(rows.scalars())
+
+
+def batch_key(key: str, debt_id: uuid.UUID) -> str:
+    """The stored key of one payment of a batch. A client's own key never holds a
+    colon, so the two kinds cannot meet."""
+    return f"{key}:{debt_id}"
+
+
+@dataclass(frozen=True, slots=True)
+class NewRow:
+    debt: DebtRow
+    amount: Decimal
+    key: str
+
+
 async def insert(
-    session: AsyncSession,
-    *,
-    debt: DebtRow,
-    amount: Decimal,
-    method: str,
-    note: str | None,
-    key: str,
-) -> uuid.UUID:
-    """Record a payment against ``debt`` by the caller. The trigger fills in the
-    recorder, policy, status and times; the values given for them here are
-    placeholders it overwrites."""
-    settlement_id = uuid7()
+    session: AsyncSession, rows: Sequence[NewRow], *, method: str, note: str | None
+) -> list[uuid.UUID]:
+    """Record payments by the caller, in one statement: the other person hears of
+    them once. The trigger fills in the recorder, policy, status and times; the
+    values given for them here are placeholders it overwrites."""
+    ids = [uuid7() for _ in rows]
     await session.execute(
         text(
             "INSERT INTO settlements (id, workspace_id, group_id, debt_id, payer_user_id,"
             " recipient_user_id, recorded_by, amount, currency, method, note, policy_applied,"
             " status, idempotency_key)"
-            " VALUES (:id, app.current_workspace(), :g, :d, :payer, :recipient,"
-            " app.current_user_id(), :amount, :currency, :method, :note, 'automatic',"
-            " 'pending', :key)"
+            " SELECT n.id, app.current_workspace(), n.g, n.d, n.payer, n.recipient,"
+            " app.current_user_id(), n.amount, n.currency, :method, :note, 'automatic',"
+            " 'pending', n.key"
+            " FROM unnest(CAST(:ids AS uuid[]), CAST(:groups AS uuid[]), CAST(:debts AS uuid[]),"
+            " CAST(:payers AS uuid[]), CAST(:recipients AS uuid[]), CAST(:amounts AS numeric[]),"
+            " CAST(:currencies AS text[]), CAST(:keys AS text[]))"
+            " AS n (id, g, d, payer, recipient, amount, currency, key)"
         ),
         {
-            "id": settlement_id,
-            "g": debt.group_id,
-            "d": debt.id,
-            "payer": debt.debtor_user_id,
-            "recipient": debt.creditor_user_id,
-            "amount": amount,
-            "currency": debt.currency,
+            "ids": ids,
+            "groups": [r.debt.group_id for r in rows],
+            "debts": [r.debt.id for r in rows],
+            "payers": [r.debt.debtor_user_id for r in rows],
+            "recipients": [r.debt.creditor_user_id for r in rows],
+            "amounts": [r.amount for r in rows],
+            "currencies": [r.debt.currency for r in rows],
+            "keys": [r.key for r in rows],
             "method": method,
             "note": note,
-            "key": key,
         },
     )
-    return settlement_id
+    return ids
 
 
 async def get(session: AsyncSession, settlement_id: uuid.UUID) -> SettlementRow | None:
     rows = await session.execute(text(_SELECT + " AND s.id = :id"), {"id": settlement_id})
     row = rows.one_or_none()
     return _row(row) if row is not None else None
+
+
+async def get_many(
+    session: AsyncSession, settlement_ids: Sequence[uuid.UUID]
+) -> list[SettlementRow]:
+    """Those of ``settlement_ids`` the caller can see, in id order."""
+    rows = await session.execute(
+        text(_SELECT + " AND s.id = ANY(CAST(:ids AS uuid[])) ORDER BY s.id"),
+        {"ids": list(settlement_ids)},
+    )
+    return [_row(r) for r in rows]
+
+
+async def lock_rows(session: AsyncSession, settlement_ids: Sequence[uuid.UUID]) -> None:
+    """Lock the settlements the caller may move, in id order. Moving one locks its
+    row before its debt, so several are locked the same way round."""
+    await session.execute(
+        text(
+            "SELECT s.id FROM settlements s WHERE s.id = ANY(CAST(:ids AS uuid[]))"
+            " AND s.workspace_id = app.current_workspace() ORDER BY s.id FOR UPDATE"
+        ),
+        {"ids": list(settlement_ids)},
+    )
 
 
 async def list_settlements(
@@ -251,14 +309,16 @@ async def history(session: AsyncSession, settlement_id: uuid.UUID) -> list[Histo
 
 
 async def move(
-    session: AsyncSession, settlement_id: uuid.UUID, to_status: str, note: str | None
-) -> bool:
-    """Move a pending settlement; False when no row the caller may change matched."""
+    session: AsyncSession, settlement_ids: Sequence[uuid.UUID], to_status: str, note: str | None
+) -> int:
+    """Move pending settlements in one statement; how many rows the caller may change
+    matched."""
     rows = await session.execute(
         text(
             "UPDATE settlements SET status = :to, response_note = :note"
-            " WHERE id = :id AND workspace_id = app.current_workspace() RETURNING id"
+            " WHERE id = ANY(CAST(:ids AS uuid[])) AND workspace_id = app.current_workspace()"
+            " RETURNING id"
         ),
-        {"id": settlement_id, "to": to_status, "note": note},
+        {"ids": list(settlement_ids), "to": to_status, "note": note},
     )
-    return rows.one_or_none() is not None
+    return len(rows.all())
