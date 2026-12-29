@@ -141,7 +141,8 @@ services:
     profiles: ["tools"]
     command: ["run", "/loadtest/k6.js"]
     environment:
-      BASE_URL: ${BASE_URL:-http://api:8000}
+      # Its own name, so a BASE_URL already in the shell cannot aim the load elsewhere.
+      BASE_URL: ${LOADTEST_BASE_URL:-http://api:8000}
       MANIFEST: /manifest/manifest.json
       PROFILE: ${PROFILE:-full}
       USERS: ${USERS:-}
