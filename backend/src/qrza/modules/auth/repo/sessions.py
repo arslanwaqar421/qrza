@@ -237,15 +237,21 @@ class EarlierSignIn:
 async def familiar_candidates(
     session: AsyncSession, new_session_id: uuid.UUID, days: int
 ) -> list[EarlierSignIn]:
-    """The context user's other sessions used in the last ``days`` that can make a
-    sign-in familiar: live, expired, or ended by signing out or deactivating."""
+    """The context user's earlier sessions used in the last ``days`` that can make a
+    sign-in familiar: live, expired, or ended by signing out or deactivating.
+
+    Only sessions created before the new one count, so sign-ins made at the same
+    time cannot vouch for each other: the first of them is always compared with
+    what was there before."""
     rows = (
         await session.execute(
             text(
-                "SELECT DISTINCT user_agent, host(ip_address) AS ip FROM auth_sessions"
-                " WHERE user_id = app.current_user_id() AND id <> :id"
-                " AND last_used_at > now() - make_interval(days => :days)"
-                " AND (revoked_at IS NULL OR revoked_reason IN ('logout', 'deactivated'))"
+                "SELECT DISTINCT s.user_agent, host(s.ip_address) AS ip FROM auth_sessions s"
+                " JOIN auth_sessions n ON n.id = :id AND n.user_id = s.user_id"
+                " WHERE s.user_id = app.current_user_id()"
+                " AND (s.created_at, s.id) < (n.created_at, n.id)"
+                " AND s.last_used_at > now() - make_interval(days => :days)"
+                " AND (s.revoked_at IS NULL OR s.revoked_reason IN ('logout', 'deactivated'))"
             ),
             {"id": new_session_id, "days": days},
         )

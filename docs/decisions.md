@@ -341,7 +341,9 @@ unknown), the "IP city" the API spec asks for and #205 left out.
   agent naming neither must be identical) and the location (same IP address, or same
   known city and country). Live, expired, `logout` and `deactivated` sessions count;
   `password_change`, `logout_all`, `reuse_detected`, `admin` and `device_removed`
-  ones do not.
+  ones do not. Only sessions created before the new one count, so sign-ins made at
+  the same time cannot vouch for each other. A session already ended by logging out
+  keeps counting after a later password change or logout-all.
 - Signing out another device now stores `revoked_reason` `device_removed`, so it is
   not familiar through that session. An older session of the same device that ended
   by logging out still counts.

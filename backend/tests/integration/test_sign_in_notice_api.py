@@ -191,6 +191,23 @@ async def test_sessions_unused_for_90_days_do_not_count(api: NoticeApi, seed: As
     assert len(api.notices(email)) == 1
 
 
+async def test_a_later_session_does_not_vouch_for_an_earlier_one(
+    api: NoticeApi, seed: AsyncEngine
+) -> None:
+    """Otherwise sign-ins made at the same time would each find the other."""
+    email, registered = await api.verified_user()
+    await api.signs_in(email, agent=FIREFOX)
+    await execute(
+        seed,
+        "UPDATE qrza.auth_sessions SET created_at = now() + interval '1 hour'"
+        " WHERE user_id = :u AND user_agent = :agent",
+        u=registered["user"]["id"],
+        agent=FIREFOX,
+    )
+    await api.signs_in(email, agent=FIREFOX)
+    assert len(api.notices(email)) == 2
+
+
 async def test_another_users_sessions_do_not_count(api: NoticeApi) -> None:
     api.use(agent=FIREFOX)
     await api.register()
