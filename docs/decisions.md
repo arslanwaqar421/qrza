@@ -329,3 +329,23 @@ unknown), the "IP city" the API spec asks for and #205 left out.
 - DB-IP's licence (CC BY 4.0) asks for a link to db-ip.com where a place is shown.
   Keep it on both screens.
 - It is off until `QRZA_IP_CITY_DB` is set; a private address has no city.
+
+## 2026-12-30: Welcome mail and notice of an unfamiliar sign-in
+
+- A welcome is mailed once an address is verified. A sign-in to an existing account
+  (password, Google, reactivating, cancelling a deletion) mails the verified address
+  unless it is recognised. Both are plain text with no QRZA link, email only, and
+  cannot be turned off.
+- Recognised means an earlier session of the same user, used in the last 90 days,
+  matches on both the device (same browser and system, whatever the version; an
+  agent naming neither must be identical) and the location (same IP address, or same
+  known city and country). Live, expired, `logout` and `deactivated` sessions count;
+  `password_change`, `logout_all`, `reuse_detected`, `admin` and `device_removed`
+  ones do not.
+- Signing out another device now stores `revoked_reason` `device_removed`, so it is
+  not familiar through that session. An older session of the same device that ended
+  by logging out still counts.
+- Nothing else new is stored: the comparison reads what sessions already keep, and
+  cities are looked up when it runs.
+- Limits: the same kind of device in the same city is not noticed, and travelling can
+  cause an extra notice.

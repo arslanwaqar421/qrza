@@ -21,6 +21,7 @@ from qrza.modules.auth.domain.errors import NotAuthenticatedError
 from qrza.modules.auth.domain.model import AuthenticatedUser
 from qrza.modules.auth.service import accounts
 from qrza.modules.auth.service.passwords import PasswordWork
+from qrza.modules.auth.service.sign_in_mail import SignInMail
 
 
 async def session_factory(request: Request) -> async_sessionmaker[AsyncSession]:
@@ -51,6 +52,10 @@ async def app_links(request: Request) -> AppLinks:
 async def ip_cities(request: Request) -> IpCities:
     cities: IpCities = request.app.state.ip_cities
     return cities
+
+
+async def sign_in_mail(request: Request) -> SignInMail:
+    return SignInMail(mailer=await mailer(request), cities=await ip_cities(request))
 
 
 async def client_info(request: Request) -> accounts.ClientInfo:
