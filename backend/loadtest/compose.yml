@@ -1,0 +1,165 @@
+# Isolated load-test stack (docs/load-test.md). Run it through run.sh.
+#
+# Its own compose project, volumes, network and image tag; no published ports,
+# no .env file, no mail server (QRZA_SMTP_HOST unset) and push off (local
+# environment). The values below mirror ../../docker-compose.yml, so that a run
+# measures the repository's defaults; docs/load-test.md lists what differs.
+
+name: qrza-loadtest
+
+x-backend: &backend
+  build:
+    context: ..
+  image: qrza-backend:loadtest
+  environment: &backend-env
+    QRZA_ENVIRONMENT: local
+    QRZA_DATABASE_URL: postgresql+asyncpg://qrza_app:qrza-app-local@pgbouncer:6432/qrza_loadtest
+    QRZA_REDIS_URL: redis://redis:6379/0
+    # Only this stack's own network may set the client address: k6 sends one
+    # X-Forwarded-For per virtual user, so the per-IP sign-in limit stays on.
+    QRZA_TRUSTED_PROXY_IPS: 172.31.250.0/24
+    # One key pair for every Gunicorn worker; run.sh makes a new one each run.
+    QRZA_JWT_PRIVATE_KEY: ${LOADTEST_JWT_PRIVATE_KEY:-}
+    QRZA_JWT_PUBLIC_KEY: ${LOADTEST_JWT_PUBLIC_KEY:-}
+    QRZA_METRICS_PORT: "9464"
+    QRZA_METRICS_BIND: 0.0.0.0
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: qrza
+      POSTGRES_PASSWORD: qrza-local
+      POSTGRES_DB: qrza_loadtest
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: the first start's temporary server answers on the socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U qrza -d qrza_loadtest"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.24.1-p1
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: qrza_loadtest
+      DB_USER: qrza_app
+      DB_PASSWORD: qrza-app-local
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      MAX_PREPARED_STATEMENTS: "200"
+      DEFAULT_POOL_SIZE: "20"
+      MAX_CLIENT_CONN: "500"
+      LISTEN_PORT: "6432"
+      # Lets the sampler read SHOW POOLS; changes nothing about pooling.
+      STATS_USERS: qrza_app
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  migrate:
+    <<: *backend
+    command: ["sh", "-c", "python -m qrza.cli bootstrap-db && alembic upgrade head"]
+    environment:
+      <<: *backend-env
+      QRZA_DATABASE_ADMIN_URL: postgresql+asyncpg://qrza:qrza-local@postgres:5432/qrza_loadtest
+      QRZA_MIGRATOR_DATABASE_URL: postgresql+asyncpg://qrza_migrator:qrza-migrator-local@postgres:5432/qrza_loadtest
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  seed:
+    <<: *backend
+    profiles: ["tools"]
+    command: ["python", "/loadtest/seed.py", "--manifest", "/var/lib/qrza/manifest.json"]
+    environment:
+      <<: *backend-env
+      QRZA_DATABASE_ADMIN_URL: postgresql+asyncpg://qrza:qrza-local@postgres:5432/qrza_loadtest
+    volumes:
+      - ./seed.py:/loadtest/seed.py:ro
+      - manifest:/var/lib/qrza
+    healthcheck:
+      disable: true
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  api:
+    <<: *backend
+    # The image's own command: Gunicorn with docker/gunicorn.conf.py.
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "qrza.worker", "worker", "-Q", "critical,notifications,files,scheduled", "--loglevel", "WARNING", "--concurrency", "2"]
+    healthcheck:
+      disable: true
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  beat:
+    <<: *backend
+    command: ["celery", "-A", "qrza.worker", "beat", "--loglevel", "WARNING", "--schedule", "/tmp/celerybeat-schedule"]
+    healthcheck:
+      disable: true
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  k6:
+    image: grafana/k6:1.3.0
+    profiles: ["tools"]
+    command: ["run", "/loadtest/k6.js"]
+    environment:
+      BASE_URL: ${BASE_URL:-http://api:8000}
+      MANIFEST: /manifest/manifest.json
+      PROFILE: ${PROFILE:-full}
+      USERS: ${USERS:-}
+      RATE: ${RATE:-}
+      RAMP: ${RAMP:-}
+      DURATION: ${DURATION:-}
+      THINK_SECONDS: ${THINK_SECONDS:-}
+    volumes:
+      - ./k6.js:/loadtest/k6.js:ro
+      - manifest:/manifest:ro
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+
+volumes:
+  postgres-data:
+  redis-data:
+  manifest:
