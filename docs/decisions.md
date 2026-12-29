@@ -329,3 +329,19 @@ unknown), the "IP city" the API spec asks for and #205 left out.
 - DB-IP's licence (CC BY 4.0) asks for a link to db-ip.com where a place is shown.
   Keep it on both screens.
 - It is off until `QRZA_IP_CITY_DB` is set; a private address has no city.
+
+## 2026-12-30: Refused access in the audit log
+
+SAD 5.3 asks for `security.access_denied` events, sampled per user (#286).
+
+- Counted: a 403 `forbidden` or `oversight_disabled` to an active member or guest
+  on a workspace route, and a payment account reveal refused because the caller
+  does not owe that person (still answered 404). Not counted: 401s, other 404s
+  and other answers. Outsiders never write into a workspace's log.
+- Stored: the caller, the request id, and `{kind, method, route, code}` with the
+  route template. No group, person or account id, query or body, because Owners
+  and Admins read the log and an id could reveal a group they cannot open.
+- Limits, fixed: one event an hour for the same user, workspace, method, route
+  and code, and 20 an hour for one user in one workspace.
+- The event is written after the answer. If Redis or the database fails, or the
+  process dies first, it is lost and the answer is unchanged.

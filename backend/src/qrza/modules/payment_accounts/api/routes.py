@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.errors import ApiError
 from qrza.core.rate_limit import RateRule, enforce
+from qrza.core.refusals import note_hidden_refusal
 from qrza.modules.auth.public import CurrentUser
 from qrza.modules.groups.public import ParticipantSession
 from qrza.modules.payment_accounts.api.schemas import (
@@ -51,7 +52,10 @@ from qrza.modules.payment_accounts.api.schemas import (
     ProviderResponse,
     RevealedAccountResponse,
 )
-from qrza.modules.payment_accounts.domain.errors import PaymentAccountError
+from qrza.modules.payment_accounts.domain.errors import (
+    PaymentAccountError,
+    PaymentAccountsHiddenError,
+)
 from qrza.modules.payment_accounts.domain.model import (
     AccountChanges,
     NewPaymentAccount,
@@ -301,5 +305,7 @@ async def reveal_of(
     try:
         found = await accounts.reveal_of(scope, _cipher(request), user_id, account_id)
     except PaymentAccountError as error:
+        if isinstance(error, PaymentAccountsHiddenError):
+            note_hidden_refusal(request)  # answered as 404, still a refusal to record
         raise _error(error) from None
     return _revealed(response, found)

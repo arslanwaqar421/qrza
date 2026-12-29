@@ -1,4 +1,4 @@
-"""Reading audit events, and writing the one kind the application writes itself.
+"""Reading audit events, and writing the kinds the application writes itself.
 
 Row-level security decides what the caller sees: Owners and Admins the
 workspace-wide events, and a group's events only whoever can open the group
@@ -140,7 +140,7 @@ async def insert_event(
     after: Mapping[str, Any] | None = None,
 ) -> None:
     """One event the application writes itself; the insert policy admits only the
-    kinds it lists (an oversight read, a payment account reveal)."""
+    kinds it lists (an oversight read, a payment account reveal, a refused action)."""
     await session.execute(
         text(
             "INSERT INTO audit_events (workspace_id, group_id, actor_user_id, actor_type,"

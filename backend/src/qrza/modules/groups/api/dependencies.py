@@ -13,9 +13,10 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 
 from qrza.core.errors import ApiError
+from qrza.core.refusals import note_caller
 from qrza.modules.auth.public import CurrentUser
 from qrza.modules.groups.service.scopes import open_group_scope, open_participant_scope
 from qrza.modules.tenancy.public import Sessions, WorkspaceScope
@@ -26,20 +27,26 @@ def _not_found() -> ApiError:
 
 
 async def group_scope(
-    workspace_id: uuid.UUID, group_id: uuid.UUID, user: CurrentUser, sessions: Sessions
+    workspace_id: uuid.UUID,
+    group_id: uuid.UUID,
+    user: CurrentUser,
+    sessions: Sessions,
+    request: Request,
 ) -> AsyncIterator[WorkspaceScope]:
     async with open_group_scope(sessions, user.user_id, workspace_id, group_id) as scope:
         if scope is None:
             raise _not_found()
+        note_caller(request, user.user_id, workspace_id)
         yield scope
 
 
 async def participant_scope(
-    workspace_id: uuid.UUID, user: CurrentUser, sessions: Sessions
+    workspace_id: uuid.UUID, user: CurrentUser, sessions: Sessions, request: Request
 ) -> AsyncIterator[WorkspaceScope]:
     async with open_participant_scope(sessions, user.user_id, workspace_id) as scope:
         if scope is None:
             raise _not_found()
+        note_caller(request, user.user_id, workspace_id)
         yield scope
 
 

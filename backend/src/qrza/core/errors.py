@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from qrza.core.logging import get_logger
+from qrza.core.refusals import note_problem
 from qrza.core.request_id import current_request_id
 from qrza.core.telemetry import report_exception
 
@@ -75,6 +76,7 @@ def problem_response(
     headers: dict[str, str] | None = None,
     extensions: dict[str, Any] | None = None,
 ) -> JSONResponse:
+    note_problem(request, status, code)
     body: dict[str, Any] = {
         "type": "about:blank",
         "title": title or HTTPStatus(status).phrase,
