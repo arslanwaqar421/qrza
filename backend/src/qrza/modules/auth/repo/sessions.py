@@ -228,6 +228,37 @@ async def is_live(session: AsyncSession, session_id: uuid.UUID) -> bool:
     return row is not None
 
 
+@dataclass(frozen=True, slots=True)
+class EarlierSignIn:
+    user_agent: str | None
+    ip_address: str | None
+
+
+async def familiar_candidates(
+    session: AsyncSession, new_session_id: uuid.UUID, days: int
+) -> list[EarlierSignIn]:
+    """The context user's earlier sessions used in the last ``days`` that can make a
+    sign-in familiar: live, expired, or ended by signing out or deactivating.
+
+    Only sessions created before the new one count, so sign-ins made at the same
+    time cannot vouch for each other: the first of them is always compared with
+    what was there before."""
+    rows = (
+        await session.execute(
+            text(
+                "SELECT DISTINCT s.user_agent, host(s.ip_address) AS ip FROM auth_sessions s"
+                " JOIN auth_sessions n ON n.id = :id AND n.user_id = s.user_id"
+                " WHERE s.user_id = app.current_user_id()"
+                " AND (s.created_at, s.id) < (n.created_at, n.id)"
+                " AND s.last_used_at > now() - make_interval(days => :days)"
+                " AND (s.revoked_at IS NULL OR s.revoked_reason IN ('logout', 'deactivated'))"
+            ),
+            {"id": new_session_id, "days": days},
+        )
+    ).all()
+    return [EarlierSignIn(user_agent=row.user_agent, ip_address=row.ip) for row in rows]
+
+
 async def list_live(session: AsyncSession) -> list[LiveSession]:
     """The context user's live sessions, the most recently used first."""
     rows = (

@@ -114,6 +114,32 @@ async def test_a_guest_picks_a_category_previews_and_reads_an_expenses_history(
         assert [r["created_by"]["display_name"] for r in history["items"]] == ["Outsider"]
 
 
+async def test_a_guest_filters_and_searches_only_their_groups_list(
+    api: Api, team: Team, trip: str
+) -> None:
+    await joined(api, team, trip)
+    guest = team.outsider
+    made = await record(api, team, trip, guest, guest, team.member)
+    await record(api, team, trip, team.member, team.member)
+    path = f"{team.path}/groups/{trip}/expenses"
+    found = await api.ok(
+        "GET",
+        path,
+        guest,
+        q="grocer",
+        category_id=made["category"]["id"],
+        paid_by=str(guest.id),
+        involving_me="true",
+        status="active",
+        to=made["expense_date"],
+        **{"from": made["expense_date"]},
+    )
+    assert [e["id"] for e in found["data"]] == [made["id"]]
+    for params in ({}, {"q": "grocer"}, {"paid_by": str(guest.id)}):
+        response = await api.call("GET", f"{team.path}/expenses", guest, **params)
+        assert response.status_code == 404, params
+
+
 # ---------------------------------------------------------------- payments
 
 

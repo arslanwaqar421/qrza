@@ -18,9 +18,10 @@ import { SETTLEMENT_METHOD_LABEL } from "@/lib/client/labels";
 import { canCreateGroup, canManageInvitations, canReadWorkspaceReport } from "@/lib/client/permissions";
 import { chartMonths, monthsBefore } from "@/lib/client/reports";
 import { useAccount } from "@/lib/client/session";
-import type { Dashboard, Group, Settlement, WorkspaceReport } from "@/lib/client/types";
+import { type Together, together } from "@/lib/client/together";
+import type { Dashboard, Group, WorkspaceReport } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
-import { answerSettlement, askWhyRejected, settlementText, useWaiting } from "@/lib/client/waiting";
+import { answerTogether, askWhyRejected, settlementText, useWaiting } from "@/lib/client/waiting";
 import { useWorkspace } from "@/lib/client/workspace";
 
 /** How many months of spending the home page shows. */
@@ -105,14 +106,15 @@ function WaitingForYou({ awaiting, onAnswered }: { awaiting: number; onAnswered:
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   if (list === null) return null;
 
-  async function answer(settlement: Settlement, action: "confirm" | "reject") {
-    const note = action === "reject" ? await askWhyRejected(settlement) : "";
+  async function answer(payment: Together, action: "confirm" | "reject") {
+    const note = action === "reject" ? await askWhyRejected(payment) : "";
     if (note === null) return;
-    setBusy(settlement.id);
+    const [{ id }] = payment.items;
+    setBusy(id);
     setError(null);
     try {
-      await answerSettlement(workspace.id, settlement, action, note);
-      setAnswered((ids) => new Set(ids).add(settlement.id));
+      await answerTogether(workspace.id, payment, action, note);
+      setAnswered((ids) => new Set(ids).add(id));
       dialogs.toast(action === "confirm" ? "Payment confirmed" : "They will be told");
       onAnswered();
       setTimeout(() => list?.reload(), FOLD_MS);
@@ -139,22 +141,29 @@ function WaitingForYou({ awaiting, onAnswered }: { awaiting: number; onAnswered:
       )}
       {some && (
         <div>
-          {list.items.map((settlement) => {
-            const group = groupName(settlement.group_id);
+          {together(list.items).map((payment) => {
+            const [settlement] = payment.items;
+            const several = payment.items.length > 1;
+            const oneGroup = payment.items.every((item) => item.group_id === settlement.group_id);
+            const group = oneGroup ? groupName(settlement.group_id) : undefined;
             const gone = answered.has(settlement.id);
             const base = `/workspaces/${workspace.id}/groups/${settlement.group_id}`;
             return (
               <div key={settlement.id} className={gone ? "fold shut" : "fold"}>
                 <div>
-                  <div className="ask" role="group" aria-label={`Payment from ${payerName(settlement)}`}>
+                  <div className="ask" role="group" aria-label={`Payment from ${payerName(payment)}`}>
                     <p>
                       <strong>
-                        {payerName(settlement)} paid you {settlementText(settlement)}
+                        {payerName(payment)} paid you {settlementText(payment)}
                       </strong>
                       <br />
                       <span className="sub">
                         {SETTLEMENT_METHOD_LABEL[settlement.method] ?? "Another way"}, for{" "}
-                        <Link href={`${base}/expenses/${settlement.expense_id}`}>an expense</Link>
+                        {several ? (
+                          `${payment.items.length} bills`
+                        ) : (
+                          <Link href={`${base}/expenses/${settlement.expense_id}`}>an expense</Link>
+                        )}
                         {group && ` in ${group}`}
                         {settlement.note && ` (${settlement.note})`}
                       </span>
@@ -163,11 +172,11 @@ function WaitingForYou({ awaiting, onAnswered }: { awaiting: number; onAnswered:
                       type="button"
                       className="secondary"
                       disabled={busy !== null || gone}
-                      onClick={() => answer(settlement, "reject")}
+                      onClick={() => answer(payment, "reject")}
                     >
                       Not received
                     </button>
-                    <button type="button" disabled={busy !== null || gone} onClick={() => answer(settlement, "confirm")}>
+                    <button type="button" disabled={busy !== null || gone} onClick={() => answer(payment, "confirm")}>
                       Confirm
                     </button>
                   </div>
@@ -188,8 +197,8 @@ function WaitingForYou({ awaiting, onAnswered }: { awaiting: number; onAnswered:
   );
 }
 
-function payerName(settlement: Settlement): string {
-  return settlement.payer.display_name ?? "A former member";
+function payerName(payment: Together): string {
+  return payment.payer.display_name ?? "A former member";
 }
 
 /** What the groups the current user takes part in spent, a bar for each month. */

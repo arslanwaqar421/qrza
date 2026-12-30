@@ -16,6 +16,10 @@ redeems it for a new session. An account whose deletion was requested gets 409
 ``/cancel-deletion`` in the same way, until its 30 days are over (then 401). A
 wrong password stays the generic 401.
 
+A sign-in to an existing account from an unfamiliar device or place mails its
+verified address, and verifying an address (or creating an account with Google)
+mails a welcome; neither changes any response.
+
 Asking for a password reset answers 202 with no body before anything is looked
 up (the work runs after the response), so neither the answer nor its timing says
 whether the email has an account. An invalid, expired or used verification or
@@ -77,6 +81,7 @@ from qrza.modules.auth.api.dependencies import (
     mailer,
     password_work,
     session_factory,
+    sign_in_mail,
     signing_keys,
     unauthenticated,
 )
@@ -132,6 +137,7 @@ from qrza.modules.auth.domain.model import AuthenticatedUser, SignedIn, TokenPai
 from qrza.modules.auth.service import accounts, identities, oauth, verification
 from qrza.modules.auth.service.google import GoogleSignIn
 from qrza.modules.auth.service.passwords import PasswordWork
+from qrza.modules.auth.service.sign_in_mail import SignInMail
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -174,6 +180,7 @@ Cities = Annotated[IpCities, Depends(ip_cities)]
 Work = Annotated[PasswordWork, Depends(password_work)]
 Mail = Annotated[Mailer, Depends(mailer)]
 Links = Annotated[AppLinks, Depends(app_links)]
+SignInMails = Annotated[SignInMail, Depends(sign_in_mail)]
 
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 
@@ -302,6 +309,7 @@ async def login(
     work: Work,
     client: Client,
     ip: ClientIp,
+    sign_in_mails: SignInMails,
 ) -> SignInResponse:
     redis = _redis(request)
     await enforce(redis, [RateRule("login:ip", ip, LOGIN_PER_IP)])
@@ -322,7 +330,13 @@ async def login(
     failed = False
     try:
         signed_in = await accounts.login(
-            sessions, keys, work, email=body.email, password=body.password, client=client
+            sessions,
+            keys,
+            work,
+            email=body.email,
+            password=body.password,
+            client=client,
+            mail=sign_in_mails,
         )
     except InvalidCredentialsError:
         failed = True
@@ -352,10 +366,13 @@ async def reactivate(
     keys: Keys,
     client: Client,
     ip: ClientIp,
+    sign_in_mails: SignInMails,
 ) -> SignInResponse:
     await enforce(_redis(request), [RateRule("reactivate:ip", ip, LOGIN_PER_IP)])
     try:
-        signed_in = await accounts.reactivate(sessions, keys, ticket=body.ticket, client=client)
+        signed_in = await accounts.reactivate(
+            sessions, keys, ticket=body.ticket, client=client, mail=sign_in_mails
+        )
     except InvalidSingleUseTokenError:
         raise _invalid_token() from None
     response.headers.update(NO_STORE)
@@ -372,11 +389,12 @@ async def cancel_deletion(
     keys: Keys,
     client: Client,
     ip: ClientIp,
+    sign_in_mails: SignInMails,
 ) -> SignInResponse:
     await enforce(_redis(request), [RateRule("cancel_deletion:ip", ip, LOGIN_PER_IP)])
     try:
         signed_in = await accounts.cancel_deletion(
-            sessions, keys, ticket=body.ticket, client=client
+            sessions, keys, ticket=body.ticket, client=client, mail=sign_in_mails
         )
     except InvalidSingleUseTokenError:
         raise _invalid_token() from None
@@ -472,6 +490,7 @@ async def oauth_sign_in(
     keys: Keys,
     client: Client,
     ip: ClientIp,
+    sign_in_mails: SignInMails,
 ) -> SignInResponse:
     google = _google(request, provider)
     redis = _redis(request)
@@ -486,6 +505,7 @@ async def oauth_sign_in(
             id_token=body.id_token,
             nonce=body.nonce,
             client=client,
+            mail=sign_in_mails,
         ),
     )
 
@@ -689,6 +709,7 @@ async def oauth_callback(
     keys: Keys,
     client: Client,
     ip: ClientIp,
+    sign_in_mails: SignInMails,
 ) -> SignInResponse:
     google = _google(request, provider, web=True)
     redis = _redis(request)
@@ -704,6 +725,7 @@ async def oauth_callback(
             state=state,
             binding=binding,
             client=client,
+            mail=sign_in_mails,
         ),
     )
 
@@ -749,11 +771,11 @@ async def logout_all(user: CurrentUser, sessions: Sessions) -> Response:
 
 @router.post("/email/verify", status_code=status.HTTP_204_NO_CONTENT)
 async def verify_email(
-    *, body: VerifyEmailRequest, request: Request, sessions: Sessions, ip: ClientIp
+    *, body: VerifyEmailRequest, request: Request, sessions: Sessions, mail: Mail, ip: ClientIp
 ) -> Response:
     await enforce(_redis(request), [RateRule("verify:ip", ip, VERIFY_PER_IP)])
     try:
-        await verification.verify_email(sessions, body.token)
+        await verification.verify_email(sessions, mail, body.token)
     except InvalidSingleUseTokenError:
         raise _invalid_token() from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)

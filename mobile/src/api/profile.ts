@@ -5,14 +5,13 @@
 
 import { session } from "../auth/session";
 import { allPages } from "./paging";
-import type { Locale, Profile } from "./types";
+import type { Profile } from "./types";
 import type { Role } from "./workspaces";
 
 export type ProfileChanges = {
   display_name?: string;
   /** E.164, such as +923001234567; null removes it. */
   phone_e164?: string | null;
-  locale?: Locale;
 };
 
 /** One of the person's workspaces, with their role and unread notifications there. */
@@ -31,11 +30,6 @@ export type MyWorkspace = {
   /** The workspace the person opened last. */
   last_active: boolean;
 };
-
-export const LOCALE_OPTIONS: readonly { value: Locale; label: string }[] = [
-  { value: "en", label: "English" },
-  { value: "ur", label: "اردو (Urdu)" },
-];
 
 export function getProfile(signal?: AbortSignal): Promise<Profile> {
   return session.authorized<Profile>("/me", { signal });

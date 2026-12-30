@@ -4,9 +4,10 @@ import { AccessibilityInfo, Pressable, Text, View } from "react-native";
 
 import { SignedOutError } from "../api/errors";
 import type { WaitingPayment } from "../api/home";
-import { confirmSettlement } from "../api/settlements";
+import { answerSettlements } from "../api/settlements";
 import { formatShort } from "../data/money";
 import { confirmError } from "../data/settleUp";
+import { type Together, together } from "../data/together";
 import { Button } from "./Button";
 import { Icon } from "./Icon";
 import { Notice } from "./Notice";
@@ -21,8 +22,8 @@ type Props = {
 };
 
 /**
- * Payments to the signed-in person that they have yet to say arrived. Confirm does
- * it here; the rest of the card opens the payment, where it can be rejected.
+ * Payments to the signed-in person that they have yet to say arrived; one made for
+ * several bills shows once. Confirm does it here; the rest of the card opens the payment, where it can be rejected.
  */
 export function WaitingPayments({ payments, onConfirmed }: Props) {
   const styles = useStyles();
@@ -41,19 +42,24 @@ export function WaitingPayments({ payments, onConfirmed }: Props) {
   }, []);
 
   // One just confirmed goes at once, before the balances are read again.
-  const waiting = payments.filter((payment) => !confirmed.includes(payment.settlement_id));
+  const waiting = together(
+    payments.filter((payment) => !confirmed.includes(payment.settlement_id)),
+    (payment) => `${payment.workspace_id} ${payment.payer.id}`,
+  );
   const shown = showAll ? waiting : waiting.slice(0, SHOWN);
   const more = waiting.length - shown.length;
 
-  async function confirm({ settlement_id: id, workspace_id: workspaceId }: WaitingPayment) {
+  async function confirm({ items }: Together<WaitingPayment>) {
+    const [{ settlement_id: id, workspace_id: workspaceId }] = items;
+    const ids = items.map((payment) => payment.settlement_id);
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(id);
     setProblem(null);
     try {
-      await confirmSettlement(workspaceId, id);
+      await answerSettlements(workspaceId, ids, "confirm");
       if (!mounted.current) return;
-      setConfirmed((before) => [...before, id]);
+      setConfirmed((before) => [...before, ...ids]);
       AccessibilityInfo.announceForAccessibility("Payment confirmed");
       onConfirmed();
     } catch (error) {
@@ -78,10 +84,10 @@ export function WaitingPayments({ payments, onConfirmed }: Props) {
       ) : null}
       {shown.map((payment) => (
         <PaymentCard
-          key={payment.settlement_id}
+          key={payment.items[0].settlement_id}
           payment={payment}
-          busy={busy === payment.settlement_id}
-          problem={problem?.id === payment.settlement_id ? problem.message : null}
+          busy={busy === payment.items[0].settlement_id}
+          problem={problem?.id === payment.items[0].settlement_id ? problem.message : null}
           onConfirm={() => void confirm(payment)}
         />
       ))}
@@ -102,7 +108,7 @@ function PaymentCard({
   problem,
   onConfirm,
 }: {
-  payment: WaitingPayment;
+  payment: Together<WaitingPayment>;
   busy: boolean;
   problem: string | null;
   onConfirm: () => void;
@@ -110,7 +116,16 @@ function PaymentCard({
   const styles = useStyles();
   const router = useRouter();
   const amount = formatShort(payment.amount.amount, payment.amount.currency);
-  const who = payment.payer.display_name ?? "Someone";
+  const { items } = payment;
+  const [first] = items;
+  const who = first.payer.display_name ?? "Someone";
+  const oneGroup = items.every((item) => item.group_id === first.group_id);
+  const what = [
+    items.length > 1 ? `${items.length} bills` : null,
+    oneGroup ? first.group_name : null,
+  ]
+    .filter(Boolean)
+    .join(" in ");
   return (
     <View style={styles.card}>
       <View style={styles.line}>
@@ -118,18 +133,25 @@ function PaymentCard({
           accessibilityRole="button"
           accessibilityHint="Opens the payment, where you can also say it didn't arrive"
           onPress={() =>
-            router.push({
-              pathname: "/workspaces/[workspaceId]/payments/[settlementId]",
-              params: {
-                workspaceId: payment.workspace_id,
-                settlementId: payment.settlement_id,
-              },
-            })
+            router.push(
+              items.length > 1
+                ? {
+                    pathname: "/workspaces/[workspaceId]/settle",
+                    params: { workspaceId: first.workspace_id },
+                  }
+                : {
+                    pathname: "/workspaces/[workspaceId]/payments/[settlementId]",
+                    params: {
+                      workspaceId: first.workspace_id,
+                      settlementId: first.settlement_id,
+                    },
+                  },
+            )
           }
           style={({ pressed }) => [styles.text, pressed ? styles.pressed : null]}
         >
           <Text style={styles.strong}>{`${who} paid you ${amount}`}</Text>
-          <Text style={styles.body}>{`for ${payment.group_name}. Did you get it?`}</Text>
+          <Text style={styles.body}>{`for ${what}. Did you get it?`}</Text>
         </Pressable>
         <Button
           title="Confirm"

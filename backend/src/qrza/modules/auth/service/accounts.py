@@ -55,6 +55,7 @@ from qrza.modules.auth.repo import tokens as tokens_repo
 from qrza.modules.auth.repo.accounts import OwnProfile
 from qrza.modules.auth.service import tokens, verification
 from qrza.modules.auth.service.passwords import PasswordWork, needs_rehash
+from qrza.modules.auth.service.sign_in_mail import SignInMail
 
 Sessions = async_sessionmaker[AsyncSession]
 
@@ -127,6 +128,23 @@ async def _start_session(
         ),
     )
     return signed_in, session_id
+
+
+async def _notify(
+    sessions: Sessions,
+    mail: SignInMail,
+    signed_in: SignedIn,
+    session_id: uuid.UUID,
+    client: ClientInfo,
+) -> None:
+    """After an existing account's new session has committed."""
+    await mail.notify_if_unfamiliar(
+        sessions,
+        signed_in.account,
+        session_id,
+        ip_address=client.ip_address,
+        user_agent=client.user_agent,
+    )
 
 
 async def _issue_ticket(
@@ -206,6 +224,7 @@ async def login(
     email: str,
     password: str,
     client: ClientInfo,
+    mail: SignInMail,
 ) -> SignedIn:
     """Check the password (a dummy check when there is no account) and start a session."""
     async with tenant_session(sessions, _context()) as session:
@@ -222,6 +241,7 @@ async def login(
             await accounts_repo.replace_password_hash(session, new_hash)
         signed_in, session_id = await _start_session(session, keys, client)
     log.info("login_succeeded", user_id=str(found.user_id), session_id=str(session_id))
+    await _notify(sessions, mail, signed_in, session_id, client)
     return signed_in
 
 
@@ -237,7 +257,11 @@ class ProviderAccount:
 
 
 async def sign_in_with_provider(
-    sessions: Sessions, keys: SigningKeys, account: ProviderAccount, client: ClientInfo
+    sessions: Sessions,
+    keys: SigningKeys,
+    account: ProviderAccount,
+    client: ClientInfo,
+    mail: SignInMail,
 ) -> tuple[SignedIn, bool]:
     """Sign in the user linked to the provider subject, or create one (with its
     personal workspace, the identity and the provider-verified email) when none
@@ -263,6 +287,7 @@ async def sign_in_with_provider(
                 user_id=str(user_id),
                 session_id=str(session_id),
             )
+            await _notify(sessions, mail, signed_in, session_id, client)
             return signed_in, False
         if account.email is None or not account.email_verified:
             raise ProviderEmailNotVerifiedError
@@ -308,6 +333,7 @@ async def sign_in_with_provider(
             user_id=str(user_id),
             session_id=str(session_id),
         )
+        await mail.welcome(account.email)
         return signed_in, True
     raise AssertionError("unreachable")  # pragma: no cover
 
@@ -448,11 +474,13 @@ async def revoke_session(
     sessions: Sessions, user: AuthenticatedUser, session_id: uuid.UUID
 ) -> None:
     """Sign one of the caller's devices out (its whole family). The caller's own
-    session may be revoked too, which is a logout."""
+    session may be revoked too, which is a logout. A removed device is not familiar
+    when it signs in again."""
+    reason = "logout" if session_id == user.session_id else "device_removed"
     async with tenant_session(sessions, _context(user.user_id)) as session:
         if not await sessions_repo.is_live(session, session_id):
             raise SessionNotFoundError
-        await sessions_repo.revoke_session_family(session, session_id, "logout")
+        await sessions_repo.revoke_session_family(session, session_id, reason)
     log.info("session_revoked", user_id=str(user.user_id), session_id=str(session_id))
 
 
@@ -645,6 +673,7 @@ async def _redeem_ticket(
     purpose: tokens_repo.Purpose,
     status: str,
     client: ClientInfo,
+    mail: SignInMail,
 ) -> SignedIn:
     """Make an account of this status active again and start a session.
     InvalidSingleUseTokenError for an unknown, used or expired ticket, one of another
@@ -671,11 +700,12 @@ async def _redeem_ticket(
         await accounts_repo.set_status(session, "active")
         signed_in, session_id = await _start_session(session, keys, client)
     log.info("account_restored", was=status, user_id=str(user_id), session_id=str(session_id))
+    await _notify(sessions, mail, signed_in, session_id, client)
     return signed_in
 
 
 async def reactivate(
-    sessions: Sessions, keys: SigningKeys, *, ticket: str, client: ClientInfo
+    sessions: Sessions, keys: SigningKeys, *, ticket: str, client: ClientInfo, mail: SignInMail
 ) -> SignedIn:
     """Redeem a reactivation ticket: the account is active again and a new session
     starts. InvalidSingleUseTokenError when it cannot be redeemed."""
@@ -686,11 +716,12 @@ async def reactivate(
         purpose=tokens_repo.REACTIVATION,
         status="deactivated",
         client=client,
+        mail=mail,
     )
 
 
 async def cancel_deletion(
-    sessions: Sessions, keys: SigningKeys, *, ticket: str, client: ClientInfo
+    sessions: Sessions, keys: SigningKeys, *, ticket: str, client: ClientInfo, mail: SignInMail
 ) -> SignedIn:
     """Redeem a cancellation ticket within the 30 days: the account is active again,
     otherwise unchanged, and a new session starts. InvalidSingleUseTokenError when it
@@ -702,4 +733,5 @@ async def cancel_deletion(
         purpose=tokens_repo.DELETION_CANCELLATION,
         status="deletion_requested",
         client=client,
+        mail=mail,
     )

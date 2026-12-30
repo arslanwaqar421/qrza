@@ -354,9 +354,15 @@ describe("record a payment", () => {
     expect(calls.some((c) => c.key.startsWith("POST"))).toBe(false);
   });
 
-  it("offers nothing to a Viewer, through oversight, in an archived group, or on others' or settled debts", async () => {
+  it("lets a Viewer pay their own debt, and tells them to ask where", async () => {
+    stubFetch({ ...people });
+    render(wrap(<RecordPayment expense={expense()} onRecorded={vi.fn()} />, workspace({ role: "viewer" })));
+    expect(await screen.findByRole("button", { name: "Record payment" })).toBeTruthy();
+    expect(screen.getByText(/Viewers can't see payment accounts/)).toBeTruthy();
+  });
+
+  it("offers nothing through oversight, in an archived group, or on others' or settled debts", async () => {
     const cases: [Expense, Workspace, boolean, Group][] = [
-      [expense(), workspace({ role: "viewer" }), false, group()],
       [expense(), workspace({ role: "admin" }), true, group()],
       [expense(), workspace(), false, group({ status: "archived" })],
       [expense([debt({ debtor_id: "u3", creditor_id: "u2" })]), workspace(), false, group()],

@@ -158,6 +158,32 @@ describe("workspace home", () => {
     expect(calls.filter((c) => c.key === DASHBOARD)).toHaveLength(2);
   });
 
+  it("shows a payment made for several bills once, and confirms all of it", async () => {
+    vi.spyOn(dialogs, "toast").mockImplementation(() => {});
+    const calls = stubFetch({
+      [DASHBOARD]: () => Response.json(dashboard()),
+      [WAITING]: () =>
+        Response.json({
+          data: [
+            payment(),
+            payment({ id: "s2", amount: { amount: "20.50", currency: "PKR" } }),
+            payment({ id: "s3", created_at: "2026-12-19T10:00:00Z" }),
+          ],
+          next_cursor: null,
+        }),
+      [`POST ${API}/settlements/batch/confirm`]: () => Response.json({ data: [] }),
+    });
+    renderHome();
+    const [both, alone] = await screen.findAllByRole("group", { name: "Payment from Sana" });
+    expect(both.textContent).toContain("Sana paid you PKR 520.50");
+    expect(both.textContent).toContain("for 2 bills");
+    expect(alone.textContent).toContain("Sana paid you PKR 500.00");
+    await userEvent.setup().click(within(both).getByRole("button", { name: "Confirm" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.key.startsWith("POST"))?.body).toEqual({ settlement_ids: ["s1", "s2"] }),
+    );
+  });
+
   it("says a payment never came, with why, and shows a refusal", async () => {
     const prompt = vi.spyOn(dialogs, "prompt").mockResolvedValueOnce(null).mockResolvedValueOnce("Not in my account");
     const calls = stubFetch({
