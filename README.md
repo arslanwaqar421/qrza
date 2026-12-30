@@ -49,6 +49,9 @@ uv sync                          # Python 3.12 and all dependencies into .venv
 uv run uvicorn qrza.main:app --reload   # needs Postgres and Redis, e.g. from compose
 ```
 
+Load testing against the planned capacity, and the latest results:
+[docs/load-test.md](docs/load-test.md).
+
 Settings come from `QRZA_*` environment variables, or from the repository's
 `.env` (copied from `.env.example`) and then `backend/.env`. `QRZA_ENVIRONMENT`
 (`local`, `test`, `staging` or `production`) must always be set; nothing
