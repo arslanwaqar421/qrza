@@ -3,14 +3,13 @@ import { useRef, useState } from "react";
 import { AccessibilityInfo, Text } from "react-native";
 
 import { failedFields, messageFor, SignedOutError } from "../../api/errors";
-import { getProfile, LOCALE_OPTIONS, type ProfileChanges, updateProfile } from "../../api/profile";
-import type { Locale, Profile } from "../../api/types";
+import { getProfile, type ProfileChanges, updateProfile } from "../../api/profile";
+import type { Profile } from "../../api/types";
 import { session } from "../../auth/session";
 import { DISPLAY_NAME_MAX, displayNameError } from "../../auth/validation";
 import { phoneError, toE164 } from "../../data/phone";
 import { useQuery } from "../../data/useQuery";
 import { Button } from "../../ui/Button";
-import { Choice } from "../../ui/Choice";
 import { Loadable } from "../../ui/Loadable";
 import { Notice } from "../../ui/Notice";
 import { PictureEditor } from "../../ui/PictureEditor";
@@ -19,7 +18,7 @@ import { Screen } from "../../ui/Screen";
 import { TextField } from "../../ui/TextField";
 import { makeStyles } from "../../ui/theme";
 
-/** The signed-in person's own profile: name, an unverified phone, and language. */
+/** The signed-in person's own profile: name and an unverified phone. */
 export default function ProfileScreen() {
   const query = useQuery(getProfile);
   const profile = query.data;
@@ -47,7 +46,6 @@ function ProfileForm({ profile: loaded }: { profile: Profile }) {
   const [profile, setProfile] = useState(loaded);
   const [name, setName] = useState(profile.display_name);
   const [phone, setPhone] = useState(profile.phone_e164 ?? "");
-  const [locale, setLocale] = useState<Locale>(profile.locale === "ur" ? "ur" : "en");
   const [errors, setErrors] = useState<Errors>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -71,7 +69,6 @@ function ProfileForm({ profile: loaded }: { profile: Profile }) {
     const cleanPhone = toE164(phone);
     if (cleanName !== profile.display_name) changes.display_name = cleanName;
     if (cleanPhone !== profile.phone_e164) changes.phone_e164 = cleanPhone;
-    if (locale !== profile.locale) changes.locale = locale;
     if (Object.keys(changes).length === 0) {
       setSaved(true);
       return;
@@ -150,13 +147,6 @@ function ProfileForm({ profile: loaded }: { profile: Profile }) {
       <Text style={styles.muted}>
         {"Not verified. It's only shown on your profile; QRZA doesn't use it to sign you in or message you. Leave it empty to remove it."}
       </Text>
-      <Choice
-        label="Language"
-        options={LOCALE_OPTIONS}
-        value={locale}
-        onChange={setLocale}
-        disabled={busy}
-      />
       <Button title="Save profile" onPress={() => void save()} busy={busy} />
     </>
   );

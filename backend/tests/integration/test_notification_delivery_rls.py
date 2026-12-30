@@ -83,7 +83,7 @@ async def test_the_actor_sees_only_what_this_transaction_caused(
     # Nor does anyone who caused nothing in their own transaction.
     assert await run(app_sessions, MINE, user=world.admin, workspace=world.ws) == []
     # The recipients see their own, as before.
-    assert len(await run(app_sessions, MINE, user=world.ali)) == 2
+    assert len(await run(app_sessions, MINE, user=world.ali)) == 3  # with "added to a group"
     # The actor still cannot mark them read.
     async with tenant_session(app_sessions, context) as s:
         await s.execute(text(DEMOTE), {"role": "member", "m": world.sara})

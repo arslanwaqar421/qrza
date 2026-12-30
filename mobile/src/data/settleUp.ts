@@ -6,7 +6,7 @@
 
 import { ApiError, messageFor } from "../api/errors";
 import type { DebtDetail, DebtView, PersonNet } from "../api/debts";
-import { NOTE_MAX, type NewSettlement, type SettlementMethod } from "../api/settlements";
+import { NOTE_MAX, type SettlementMethod } from "../api/settlements";
 import { currencyDecimals, formatMinor, parseMoney } from "./expenseForm";
 import { direction, formatAmount, magnitude } from "./money";
 import { cleanMultiline, expenseNotesError } from "./textRules";
@@ -59,8 +59,11 @@ export type PaymentForm = {
 
 export type PaymentErrors = { amount?: string; method?: string; note?: string };
 
+/** A payment form that is right: the amount in minor units, a method and the note. */
+export type PaymentValues = { units: bigint; method: SettlementMethod; note: string | null };
+
 export type CheckedPayment =
-  | { ok: true; body: NewSettlement }
+  | { ok: true; values: PaymentValues }
   | { ok: false; errors: PaymentErrors; first: string };
 
 /** A new payment: the whole of what can still be paid, no method yet. */
@@ -69,12 +72,11 @@ export function newPaymentForm(payable: bigint, currency: string): PaymentForm {
 }
 
 /**
- * Check the payment form against what can still be paid and, when it's right,
- * build the request body. Problems are in app-owned words.
+ * Check the payment form against what can still be paid. Problems are in
+ * app-owned words.
  */
 export function checkPayment(
   form: PaymentForm,
-  debtId: string,
   currency: string,
   payable: bigint,
 ): CheckedPayment {
@@ -85,7 +87,7 @@ export function checkPayment(
     errors.amount =
       payable > ZERO
         ? `That's more than the ${formatAmount(formatMinor(payable, currency), currency)} left to pay.`
-        : "Nothing is left to pay on this debt.";
+        : "Nothing is left to pay.";
   }
   if (!form.method) errors.method = "Pick how it was paid.";
   const noteProblem = expenseNotesError(form.note, NOTE_MAX);
@@ -97,9 +99,8 @@ export function checkPayment(
   }
   return {
     ok: true,
-    body: {
-      debt_id: debtId,
-      amount: { amount: formatMinor(amount.value, currency), currency },
+    values: {
+      units: amount.value,
       method: form.method,
       note: cleanMultiline(form.note) || null,
     },
@@ -176,12 +177,12 @@ export const GROUP_ARCHIVED_PAYMENTS = "This group is archived, so payments can'
 
 /**
  * Why the signed-in person can't record a payment against this debt here, or
- * null when they can: one of its two people, not a Viewer, in an active
+ * null when they can: one of its two people, whatever their role, in an active
  * workspace and group, with something left to pay. The group is null when it
  * couldn't be read. The server still decides.
  */
 export function whyCantPay(
-  workspace: { status: string; role: string },
+  workspace: { status: string },
   debt: Pick<DebtView, "debtor" | "creditor" | "status">,
   me: string | null,
   payable: bigint | null,
@@ -194,7 +195,6 @@ export function whyCantPay(
     return "This workspace is archived, so payments can't be recorded.";
   }
   if (group !== null && group.status !== "active") return GROUP_ARCHIVED_PAYMENTS;
-  if (workspace.role === "viewer") return "Viewers can see debts but can't record payments.";
   if (debt.status !== "open" && debt.status !== "partially_settled") {
     return "This debt is already settled or closed.";
   }

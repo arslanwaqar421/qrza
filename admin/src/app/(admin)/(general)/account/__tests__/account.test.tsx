@@ -45,18 +45,34 @@ describe("account page", () => {
   it("sends only what changed and updates the name shown in the app", async () => {
     const calls = stubFetch({
       "GET /api/bff/me": () => Response.json(profile()),
-      "PATCH /api/bff/me": () => Response.json(profile({ display_name: "Ayesha K", locale: "ur" })),
+      "PATCH /api/bff/me": () => Response.json(profile({ display_name: "Ayesha K" })),
     });
     render(<AccountPage />);
     const name = await screen.findByLabelText("Display name");
     const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Save profile" }));
+    expect(calls.some((c) => c.key === "PATCH /api/bff/me")).toBe(false);
     await user.clear(name);
     await user.type(name, "Ayesha K");
-    await user.selectOptions(screen.getByLabelText("Language"), "ur");
     await user.click(screen.getByRole("button", { name: "Save profile" }));
     expect(await screen.findByText("Saved.")).toBeTruthy();
-    expect(calls.find((c) => c.key === "PATCH /api/bff/me")?.body).toEqual({ display_name: "Ayesha K", locale: "ur" });
+    expect(calls.find((c) => c.key === "PATCH /api/bff/me")?.body).toEqual({ display_name: "Ayesha K" });
     expect(setAccount).toHaveBeenCalledWith(expect.objectContaining({ display_name: "Ayesha K" }));
+  });
+
+  it("offers no language choice and leaves a stored Urdu locale alone", async () => {
+    const calls = stubFetch({
+      "GET /api/bff/me": () => Response.json(profile({ locale: "ur" })),
+      "PATCH /api/bff/me": () => Response.json(profile({ display_name: "Ayesha K", locale: "ur" })),
+    });
+    render(<AccountPage />);
+    const name = await screen.findByLabelText("Display name");
+    expect(screen.queryByLabelText("Language")).toBeNull();
+    const user = userEvent.setup();
+    await user.type(name, " K");
+    await user.click(screen.getByRole("button", { name: "Save profile" }));
+    expect(await screen.findByText("Saved.")).toBeTruthy();
+    expect(calls.find((c) => c.key === "PATCH /api/bff/me")?.body).toEqual({ display_name: "Ayesha K" });
   });
 
   it("keeps unsaved notification choices when the profile is saved", async () => {

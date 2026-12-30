@@ -45,11 +45,13 @@ export function unreadText(count: UnreadCount | undefined): string | null {
  * Every id is checked to be a UUID before it goes into a path.
  */
 export function notificationHref(
-  item: Pick<AppNotification, "workspace_id" | "entity_type" | "entity_id" | "data">,
+  item: Pick<AppNotification, "workspace_id" | "category" | "entity_type" | "entity_id" | "data">,
 ): string | null {
   const workspaceId = item.workspace_id;
   if (workspaceId === null || !isUuid(workspaceId)) return null;
   const base = `/workspaces/${workspaceId}`;
+  // Several payments made together are confirmed together on the workspace's home.
+  if (item.category === "settlement_pending" && Number(item.data.count) > 1) return base;
   const groupId = item.data.group_id;
   if (typeof groupId !== "string" || !isUuid(groupId)) return base;
   const group = `${base}/groups/${groupId}`;
