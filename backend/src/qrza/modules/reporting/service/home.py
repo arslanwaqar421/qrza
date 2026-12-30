@@ -107,8 +107,8 @@ async def home(sessions: Sessions, user_id: uuid.UUID) -> Home:
             )
             for r in rows
         ]
-        # Nothing can be answered in an archived workspace, or by a Viewer.
-        if place.status == "active" and scope.role != "viewer":
+        # Nothing can be answered in an archived workspace.
+        if place.status == "active":
             waiting += [
                 WaitingPayment(
                     settlement_id=w.settlement_id,

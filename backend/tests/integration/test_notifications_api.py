@@ -9,9 +9,9 @@ import pytest
 from qrza.modules.notifications.service import notifications as service
 
 from .test_expenses_api import body, post, trip
-from .test_groups_api import Api, Person, Team, api, codes, team
+from .test_groups_api import Api, Person, Team, add, api, codes, create_group, team
 from .test_ownership_transfers_api import offer, respond
-from .test_settlements_api import owing, pay, payment, policy
+from .test_settlements_api import bills, owing, pay, pay_together, payment, policy, together
 
 pytestmark = pytest.mark.integration
 
@@ -34,11 +34,16 @@ CATEGORIES = [
 ]
 
 
-async def inbox(api: Api, who: Person, **params: Any) -> list[dict[str, Any]]:
+async def everything(api: Api, who: Person, **params: Any) -> list[dict[str, Any]]:
     response = await api.call("GET", INBOX, who, **params)
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "private, no-store"
     return list(response.json()["data"])
+
+
+async def inbox(api: Api, who: Person, **params: Any) -> list[dict[str, Any]]:
+    """The inbox without "added to a group", which setting up any group writes."""
+    return [n for n in await everything(api, who, **params) if n["category"] != "invitation"]
 
 
 async def unread(api: Api, who: Person) -> int:
@@ -195,6 +200,49 @@ async def test_a_payment_recorded_as_completed_notifies_the_other_party(
     await pay(api, team, team.member, payment(debt, "20.00", method="cash"))
     [recorded, *_] = await inbox(api, team.other)
     assert recorded["body"] == "Member recorded your payment of PKR 20.00"
+
+
+async def test_payments_made_together_are_one_notification(api: Api, team: Team) -> None:
+    await policy(api, team, "recipient_confirmation")
+    group, debts = await bills(api, team, "300.00", "100.00")
+    sent = together([(debts[0], "150.00"), (debts[1], "50.00")])
+    ids = [s["id"] for s in (await pay_together(api, team, team.other, sent)).json()["data"]]
+    [asked] = await inbox(api, team.member)
+    assert summary([asked]) == [
+        (
+            "settlement_pending",
+            "Other says they paid you PKR 200.00 for 2 bills. Confirm or reject it.",
+        )
+    ]
+    assert asked["entity_id"] in ids
+    assert asked["data"] == {"group_id": group, "actor_name": "Other", "count": 2}
+    before = len(await inbox(api, team.other))
+    path = f"{team.path}/settlements/batch/confirm"
+    await api.ok("POST", path, team.member, {"settlement_ids": ids})
+    [confirmed, *rest] = await inbox(api, team.other)
+    assert (len(rest), confirmed["body"]) == (
+        before,
+        "Member confirmed your payment of PKR 200.00 for 2 bills",
+    )
+
+
+async def test_people_hear_that_someone_added_them_to_a_group(api: Api, team: Team) -> None:
+    group = await create_group(api, team, team.member)
+    assert await everything(api, team.member) == []  # they made it themselves
+    await add(api, team, group, team.member, team.viewer)
+    [added] = await everything(api, team.viewer)
+    assert (added["category"], added["title"], added["body"]) == (
+        "invitation",
+        "Added to a group",
+        "Member added you to Trip",
+    )
+    assert (added["entity_type"], added["entity_id"]) == ("group", group)
+    # Brought back after being removed: told again.
+    person = f"{team.path}/groups/{group}/participants/{team.viewer.id}"
+    assert (await api.call("DELETE", person, team.member)).status_code < 300
+    assert len(await everything(api, team.viewer)) == 1
+    await add(api, team, group, team.member, team.viewer)
+    assert len(await everything(api, team.viewer)) == 2
 
 
 async def test_ownership_transfer_offer_and_answer(api: Api, team: Team) -> None:

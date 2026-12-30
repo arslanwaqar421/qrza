@@ -95,7 +95,7 @@ describe("notification settings", () => {
     expect(await screen.findByLabelText("Expense added, push")).toBeTruthy();
     expect(toggle("Expense added, push").props.value).toBe(true);
     expect(toggle("Expense added, email").props.value).toBe(false);
-    expect(toggle("Invitation, email").props.value).toBe(true);
+    expect(toggle("Added to a group, email").props.value).toBe(true);
     expect(screen.getByText(/also have to be allowed for QRZA in this phone's settings/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Save" }).props.accessibilityState.disabled).toBe(true);
   });

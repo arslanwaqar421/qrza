@@ -65,6 +65,16 @@ export function useCanRecordExpense(): boolean {
 }
 
 /**
+ * True when the current user may record and answer payments of their own debts in
+ * the group: any role, a Viewer too, but never through oversight.
+ */
+export function useCanSettle(): boolean {
+  const { workspace } = useWorkspace();
+  const { group, oversight } = useGroup();
+  return !oversight && group.status === "active" && workspace.status === "active";
+}
+
+/**
  * Display names of the group's participants, former ones included, by user id;
  * null until they are read.
  */

@@ -10,6 +10,7 @@ const WS = `/workspaces/${WORKSPACE_ID}`;
 function ref(overrides: Partial<Parameters<typeof notificationHref>[0]> = {}) {
   return {
     workspace_id: WORKSPACE_ID,
+    category: "expense_added",
     entity_type: null,
     entity_id: null,
     data: {},
@@ -37,6 +38,20 @@ describe("notificationHref", () => {
       `${WS}/groups/${GROUP_ID}/payments`,
     );
     expect(notificationHref(ref({ data: { group_id: GROUP_ID } }))).toBe(`${WS}/groups/${GROUP_ID}`);
+  });
+
+  it("opens home, where payments made together are confirmed together", () => {
+    const data = { group_id: GROUP_ID, count: 2 };
+    const asked = { category: "settlement_pending", entity_type: "settlement", entity_id: ENTITY };
+    expect(notificationHref(ref({ ...asked, data }))).toBe(WS);
+    expect(notificationHref(ref({ ...asked, category: "settlement_confirmed", data }))).toBe(
+      `${WS}/groups/${GROUP_ID}/payments`,
+    );
+  });
+
+  it("opens the group someone was added to", () => {
+    const added = { category: "invitation", entity_type: "group", entity_id: GROUP_ID };
+    expect(notificationHref(ref({ ...added, data: { group_id: GROUP_ID } }))).toBe(`${WS}/groups/${GROUP_ID}`);
   });
 
   it("opens the workspace when there is no group", () => {
