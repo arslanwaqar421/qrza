@@ -170,6 +170,8 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      # Proves the qrza-admin image builds; nothing is pushed.
+      - run: docker build -t qrza-admin .
 
   mobile:
     name: Mobile (lint, types, tests, bundle)
