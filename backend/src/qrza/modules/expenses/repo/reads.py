@@ -19,7 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
-from qrza.core.sql import display_name_sql
+from qrza.core.sql import contains_pattern, display_name_sql
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +157,8 @@ _FILTERS = {
     "date_from": " AND e.expense_date >= :date_from",
     "date_to": " AND e.expense_date <= :date_to",
     "status": " AND e.status = :status",
+    # The shown revision's text, so a reversed expense is found by what it was.
+    "q": " AND (sh.title ILIKE :q ESCAPE '\\' OR sh.description ILIKE :q ESCAPE '\\')",
 }
 _SORT = ("e.expense_date", "e.created_at", "e.id")
 _ORDER = " ORDER BY e.expense_date DESC, e.created_at DESC, e.id DESC"
@@ -217,7 +219,9 @@ async def list_expenses(
         if value is None or value is False:
             continue
         sql += _FILTERS[name]
-        if name != "involving_me":
+        if name == "q":
+            params[name] = contains_pattern(value)
+        elif name != "involving_me":
             params[name] = value
     sql += _ORDER + " LIMIT :limit"
     rows = await session.execute(text(sql), params)

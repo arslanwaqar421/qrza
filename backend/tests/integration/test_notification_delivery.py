@@ -29,6 +29,7 @@ from .test_group_invitations_api import answer, invited_token
 from .test_groups_api import Api, Person, Team, create_group, team
 from .test_notifications_api import inbox, matrix
 from .test_ownership_transfers_api import offer
+from .test_settlements_api import bills, pay_together, policy, together
 from .test_workspaces_api import execute, random_ip, verify
 
 pytestmark = pytest.mark.integration
@@ -122,6 +123,22 @@ async def test_a_request_queues_each_notification_it_caused_once_committed(
     await api.ok("GET", f"{team.path}/groups", team.member)
     await api.ok("PUT", "/me/notification-preferences", team.member, matrix())
     assert queue.queued == [(note, team.other.id)]
+
+
+async def test_a_push_says_when_it_is_about_several_payments(
+    api: Api, team: Team, queue: Queue, app_sessions: Sessions
+) -> None:
+    await devices(api, team.member)
+    await policy(api, team, "recipient_confirmation")
+    _, debts = await bills(api, team, "300.00", "100.00")
+    queue.queued.clear()
+    sent = together([(debt, "10.00") for debt in debts])
+    assert (await pay_together(api, team, team.other, sent)).status_code == 201
+    [(note, recipient)] = queue.queued  # one for both payments
+    assert recipient == team.member.id
+    push, _ = await send(app_sessions, note, team.member)
+    assert push.sent[0].body == "A settlement needs your attention."
+    assert push.sent[0].data["count"] == "2"
 
 
 async def test_push_goes_to_the_recipients_devices_and_mail_only_when_chosen(

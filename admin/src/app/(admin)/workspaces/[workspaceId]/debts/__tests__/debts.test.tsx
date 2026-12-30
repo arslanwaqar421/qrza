@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubFetch, workspace, WORKSPACE_ID } from "@/lib/client/__tests__/fixtures";
 import { GROUP_ID } from "@/lib/client/__tests__/group-fixture";
+import { dialogs } from "@/lib/client/dialogs";
 import type { Debt, DebtDetail, Workspace } from "@/lib/client/types";
 import { WorkspaceContext } from "@/lib/client/workspace";
 
@@ -139,6 +140,94 @@ describe("my balances", () => {
       expect.stringContaining("owes you PKR 2,500.00"),
       expect.stringContaining("you owe PKR 1,000.00"),
     ]);
+  });
+});
+
+describe("settling with one person", () => {
+  const me = { id: "me", display_name: "Arslan" };
+  const bilal = { id: "u3", display_name: "Bilal" };
+  const pkr = (amount: string) => ({ amount, currency: "PKR" });
+  const list = (data: unknown[]) => () => Response.json({ data, next_cursor: null });
+  const OPEN = `GET ${API}/debts?counterparty_id=u3&status=open&limit=100`;
+  const PARTLY = `GET ${API}/debts?counterparty_id=u3&status=partially_settled&limit=100`;
+  const bills = {
+    [`GET ${API}/balances/me`]: () =>
+      Response.json({
+        currency: "PKR",
+        owed_to_me: "0.00",
+        i_owe: "360.00",
+        net: "-360.00",
+        people: [{ person: bilal, net: "-360.00" }],
+      }),
+    [OPEN]: list([
+      debt({ id: "d2", expense_title: "Fuel", debtor: me, creditor: bilal, outstanding: pkr("100.00"), created_at: "2026-12-12T10:00:00Z" }),
+      debt({ id: "d3", expense_title: "Tea", debtor: bilal, creditor: me, outstanding: pkr("40.00") }),
+      debt({ id: "d4", group_id: "old", debtor: me, creditor: bilal, outstanding: pkr("9.00") }),
+    ]),
+    [PARTLY]: list([debt({ id: "d1", debtor: me, creditor: bilal, outstanding: pkr("300.00") })]),
+    [`GET ${API}/settlements?status=pending&limit=100`]: list([{ id: "s0", debt_id: "d1", amount: pkr("50.00") }]),
+    [`GET ${API}/groups?limit=100`]: list([
+      { id: GROUP_ID, name: "Hunza trip", status: "active" },
+      { id: "old", name: "Old", status: "archived" },
+    ]),
+    [`GET ${API}/users/u3/payment-accounts`]: () => Response.json({ items: [] }),
+  };
+
+  it("pays every bill at once, the oldest first, less what waits and what is archived", async () => {
+    const toast = vi.spyOn(dialogs, "toast").mockImplementation(() => {});
+    const onRecorded = vi.fn();
+    let answers = 0;
+    const calls = stubFetch({
+      ...bills,
+      [`POST ${API}/settlements/batch`]: () =>
+        (answers += 1) === 1
+          ? Response.json({ code: "internal" }, { status: 500 })
+          : Response.json({ data: [{ id: "s1", status: "pending" }] }, { status: 201 }),
+    });
+    render(wrap(<MyBalancesCard onRecorded={onRecorded} />));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Pay Bilal" }));
+    const amount = await screen.findByLabelText<HTMLInputElement>("Amount (PKR)");
+    expect(amount.value).toBe("350.00");
+    expect(screen.getByText("PKR 50.00 more is waiting for Bilal to confirm.")).toBeTruthy();
+    expect(screen.getByText(/Bilal also owes you PKR 40.00/)).toBeTruthy();
+    expect(screen.getByText("Pays every bill:")).toBeTruthy();
+
+    await user.clear(amount);
+    await user.type(amount, "350.01");
+    expect(screen.getByText(/That's more than the PKR 350.00 left to pay/)).toBeTruthy();
+    await user.clear(amount);
+    await user.type(amount, "270");
+    const pays = within(screen.getByRole("region", { name: "What it pays" })).getAllByRole("listitem");
+    expect(pays.map((row) => row.textContent)).toEqual(["DinnerPKR 250.00", "FuelPKR 20.00of PKR 100.00"]);
+
+    await user.selectOptions(screen.getByLabelText("How it was paid"), "cash");
+    await user.click(screen.getByRole("button", { name: "Record payment" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Record payment" }));
+    await waitFor(() => expect(onRecorded).toHaveBeenCalledOnce());
+    expect(toast).toHaveBeenCalledWith("Recorded. It counts once Bilal confirms it.");
+    const posts = calls.filter((c) => c.key.startsWith("POST"));
+    expect(posts).toHaveLength(2);
+    expect(posts[1].body).toEqual({
+      items: [
+        { debt_id: "d1", amount: pkr("250.00") },
+        { debt_id: "d2", amount: pkr("20.00") },
+      ],
+      method: "cash",
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("switches to money owed the other way", async () => {
+    stubFetch(bills);
+    render(wrap(<MyBalancesCard />, workspace({ role: "viewer" })));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Pay Bilal" }));
+    expect(await screen.findByText(/Viewers can't see payment accounts/)).toBeTruthy();
+    await user.click(await screen.findByRole("button", { name: "Record money from Bilal" }));
+    expect(screen.getByLabelText<HTMLInputElement>("Amount (PKR)").value).toBe("40.00");
+    expect(screen.getByText(/Bilal owes you/).textContent).toContain("PKR 40.00 for Tea.");
   });
 });
 

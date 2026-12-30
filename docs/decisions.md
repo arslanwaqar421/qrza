@@ -330,6 +330,29 @@ unknown), the "IP city" the API spec asks for and #205 left out.
   Keep it on both screens.
 - It is off until `QRZA_IP_CITY_DB` is set; a private address has no city.
 
+## 2026-12-28: Settling up is easier
+
+Recky asked for these after a check of the app against the plan (#279, #280, #281).
+
+- A Viewer records, confirms, rejects and cancels payments on debts they are part of.
+  They can be put on an expense, so they can owe or be owed; before, they could neither
+  pay nor leave. This overrides the "Viewer is read-only" rows for settlements in the
+  approved matrix. A Viewer still adds no expense, uploads nothing (payment proof too)
+  and sees nobody's payment account: the apps tell them to ask where to pay.
+- One payment can cover several debts between the same two people, owed the same way.
+  `POST /settlements/batch` takes up to 50 `{debt_id, amount}` and an Idempotency-Key and
+  records all or none. Each debt keeps a settlement of its own, as PRD 9.1 asks. The apps
+  ask for one amount and spread it over the oldest bills first, and say which it pays.
+  Money owed the other way is never offset: it is recorded separately.
+- `POST /settlements/batch/{confirm,reject,cancel}` answers several, all or none. Payments
+  recorded together have the same `created_at`; the apps show those as one.
+- The other person gets one notification for payments recorded or answered together, with
+  the total and `data.count`.
+- Someone added to a group by another person is notified and can open it. It uses the
+  `invitation` category, which nothing used; the apps call it "Added to a group". Joining
+  by accepting an invitation, creating a group or being handed one sends nothing.
+- What a guest may do stays as decided on 2026-12-25; #282 asks whether to open it up.
+
 ## 2026-12-30: Welcome mail and notice of an unfamiliar sign-in
 
 - A welcome is mailed once an address is verified. A sign-in to an existing account

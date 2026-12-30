@@ -3,35 +3,34 @@
 import { useState, type FormEvent } from "react";
 
 import { ErrorText } from "@/components/error-text";
+import { PayeeAccounts } from "@/components/payee-accounts";
+import { PaymentFields } from "@/components/payment-fields";
 import { useAllPages } from "@/lib/client/all-pages";
 import { api, ApiError } from "@/lib/client/api";
-import { amountPattern, currencyExponent } from "@/lib/client/currencies";
+import { currencyExponent } from "@/lib/client/currencies";
 import { dialogs } from "@/lib/client/dialogs";
-import { useCanRecordExpense, useParticipantNames } from "@/lib/client/group";
+import { useCanSettle, useParticipantNames } from "@/lib/client/group";
 import { newIdempotencyKey } from "@/lib/client/ids";
-import { SETTLEMENT_METHOD_LABEL } from "@/lib/client/labels";
 import { formatAmount, fromMinor, toMinor } from "@/lib/client/money";
 import { useAccount } from "@/lib/client/session";
-import type { Expense, ExpenseDebt, Settlement, SettlementMethod } from "@/lib/client/types";
+import type { Expense, ExpenseDebt, Settlement } from "@/lib/client/types";
 import { useWorkspace } from "@/lib/client/workspace";
 
 import { Proofs } from "../../proofs";
-import { PayeeAccounts } from "./payee-accounts";
 
 const PAYABLE = new Set(["open", "partially_settled"]);
-const METHODS = Object.keys(SETTLEMENT_METHOD_LABEL) as SettlementMethod[];
 
 /**
  * Record a payment against one of this expense's debts. Only the two people on a
- * debt may record one (backend settlements service), never through oversight.
+ * debt may record one, whatever their role (backend settlements service), never through oversight.
  */
 export function RecordPayment({ expense, onRecorded }: { expense: Expense; onRecorded: () => void }) {
-  const canWrite = useCanRecordExpense();
+  const canSettle = useCanSettle();
   const account = useAccount();
   const names = useParticipantNames();
   // Kept here so the message stays once the debt is paid off and the form goes away.
   const [done, setDone] = useState<{ message: string; settlement: Settlement } | null>(null);
-  if (!canWrite || expense.status !== "active") return null;
+  if (!canSettle || expense.status !== "active") return null;
   const debts = expense.debts.filter(
     (debt) =>
       PAYABLE.has(debt.status) &&
@@ -183,40 +182,15 @@ function PaymentForm({
         <p className="muted">The rest of this debt is waiting for confirmation.</p>
       ) : (
         <>
-          <label>
-            Amount ({currency})
-            <input
-              name="amount"
-              value={value}
-              onChange={(event) => setAmount(event.target.value)}
-              required
-              inputMode="decimal"
-              pattern={amountPattern(currency)}
-            />
-          </label>
-          <label>
-            How it was paid
-            <select name="method" value={method} onChange={(event) => setMethod(event.target.value)} required>
-              <option value="" disabled>
-                Choose how it was paid
-              </option>
-              {METHODS.map((m) => (
-                <option key={m} value={m}>
-                  {SETTLEMENT_METHOD_LABEL[m]}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Note (optional)
-            <textarea
-              name="note"
-              value={note}
-              onChange={(event) => setNote(event.target.value)}
-              maxLength={500}
-              rows={2}
-            />
-          </label>
+          <PaymentFields
+            currency={currency}
+            amount={value}
+            onAmount={setAmount}
+            method={method}
+            onMethod={setMethod}
+            note={note}
+            onNote={setNote}
+          />
           <div className="row">
             <button type="submit" disabled={busy}>
               Record payment

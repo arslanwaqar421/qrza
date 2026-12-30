@@ -5,7 +5,7 @@ import { useState, type FormEvent } from "react";
 import { ErrorText } from "@/components/error-text";
 import { Loading } from "@/components/loading";
 import { PictureEditor } from "@/components/picture";
-import { api, changePassword, type Locale, type Profile } from "@/lib/client/api";
+import { api, changePassword, type Profile } from "@/lib/client/api";
 import { AVATAR_PATH, setAvatar } from "@/lib/client/files";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/client/passwords";
 import { useSetAccount } from "@/lib/client/session";
@@ -17,8 +17,6 @@ import { Devices } from "./devices";
 import { GoogleLink } from "./google-link";
 import { NotificationPreferences } from "./notification-preferences";
 import { PaymentAccounts } from "./payment-accounts";
-
-const LOCALE_LABEL: Record<Locale, string> = { en: "English", ur: "اردو (Urdu)" };
 
 /** E.164, as the API checks it: a plus, then 8 to 15 digits not starting with 0. */
 const E164 = /^\+[1-9][0-9]{7,14}$/;
@@ -79,7 +77,6 @@ function ProfileForm({ profile, onSaved }: { profile: Profile; onSaved: () => vo
     const form = new FormData(event.currentTarget);
     const displayName = String(form.get("display_name") ?? "").trim();
     const phone = String(form.get("phone_e164") ?? "").replace(/[\s-]/g, "");
-    const locale = String(form.get("locale") ?? profile.locale) as Locale;
     setSaved(false);
     setError(null);
     if (displayName === "") {
@@ -91,7 +88,7 @@ function ProfileForm({ profile, onSaved }: { profile: Profile; onSaved: () => vo
       return;
     }
     setProblem(null);
-    const next = { display_name: displayName, phone_e164: phone === "" ? null : phone, locale };
+    const next = { display_name: displayName, phone_e164: phone === "" ? null : phone };
     // Send only what changed: the API refuses an empty edit, and phone changes have their own limit.
     const changes = Object.fromEntries(
       Object.entries(next).filter(([key, value]) => profile[key as keyof typeof next] !== value),
@@ -139,16 +136,6 @@ function ProfileForm({ profile, onSaved }: { profile: Profile; onSaved: () => vo
           Not verified. It is only shown on your profile; QRZA doesn&apos;t use it to sign you in or send you messages.
           Leave it empty to remove it.
         </span>
-      </label>
-      <label>
-        Language
-        <select name="locale" defaultValue={profile.locale}>
-          {(Object.keys(LOCALE_LABEL) as Locale[]).map((code) => (
-            <option key={code} value={code}>
-              {LOCALE_LABEL[code]}
-            </option>
-          ))}
-        </select>
       </label>
       {problem && (
         <p role="alert" className="fail">
