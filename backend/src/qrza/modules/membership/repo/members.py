@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from qrza.core.paging import KeyShape, KeyValue, after_key, after_params
+from qrza.core.sql import contains_pattern
 
 _SELECT = (
     "SELECT m.user_id, u.display_name, m.role, m.status, m.joined_at,"
@@ -53,12 +54,6 @@ def _member(row: Any) -> MemberRow:
     )
 
 
-def _like_pattern(search: str) -> str:
-    """``search`` anywhere in the text, its LIKE wildcards taken literally."""
-    escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
-
-
 _SORT = ("m.joined_at", "m.user_id")
 #: The cursor key of ``list_active``, in ``_SORT`` order.
 LIST_KEY: KeyShape = (datetime, uuid.UUID)
@@ -88,7 +83,7 @@ async def list_active(
         params.update(after_params(after))
     if search is not None:
         sql += " AND u.display_name ILIKE :pattern ESCAPE '\\'"
-        params["pattern"] = _like_pattern(search)
+        params["pattern"] = contains_pattern(search)
     if hide_deactivated:
         sql += " AND NOT app.user_is_deactivated(m.user_id)"
     if role is not None:
