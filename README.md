@@ -239,7 +239,27 @@ SameSite=Strict cookies (`__Host-` and Secure in production) and forwards the
 UI's calls to the API through `/api/bff/*`, adding the bearer token there.
 State-changing calls must come from the admin's own origin with the
 `X-QRZA-CSRF: 1` header. Settings (server-side only, see `admin/.env.example`):
-`QRZA_API_URL`, `QRZA_ADMIN_ORIGIN` and `QRZA_ADMIN_FORWARD_CLIENT_IP`.
+`QRZA_API_URL`, `QRZA_ADMIN_ORIGIN`, `QRZA_ADMIN_FORWARD_CLIENT_IP` and
+`QRZA_ADMIN_GOOGLE_SIGN_IN`.
+
+The `qrza-admin` image runs the standalone server as a non-root user on port
+3000. The build needs no settings; all of them are read when the container
+starts, so one image serves every environment. `GET /api/health` is its health
+check (it does not check the API). With a read-only root filesystem it needs a
+tmpfs at `/app/.next/cache`.
+
+```bash
+docker build -t qrza-admin admin
+docker run --rm -p 3000:3000 \
+  --read-only --tmpfs /app/.next/cache:uid=10001,gid=10001 \
+  -e QRZA_API_URL=http://host.docker.internal:8000 \
+  -e QRZA_ADMIN_ORIGIN=https://admin.example.pk \
+  qrza-admin
+```
+
+On Linux, add `--add-host host.docker.internal:host-gateway`, or point
+`QRZA_API_URL` at wherever the API runs. The image serves plain http, so put it
+behind a TLS-terminating reverse proxy to sign in (see below).
 
 In production:
 
