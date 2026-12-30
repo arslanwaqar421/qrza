@@ -29,6 +29,7 @@ from qrza.core.telemetry import configure_errors
 from qrza.health.api import router as health_router
 from qrza.modules.attachments.public import CeleryCheckQueue
 from qrza.modules.attachments.public import router as attachments_router
+from qrza.modules.audit.public import AccessDeniedMiddleware
 from qrza.modules.audit.public import router as audit_router
 from qrza.modules.auth.public import PasswordWork, google_sign_in
 from qrza.modules.auth.public import router as auth_router
@@ -138,7 +139,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 - 
         redoc_url=None,
     )
 
-    # Innermost, so it runs before any route reads or parses a body, and its 413
+    # Innermost, so the router's route template is on the scope it reads once a
+    # refusal has been answered; inside RequestIdMiddleware, so the event has the id.
+    app.add_middleware(AccessDeniedMiddleware, path_prefix=API_PREFIX)
+    # Next, so it runs before any route reads or parses a body, and its 413
     # still carries the CORS headers and the request id.
     app.add_middleware(BodySizeLimitMiddleware, max_body_bytes=settings.max_request_body_bytes)
     # Bearer tokens only, no cookies, so browsers never send credentials cross-site.

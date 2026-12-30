@@ -29,6 +29,7 @@ from redis.asyncio import Redis
 from qrza.core.errors import ApiError
 from qrza.core.logging import get_logger
 from qrza.core.rate_limit import RateRule, enforce
+from qrza.core.refusals import note_oversight
 from qrza.core.storage import ObjectStorage
 from qrza.modules.groups.public import GroupsError
 from qrza.modules.reporting.api.schemas import ExportCreated, ExportRequest, ExportResponse
@@ -84,6 +85,8 @@ async def request_export(
     await _limit(request, RateRule("export:user", user, EXPORTS_PER_HOUR, HOUR_SECONDS))
     try:
         filters = body.filters
+        if filters.oversight:
+            note_oversight(request)  # asked for in the body, so the query does not show it
         period = report_period(filters.date_from, filters.date_to, today())
         job = await exports.request_export(
             scope,

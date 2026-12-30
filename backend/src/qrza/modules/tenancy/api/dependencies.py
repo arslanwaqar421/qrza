@@ -16,6 +16,7 @@ from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qrza.core.errors import ApiError
+from qrza.core.refusals import note_caller
 from qrza.modules.auth.public import CurrentUser
 from qrza.modules.tenancy.domain.errors import TenancyError, WorkspaceNotFoundError
 from qrza.modules.tenancy.service.context import WorkspaceScope, open_scope
@@ -34,11 +35,12 @@ def api_error(error: TenancyError) -> ApiError:
 
 
 async def workspace_scope(
-    workspace_id: uuid.UUID, user: CurrentUser, sessions: Sessions
+    workspace_id: uuid.UUID, user: CurrentUser, sessions: Sessions, request: Request
 ) -> AsyncIterator[WorkspaceScope]:
     async with open_scope(sessions, user.user_id, workspace_id) as scope:
         if scope is None:
             raise api_error(WorkspaceNotFoundError())
+        note_caller(request, user.user_id, workspace_id)
         yield scope
 
 

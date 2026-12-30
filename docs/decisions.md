@@ -374,3 +374,19 @@ Recky asked for these after a check of the app against the plan (#279, #280, #28
   cities are looked up when it runs.
 - Limits: the same kind of device in the same city is not noticed, and travelling can
   cause an extra notice.
+
+## 2026-12-30: Refused access in the audit log
+
+SAD 5.3 asks for `security.access_denied` events, sampled per user (#286).
+
+- Counted: a 403 `forbidden` or `oversight_disabled` to an active member or guest
+  on a workspace route, and a payment account reveal refused because the caller
+  does not owe that person (still answered 404). Not counted: 401s, other 404s
+  and other answers. Outsiders never write into a workspace's log.
+- Stored: the caller, the request id, and `{kind, method, route, code}` with the
+  route template. No group, person or account id, query or body, because Owners
+  and Admins read the log and an id could reveal a group they cannot open.
+- Limits, fixed: one event an hour for the same user, workspace, method, route
+  and code, and 20 an hour for one user in one workspace.
+- The event is written after the answer. If Redis or the database fails, or the
+  process dies first, it is lost and the answer is unchanged.

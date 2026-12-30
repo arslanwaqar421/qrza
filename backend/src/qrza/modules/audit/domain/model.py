@@ -2,17 +2,20 @@
 
 Rows are written by the database triggers of migration 0040 in the same
 transaction as the change they describe; the application itself writes only
-``oversight.read``. ``summary`` is the human-readable line; ``before`` and
-``after`` hold only what changed, already masked.
+``oversight.read``, ``payment_account.revealed`` and ``security.access_denied``.
+``summary`` is the human-readable line; ``before`` and ``after`` hold only what
+changed, already masked (for a refusal, ``after`` says what kind it was).
 """
 
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 OVERSIGHT_READ = "oversight.read"
 PAYMENT_ACCOUNT_REVEALED = "payment_account.revealed"
+ACCESS_DENIED = "security.access_denied"
+DeniedKind = Literal["role", "oversight", "payment_account"]
 LOG_ROLES = ("owner", "admin")
 
 ACTION_MAX = 64

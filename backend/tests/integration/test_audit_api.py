@@ -407,8 +407,16 @@ async def test_events_carry_the_request_id(api: Api, team: Team) -> None:
         assert found.scalar_one() == request_id
 
 
+def _denied(actor: str = ":me", group: str = "NULL", entity: str = ":ws") -> str:
+    return (
+        "INSERT INTO audit_events (workspace_id, group_id, actor_user_id, actor_type, action,"  # noqa: S608
+        f" entity_type, entity_id, summary) VALUES (:ws, {group}, {actor}, 'user',"
+        f" 'security.access_denied', 'workspace', {entity}, 'forged')"
+    )
+
+
 async def test_nobody_changes_deletes_or_forges_events(api: Api, team: Team) -> None:
-    await create_group(api, team, team.owner)
+    group = await create_group(api, team, team.owner)
     sessions = api.app.state.session_factory
     owner = TenantContext(team.owner.id, team.id)
     attempts = {
@@ -426,13 +434,18 @@ async def test_nobody_changes_deletes_or_forges_events(api: Api, team: Team) -> 
         "INSERT INTO audit_events (workspace_id, actor_user_id, actor_type, action,"
         " entity_type, summary) VALUES (:ws, :other, 'user', 'oversight.read', 'workspace',"
         " 'forged')": "42501",
+        # A refused action is only the caller's own, about the workspace as a whole.
+        _denied(actor=":other"): "42501",
+        _denied(group=":g"): "42501",
+        _denied(entity=":other"): "42501",
     }
     outcomes = {}
     for sql, expected in attempts.items():
         try:
             async with tenant_session(sessions, owner) as s:
                 await s.execute(
-                    text(sql), {"ws": team.id, "me": team.owner.id, "other": team.admin.id}
+                    text(sql),
+                    {"ws": team.id, "me": team.owner.id, "other": team.admin.id, "g": group},
                 )
             outcomes[sql] = "ok"
         except DBAPIError as error:
@@ -448,6 +461,14 @@ async def test_nobody_changes_deletes_or_forges_events(api: Api, team: Team) -> 
             ),
             {"ws": team.id, "me": team.owner.id},
         )
+    # A member's own refusal goes in; an outsider's never does.
+    values = {"ws": team.id, "me": team.viewer.id}
+    async with tenant_session(sessions, TenantContext(team.viewer.id, team.id)) as s:
+        await s.execute(text(_denied()), values)
+    with pytest.raises(DBAPIError) as refused:
+        async with tenant_session(sessions, TenantContext(team.outsider.id, team.id)) as s:
+            await s.execute(text(_denied()), {"ws": team.id, "me": team.outsider.id})
+    assert sqlstate(refused.value) == "42501"
 
 
 async def test_external_participants_read_their_groups_timeline(api: Api, team: Team) -> None:
