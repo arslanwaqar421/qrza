@@ -43,6 +43,8 @@ export const AUDIT_ACTIONS = [
   "participant.left",
   "participant.rejoined",
   "participant.removed",
+  "payment_account.revealed",
+  "security.access_denied",
   "settlement.confirmed",
   "settlement.recorded",
   "workspace.archived",

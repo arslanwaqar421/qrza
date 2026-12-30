@@ -128,6 +128,55 @@ describe("audit log page", () => {
     expect(calls.filter((c) => c.key.includes("audit-events"))).toHaveLength(1);
   });
 
+  it.each([
+    ["security.access_denied", "Security access denied"],
+    ["payment_account.revealed", "Payment account revealed"],
+  ])("filters by %s", async (action, label) => {
+    const filtered = `GET ${BASE}/audit-events?action=${action}&limit=50`;
+    const calls = stubFetch({
+      ...PEOPLE,
+      [FIRST]: () => Response.json({ data: [], next_cursor: null }),
+      [filtered]: () => Response.json({ data: [], next_cursor: null }),
+    });
+    renderAs(workspace({ role: "admin" }));
+    await screen.findByText("No events match.");
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByLabelText("What"), screen.getByRole("option", { name: label, hidden: true }));
+    await user.click(screen.getByRole("button", { name: "Apply filters" }));
+    await waitFor(() => expect(calls.some((c) => c.key === filtered)).toBe(true));
+  });
+
+  it("shows a refused access with its recorded details", async () => {
+    stubFetch({
+      ...PEOPLE,
+      [FIRST]: () =>
+        Response.json({
+          data: [
+            event({
+              action: "security.access_denied",
+              entity_type: "workspace",
+              entity_id: WORKSPACE_ID,
+              summary: "Ayesha was refused access with oversight",
+              before: null,
+              after: { kind: "oversight", method: "GET", route: "/api/v1/workspaces/{workspace_id}", code: "forbidden" },
+            }),
+          ],
+          next_cursor: null,
+        }),
+    });
+    renderAs(workspace({ role: "owner" }));
+    expect(await screen.findByText("Ayesha was refused access with oversight")).toBeTruthy();
+    const changes = within(screen.getByRole("table", { name: "What changed", hidden: true }));
+    for (const row of [
+      "Kind None oversight",
+      "Method None GET",
+      "Route None /api/v1/workspaces/{workspace_id}",
+      "Code None forbidden",
+    ]) {
+      expect(changes.getByRole("row", { name: row, hidden: true })).toBeTruthy();
+    }
+  });
+
   it("shows the API's refusal in plain words", async () => {
     stubFetch({ ...PEOPLE, [FIRST]: () => Response.json({ code: "forbidden" }, { status: 403 }) });
     renderAs(workspace({ role: "admin" }));
