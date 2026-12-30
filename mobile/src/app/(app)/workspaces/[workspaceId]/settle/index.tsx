@@ -7,25 +7,25 @@ import { messageFor } from "../../../../../api/errors";
 import type { PersonRef } from "../../../../../api/expenses";
 import { listGroupNames } from "../../../../../api/groups";
 import {
-  cancelSettlement,
-  confirmSettlement,
+  answerSettlements,
   listSettlements,
   METHOD_LABELS,
   NOTE_MAX,
-  rejectSettlement,
   type Settlement,
 } from "../../../../../api/settlements";
 import { getGroupWorkspace } from "../../../../../api/sharedGroups";
 import { useSession } from "../../../../../auth/useSession";
 import { formatMoment } from "../../../../../data/dates";
 import { direction, formatAmount } from "../../../../../data/money";
-import { confirmError,
+import {
+  confirmError,
   GROUP_ARCHIVED_PAYMENTS,
   netsFromDebts,
   netWithText,
   rejectNoteError,
 } from "../../../../../data/settleUp";
 import { cleanMultiline } from "../../../../../data/textRules";
+import { billsBetween, totalOf, type Together, together } from "../../../../../data/together";
 import { useQuery } from "../../../../../data/useQuery";
 import { Button } from "../../../../../ui/Button";
 import { Loadable } from "../../../../../ui/Loadable";
@@ -44,9 +44,16 @@ function announce(message: string) {
   AccessibilityInfo.announceForAccessibility(message);
 }
 
-/** How a payment was made, when, and its note. */
-function paymentLine(settlement: Settlement): string {
+/** Payments recorded together by one person, shown and answered as one. */
+type Payment = Together<Settlement>;
+
+const idsOf = (payment: Payment) => payment.items.map((settlement) => settlement.id);
+
+/** How many bills a payment covers, how it was made, when, and its note. */
+function paymentLine({ items }: Payment): string {
+  const [settlement] = items;
   const parts = [METHOD_LABELS[settlement.method] ?? "Other", formatMoment(settlement.created_at)];
+  if (items.length > 1) parts.unshift(`${items.length} bills`);
   if (settlement.note) parts.push(settlement.note);
   return parts.join(" · ");
 }
@@ -126,7 +133,7 @@ export default function SettleUp() {
   // A confirmation is open, so another press opens no second one.
   const confirming = useRef(false);
 
-  const canAct = workspace?.status === "active" && workspace.role !== "viewer";
+  const canAct = workspace?.status === "active";
   const group = groupId ? debts.data?.groups.find((item) => item.id === groupId) : undefined;
   const groupNames = new Map((debts.data?.groups ?? []).map((item) => [item.id, item.name]));
   // Nothing is paid or answered in an archived group. A group not loaded (yet)
@@ -139,10 +146,18 @@ export default function SettleUp() {
     (settlement) =>
       settlement.status === "pending" && (!groupId || settlement.group_id === groupId),
   );
-  const forMe = waiting.filter((settlement) => settlement.recipient.id === myId);
-  const forThem = waiting.filter(
-    (settlement) => settlement.recorded_by === myId && settlement.recipient.id !== myId,
+  const forMe = together(
+    waiting.filter((settlement) => settlement.recipient.id === myId),
+    (settlement) => settlement.payer.id,
   );
+  const forThem = together(
+    waiting.filter(
+      (settlement) => settlement.recorded_by === myId && settlement.recipient.id !== myId,
+    ),
+    (settlement) => settlement.recipient.id,
+  );
+  const inArchived = (payment: Payment) =>
+    payment.items.some((settlement) => archivedGroups.has(settlement.group_id));
 
   const people = groupId
     ? myId && debts.data
@@ -159,6 +174,19 @@ export default function SettleUp() {
       ((debt.debtor.id === myId && debt.creditor.id === selected) ||
         (debt.creditor.id === myId && debt.debtor.id === selected)),
   );
+  // One button for all of it, once there is more than one bill to pay either way.
+  const between =
+    myId !== null && selected !== null
+      ? billsBetween(
+          withSelected.filter((debt) => !archivedGroups.has(debt.group_id)),
+          pending.data ?? [],
+          myId,
+          selected,
+        )
+      : null;
+  const severalBills =
+    canAct && !!between && Math.max(between.iOwe.length, between.theyOwe.length) > 1;
+  const iPay = !!between && totalOf(between.iOwe) >= totalOf(between.theyOwe);
   const byGroup = new Map<string, DebtView[]>();
   for (const debt of withSelected) {
     byGroup.set(debt.group_id, [...(byGroup.get(debt.group_id) ?? []), debt]);
@@ -220,25 +248,26 @@ export default function SettleUp() {
     );
   }
 
-  function askConfirm(settlement: Settlement) {
-    const amount = formatAmount(settlement.amount.amount, settlement.amount.currency);
+  function askConfirm(payment: Payment) {
+    const [settlement] = payment.items;
+    const amount = formatAmount(payment.amount.amount, payment.amount.currency);
+    const falls = payment.items.length > 1 ? "the debts go down" : "the debt goes down";
     ask(
       "Confirm this payment?",
-      `${nameOf(settlement.payer)} says they paid you ${amount}. Confirm only if the money arrived: the debt goes down.`,
+      `${nameOf(settlement.payer)} says they paid you ${amount}. Confirm only if the money arrived: ${falls}.`,
       "Not yet",
       "Confirm",
       () =>
         void run(
           settlement.id,
-          () => confirmSettlement(workspaceId, settlement.id),
+          () => answerSettlements(workspaceId, idsOf(payment), "confirm"),
           "Payment confirmed",
-          (error) =>
-            confirmError(error),
+          confirmError,
         ),
     );
   }
 
-  function askReject() {
+  function askReject(payment: Payment) {
     if (!rejecting) return;
     const problem = rejectNoteError(rejecting.note);
     if (problem) {
@@ -249,29 +278,36 @@ export default function SettleUp() {
     const { id, note } = rejecting;
     ask(
       "Reject this payment?",
-      "Say the money didn't arrive. The debt stays as it was.",
+      "Say the money didn't arrive. What they owe stays as it was.",
       "Back",
       "Reject",
       () =>
         void run(
           id,
-          () => rejectSettlement(workspaceId, id, cleanMultiline(note) || null),
+          () =>
+            answerSettlements(
+              workspaceId,
+              idsOf(payment),
+              "reject",
+              cleanMultiline(note) || null,
+            ),
           "Payment rejected",
         ),
     );
   }
 
-  function askCancel(settlement: Settlement) {
-    const amount = formatAmount(settlement.amount.amount, settlement.amount.currency);
+  function askCancel(payment: Payment) {
+    const [settlement] = payment.items;
+    const amount = formatAmount(payment.amount.amount, payment.amount.currency);
     ask(
       "Cancel this payment?",
-      `Your payment of ${amount} to ${nameOf(settlement.recipient)} is withdrawn, and the debt stays as it was.`,
+      `Your payment of ${amount} to ${nameOf(settlement.recipient)} is withdrawn, and what you owe stays as it was.`,
       "Keep it",
       "Cancel payment",
       () =>
         void run(
           settlement.id,
-          () => cancelSettlement(workspaceId, settlement.id),
+          () => answerSettlements(workspaceId, idsOf(payment), "cancel"),
           "Payment cancelled",
         ),
     );
@@ -281,6 +317,14 @@ export default function SettleUp() {
     router.push({
       pathname: "/workspaces/[workspaceId]/debts/[debtId]",
       params: { workspaceId, debtId: debt.id },
+    });
+  }
+
+  /** Every bill with them that can still be paid, on one screen. */
+  function payAll(personId: string) {
+    router.push({
+      pathname: "/workspaces/[workspaceId]/settle/person/[personId]",
+      params: { workspaceId, personId, ...(groupId ? { groupId } : {}) },
     });
   }
 
@@ -306,11 +350,6 @@ export default function SettleUp() {
               <Text style={styles.muted}>
                 {groupId ? `In ${group?.name ?? "this group"}` : workspace.name}
               </Text>
-              {workspace.role === "viewer" ? (
-                <Text style={styles.muted}>
-                  {"Viewers can see balances but can't record or answer payments."}
-                </Text>
-              ) : null}
               {workspace.status === "archived" || (group && group.status !== "active") ? (
                 <Text style={styles.archived}>Archived: read only</Text>
               ) : null}
@@ -328,74 +367,74 @@ export default function SettleUp() {
                   <Text style={styles.heading} accessibilityRole="header">
                     Waiting for you
                   </Text>
-                  {forMe.map((settlement) => (
-                    <View key={settlement.id} style={styles.item}>
-                      <Row
-                        title={`${nameOf(settlement.payer)} paid you`}
-                        subtitle={paymentLine(settlement)}
-                        tone="none"
-                        detail={formatAmount(
-                          settlement.amount.amount,
-                          settlement.amount.currency,
-                        )}
-                      />
-                      {canAct && archivedGroups.has(settlement.group_id) ? (
-                        <Text style={styles.muted}>
-                          {"This group is archived, so payments can't be answered."}
-                        </Text>
-                      ) : null}
-                      {canAct && !archivedGroups.has(settlement.group_id) && rejecting?.id === settlement.id ? (
-                        <>
-                          <TextField
-                            label="Why reject it? (optional)"
-                            value={rejecting.note}
-                            onChangeText={(note) => setRejecting({ id: settlement.id, note })}
-                            error={rejecting.error}
-                            multiline
-                            // maxLength counts UTF-16 units; the check counts characters.
-                            maxLength={NOTE_MAX * 2}
-                            editable={busy === null}
-                            placeholder={`${nameOf(settlement.payer)} can read this.`}
-                          />
-                          <Button
-                            title="Reject payment"
-                            variant="danger"
-                            onPress={askReject}
-                            busy={busy === settlement.id}
-                            disabled={busy !== null}
-                          />
-                          <Button
-                            title="Back"
-                            variant="secondary"
-                            onPress={() => setRejecting(null)}
-                            disabled={busy !== null}
-                          />
-                        </>
-                      ) : null}
-                      {canAct &&
-                      !archivedGroups.has(settlement.group_id) &&
-                      rejecting?.id !== settlement.id ? (
-                        <View style={styles.answers}>
-                          <View style={styles.answer}>
-                            <Button
-                              title="Reject"
-                              variant="danger"
-                              onPress={() => setRejecting({ id: settlement.id, note: "" })}
-                              disabled={busy !== null}
+                  {forMe.map((payment) => {
+                    const [settlement] = payment.items;
+                    return (
+                      <View key={settlement.id} style={styles.item}>
+                        <Row
+                          title={`${nameOf(settlement.payer)} paid you`}
+                          subtitle={paymentLine(payment)}
+                          tone="none"
+                          detail={formatAmount(payment.amount.amount, payment.amount.currency)}
+                        />
+                        {canAct && inArchived(payment) ? (
+                          <Text style={styles.muted}>
+                            {"This group is archived, so payments can't be answered."}
+                          </Text>
+                        ) : null}
+                        {canAct && !inArchived(payment) && rejecting?.id === settlement.id ? (
+                          <>
+                            <TextField
+                              label="Why reject it? (optional)"
+                              value={rejecting.note}
+                              onChangeText={(note) => setRejecting({ id: settlement.id, note })}
+                              error={rejecting.error}
+                              multiline
+                              // maxLength counts UTF-16 units; the check counts characters.
+                              maxLength={NOTE_MAX * 2}
+                              editable={busy === null}
+                              placeholder={`${nameOf(settlement.payer)} can read this.`}
                             />
-                          </View>
-                          <View style={styles.answer}>
                             <Button
-                              title="Confirm"
-                              onPress={() => askConfirm(settlement)}
+                              title="Reject payment"
+                              variant="danger"
+                              onPress={() => askReject(payment)}
                               busy={busy === settlement.id}
                               disabled={busy !== null}
                             />
+                            <Button
+                              title="Back"
+                              variant="secondary"
+                              onPress={() => setRejecting(null)}
+                              disabled={busy !== null}
+                            />
+                          </>
+                        ) : null}
+                        {canAct &&
+                        !inArchived(payment) &&
+                        rejecting?.id !== settlement.id ? (
+                          <View style={styles.answers}>
+                            <View style={styles.answer}>
+                              <Button
+                                title="Reject"
+                                variant="danger"
+                                onPress={() => setRejecting({ id: settlement.id, note: "" })}
+                                disabled={busy !== null}
+                              />
+                            </View>
+                            <View style={styles.answer}>
+                              <Button
+                                title="Confirm"
+                                onPress={() => askConfirm(payment)}
+                                busy={busy === settlement.id}
+                                disabled={busy !== null}
+                              />
+                            </View>
                           </View>
-                        </View>
-                      ) : null}
-                    </View>
-                  ))}
+                        ) : null}
+                      </View>
+                    );
+                  })}
                 </>
               ) : null}
               {forThem.length > 0 ? (
@@ -403,33 +442,33 @@ export default function SettleUp() {
                   <Text style={styles.heading} accessibilityRole="header">
                     Waiting for them
                   </Text>
-                  {forThem.map((settlement) => (
-                    <View key={settlement.id} style={styles.item}>
-                      <Row
-                        title={`You paid ${nameOf(settlement.recipient)}`}
-                        subtitle={`Waiting for ${nameOf(settlement.recipient)} to confirm · ${paymentLine(settlement)}`}
-                        tone="none"
-                        detail={formatAmount(
-                          settlement.amount.amount,
-                          settlement.amount.currency,
-                        )}
-                      />
-                      {canAct && archivedGroups.has(settlement.group_id) ? (
-                        <Text style={styles.muted}>
-                          {"This group is archived, so payments can't be cancelled."}
-                        </Text>
-                      ) : null}
-                      {canAct && !archivedGroups.has(settlement.group_id) ? (
-                        <Button
-                          title="Cancel payment"
-                          variant="danger"
-                          onPress={() => askCancel(settlement)}
-                          busy={busy === settlement.id}
-                          disabled={busy !== null}
+                  {forThem.map((payment) => {
+                    const [settlement] = payment.items;
+                    return (
+                      <View key={settlement.id} style={styles.item}>
+                        <Row
+                          title={`You paid ${nameOf(settlement.recipient)}`}
+                          subtitle={`Waiting for ${nameOf(settlement.recipient)} to confirm · ${paymentLine(payment)}`}
+                          tone="none"
+                          detail={formatAmount(payment.amount.amount, payment.amount.currency)}
                         />
-                      ) : null}
-                    </View>
-                  ))}
+                        {canAct && inArchived(payment) ? (
+                          <Text style={styles.muted}>
+                            {"This group is archived, so payments can't be cancelled."}
+                          </Text>
+                        ) : null}
+                        {canAct && !inArchived(payment) ? (
+                          <Button
+                            title="Cancel payment"
+                            variant="danger"
+                            onPress={() => askCancel(payment)}
+                            busy={busy === settlement.id}
+                            disabled={busy !== null}
+                          />
+                        ) : null}
+                      </View>
+                    );
+                  })}
                 </>
               ) : null}
             </Loadable>
@@ -503,8 +542,19 @@ export default function SettleUp() {
                   {debts.data && withSelected.length === 0 ? (
                     <Text style={styles.muted}>No open debts with them.</Text>
                   ) : null}
+                  {severalBills ? (
+                    <Button
+                      title={
+                        iPay
+                          ? `Pay ${nameOf(selectedPerson)}`
+                          : `Record money from ${nameOf(selectedPerson)}`
+                      }
+                      onPress={() => payAll(selectedPerson.id)}
+                      disabled={busy !== null}
+                    />
+                  ) : null}
                   {[...byGroup.entries()].map(([id, list]) => (
-                    <View key={id} >
+                    <View key={id}>
                       <Text style={styles.subheading}>{groupNames.get(id) ?? "A group"}</Text>
                       {list.map((debt) => (
                         <View key={debt.id} style={styles.item}>
@@ -528,7 +578,13 @@ export default function SettleUp() {
                           ) : null}
                           {canAct && !archivedGroups.has(debt.group_id) ? (
                             <TextButton
-                              title="Record payment"
+                              title={
+                                !severalBills
+                                  ? "Record payment"
+                                  : debt.debtor.id === myId
+                                    ? "Pay only this one"
+                                    : "Record only this one"
+                              }
                               onPress={() => pay(debt)}
                               disabled={busy !== null}
                             />

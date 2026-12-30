@@ -7,6 +7,8 @@ from datetime import datetime
 from qrza.core.money import Money
 
 NOTE_MAX = 500
+#: How many payments are recorded or answered together.
+BATCH_MAX = 50
 
 
 @dataclass(frozen=True, slots=True)

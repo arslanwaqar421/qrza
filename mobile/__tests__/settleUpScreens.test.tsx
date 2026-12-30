@@ -306,7 +306,7 @@ describe("settle up", () => {
     expect(screen.queryByText("Old taxi")).toBeNull();
     expect(screen.getAllByText("Sana owes you")).toHaveLength(2);
     expect(screen.queryByText("Jeep")).toBeNull();
-    const pay = screen.getAllByRole("button", { name: "Record payment" });
+    const pay = screen.getAllByRole("button", { name: "Record only this one" });
     expect(pay).toHaveLength(2);
     await fireEvent.press(pay[0]);
     await waitFor(() => expect(screen).toHavePathname(payUrl));
@@ -517,18 +517,145 @@ describe("payments waiting for an answer", () => {
     ).toBeTruthy();
   });
 
-  it("offers a Viewer no actions", async () => {
+  it("lets a Viewer answer payments and record them", async () => {
     serve({ role: "viewer" });
     await renderRouter("src/app", { initialUrl: settleUrl });
     expect(await screen.findByText("Sana paid you")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel payment" })).toBeTruthy();
+    await fireEvent.press(await screen.findByRole("button", { name: /^Bilal, You owe/ }));
+    expect(await screen.findByRole("button", { name: "Record payment" })).toBeTruthy();
+  });
+
+  it("shows payments made together as one, and rejects them together", async () => {
+    const sent: unknown[] = [];
+    serve({
+      pending: [
+        pendingFromSana,
+        settlementOf("s3", { debt_id: "d4", amount: { amount: "20.50", currency: "PKR" } }),
+      ],
+      extra: (path, options) => {
+        if (path !== "/workspaces/w1/settlements/batch/reject") return undefined;
+        sent.push(options.body);
+        return { data: [] };
+      },
+    });
+    const alert = jest.spyOn(Alert, "alert");
+    await renderRouter("src/app", { initialUrl: settleUrl });
+    expect(await screen.findAllByText("Sana paid you")).toHaveLength(1);
+    expect(screen.getByText("PKR 320.50")).toBeTruthy();
+    expect(screen.getByText(/^2 bills · JazzCash · /)).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Reject" }));
+    await fireEvent.changeText(screen.getByLabelText("Why reject it? (optional)"), "Not yet");
+    await fireEvent.press(screen.getByRole("button", { name: "Reject payment" }));
+    await pressAlertButton(alert, "Reject");
+    expect(sent).toEqual([{ settlement_ids: ["s1", "s3"], note: "Not yet" }]);
+  });
+});
+
+describe("paying one person in one go", () => {
+  const personUrl = "/workspaces/w1/settle/person/u3";
+
+  function serveBatch(setup: Setup = {}) {
+    const sent: { body: unknown; key: unknown }[] = [];
+    serve({
+      pending: [],
+      ...setup,
+      extra: (path, options) => {
+        const answer = setup.extra?.(path, options);
+        if (answer !== undefined) return answer;
+        if (path !== "/workspaces/w1/settlements/batch") return undefined;
+        sent.push({ body: options.body, key: options.idempotencyKey });
+        const both = { recorded_by: "u1", status: "completed" as const };
+        return { data: [settlementOf("s8", both), settlementOf("s9", both)] };
+      },
+    });
+    return sent;
+  }
+
+  it("is offered once there is more than one bill with someone", async () => {
+    serveBatch();
+    await renderRouter("src/app", { initialUrl: settleUrl });
+    await fireEvent.press(await screen.findByRole("button", { name: /^Bilal, You owe/ }));
+    expect(await screen.findByRole("button", { name: "Record payment" })).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: /^Sana, Owes you/ }));
+    expect(await screen.findAllByRole("button", { name: "Record only this one" })).toHaveLength(2);
+    await fireEvent.press(screen.getByRole("button", { name: "Record money from Sana" }));
+    await waitFor(() => expect(screen).toHavePathname(personUrl));
+  });
+
+  it("records everything by default, the oldest bill first", async () => {
+    const sent = serveBatch();
+    await renderRouter("src/app", { initialUrl: personUrl });
+    expect(await screen.findByText("Sana pays you")).toBeTruthy();
+    expect(screen.getByText("2 bills")).toBeTruthy();
+    expect(screen.getByLabelText("Amount (PKR)").props.value).toBe("750.00");
+    expect(screen.getByText("Pays every bill:")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("radio", { name: "Cash" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Record payment" }));
+    expect(await screen.findByText("Payment recorded. The debts have gone down.")).toBeTruthy();
+    expect(screen.getByText("PKR 750.00")).toBeTruthy();
+    expect(sent).toEqual([
+      {
+        body: {
+          items: [
+            { debt_id: "d4", amount: { amount: "250.00", currency: "PKR" } },
+            { debt_id: "d1", amount: { amount: "500.00", currency: "PKR" } },
+          ],
+          method: "cash",
+          note: null,
+        },
+        key: expect.stringMatching(KEY),
+      },
+    ]);
+  });
+
+  it("says which bills a smaller amount pays, less what already waits", async () => {
+    const sent = serveBatch({ pending: [settlementOf("s1", { debt_id: "d4", amount: { amount: "50.00", currency: "PKR" } })] });
+    await renderRouter("src/app", { initialUrl: personUrl });
+    const amount = await screen.findByLabelText("Amount (PKR)");
+    expect(amount.props.value).toBe("700.00");
+    expect(screen.getByText("PKR 50.00 more is waiting for you to confirm")).toBeTruthy();
+    await fireEvent.changeText(amount, "210");
+    expect(screen.getByText("Pays the oldest bills first:")).toBeTruthy();
+    expect(screen.getByText(/of PKR 500.00/)).toBeTruthy();
+    await fireEvent.press(screen.getByRole("radio", { name: "Cash" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Record payment" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].body).toMatchObject({
+      items: [
+        { debt_id: "d4", amount: { amount: "200.00" } },
+        { debt_id: "d1", amount: { amount: "10.00" } },
+      ],
+    });
+  });
+
+  it("keeps money owed the other way apart, and switches to it", async () => {
+    const back = debtOf("d5", "u1", "u3", "40.00", { expense_title: "Tea" });
+    serveBatch({
+      role: "viewer",
+      extra: (path, options) =>
+        path === "/workspaces/w1/debts"
+          ? { data: [...debts, back].filter((d) => d.status === options.query?.status), next_cursor: null }
+          : undefined,
+    });
+    await renderRouter("src/app", { initialUrl: personUrl });
     expect(
-      screen.getByText("Viewers can see balances but can't record or answer payments."),
+      await screen.findByText("You also owe Sana PKR 40.00. Record that separately."),
     ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Cancel payment" })).toBeNull();
-    await fireEvent.press(await screen.findByRole("button", { name: /^Sana, Owes you/ }));
-    expect(await screen.findByText("With Sana")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Pay Sana" }));
+    expect(await screen.findByText("You pay Sana")).toBeTruthy();
+    expect(screen.getByLabelText("Amount (PKR)").props.value).toBe("40.00");
+    // A Viewer may pay, but the API shows them no account numbers.
+    expect(
+      screen.getByText("Ask Sana where to send the money: Viewers can't see payment accounts."),
+    ).toBeTruthy();
+  });
+
+  it("leaves bills in an archived group out", async () => {
+    serveBatch({ archived: ["g1", "g2"] });
+    await renderRouter("src/app", { initialUrl: personUrl });
+    expect(await screen.findByText("Nothing is left to pay between you two.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Record payment" })).toBeNull();
   });
 });
@@ -602,7 +729,7 @@ describe("recording a payment", () => {
     serve();
     await renderRouter("src/app", { initialUrl: settleUrl });
     await fireEvent.press(await screen.findByRole("button", { name: /^Sana, Owes you/ }));
-    await fireEvent.press((await screen.findAllByRole("button", { name: "Record payment" }))[0]);
+    await fireEvent.press((await screen.findAllByRole("button", { name: "Record only this one" }))[0]);
     expect(await screen.findByText("Sana pays you")).toBeTruthy();
     expect(screen.getByLabelText("Amount (PKR)").props.value).toBe("500.00");
     await fireEvent.press(screen.getByRole("radio", { name: "JazzCash" }));
@@ -1011,16 +1138,6 @@ describe("recording a payment", () => {
     expect(callsTo("/workspaces/w1/groups/g1")).toHaveLength(1);
   });
 
-  it("offers a Viewer no form", async () => {
-    serve({ role: "viewer" });
-    await renderRouter("src/app", { initialUrl: payUrl });
-    expect(
-      await screen.findByText("Viewers can see debts but can't record payments."),
-    ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Record payment" })).toBeNull();
-    expect(screen.queryByLabelText("Amount (PKR)")).toBeNull();
-  });
-
   it("offers nothing on someone else's debt", async () => {
     serve({ debt: { ...debtOf("d1", "u3", "u4", "500.00"), entries: [], settlements: [] } });
     await renderRouter("src/app", { initialUrl: payUrl });
@@ -1143,10 +1260,10 @@ describe("ways into settling up", () => {
     await waitFor(() => expect(screen).toHavePathname(payUrl));
   });
 
-  it("offers a Viewer no Record payment on an expense", async () => {
+  it("offers a Viewer Record payment on their own debt too", async () => {
     serveExpense("viewer");
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1/expenses/e1" });
     expect(await screen.findByText("Sana owes you")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Record payment" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Record payment" })).toHaveLength(1);
   });
 });

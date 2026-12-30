@@ -52,6 +52,9 @@ class Broker:
 
 @pytest.fixture
 async def world(app_sessions: Sessions, seed: AsyncEngine) -> World:
+    # A pass takes the 100 recipients waiting longest: send what other tests left.
+    while await relay(app_sessions, Broker()):
+        pass
     owner, ali = await make_user(app_sessions), await make_user(app_sessions)
     ws = await make_workspace(app_sessions, owner)
     await add_member(seed, ws, owner, ali, "member")

@@ -117,7 +117,6 @@ export default function GroupHome() {
     [...new Set([...nets.map((item) => item.person.id), ...participants.map((p) => p.user_id)])],
     myId,
   );
-  const mayPay = writable && workspace?.role !== "viewer";
   const canAdd =
     !!workspace &&
     !!group &&
@@ -159,10 +158,17 @@ export default function GroupHome() {
     const between = (debts.data ?? []).filter(
       (debt) => picked && [debt.debtor.id, debt.creditor.id].includes(picked.person.id),
     );
-    if (between.length === 1 && mayPay) {
+    if (between.length === 1 && writable) {
       router.push({
         pathname: "/workspaces/[workspaceId]/settle/pay/[debtId]",
         params: { workspaceId, debtId: between[0].id },
+      });
+      return;
+    }
+    if (picked && writable) {
+      router.push({
+        pathname: "/workspaces/[workspaceId]/settle/person/[personId]",
+        params: { ...params, personId: picked.person.id },
       });
       return;
     }
@@ -281,7 +287,7 @@ export default function GroupHome() {
                   people={nets}
                   tones={tones}
                   picked={picked}
-                  mayPay={mayPay}
+                  mayPay={writable}
                   onPick={setPickedId}
                   onSettle={settle}
                   onMore={() => setList("People")}

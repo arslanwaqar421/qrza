@@ -1,18 +1,26 @@
 "use client";
 
+import { useState } from "react";
+
 import { ErrorText } from "@/components/error-text";
 import { PageLoading } from "@/components/loading";
 import { Picture } from "@/components/picture";
 import { Totals } from "@/components/totals";
 import { formatAmount } from "@/lib/client/money";
-import type { MyBalances } from "@/lib/client/types";
+import type { MyBalances, Person } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
 import { useWorkspace } from "@/lib/client/workspace";
 
-/** What others owe the current user and what they owe, across the workspace's groups. */
-export function MyBalancesCard() {
+import { SettlePerson } from "./settle-person";
+
+/**
+ * What others owe the current user and what they owe, across the workspace's groups,
+ * with one payment for everything between them and each person.
+ */
+export function MyBalancesCard({ onRecorded }: { onRecorded?: () => void }) {
   const { workspace } = useWorkspace();
-  const { load } = useLoad<MyBalances>(`/workspaces/${workspace.id}/balances/me`);
+  const { load, reload } = useLoad<MyBalances>(`/workspaces/${workspace.id}/balances/me`);
+  const [settling, setSettling] = useState<Person | null>(null);
 
   if (load.state === "loading") return <PageLoading />;
   if (load.state === "failed") return <ErrorText error={load.error} />;
@@ -40,11 +48,33 @@ export function MyBalancesCard() {
                       </span>
                     </span>
                   )}
+                  {amount !== null && workspace.status === "active" && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      aria-label={`${amount.sign > 0 ? "Record money from" : "Pay"} ${person.display_name ?? "a former member"}`}
+                      onClick={() => setSettling(person)}
+                    >
+                      {amount.sign > 0 ? "Record" : "Pay"}
+                    </button>
+                  )}
                 </li>
               );
             })}
           </ul>
         </section>
+      )}
+      {settling && (
+        <SettlePerson
+          person={settling}
+          currency={currency}
+          onClose={() => setSettling(null)}
+          onRecorded={() => {
+            setSettling(null);
+            reload();
+            onRecorded?.();
+          }}
+        />
       )}
     </>
   );

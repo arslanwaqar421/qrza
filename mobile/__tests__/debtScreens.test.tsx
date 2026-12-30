@@ -401,11 +401,11 @@ describe("payment detail", () => {
     await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/settle"));
   });
 
-  it("offers a Viewer no answer", async () => {
+  it("lets a Viewer answer a payment made to them", async () => {
     serve("viewer");
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/payments/s2" });
     expect(await screen.findByText("Sana paid you")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Answer in Settle up" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Answer in Settle up" })).toBeTruthy();
   });
 
   it("opens the debt it pays", async () => {
