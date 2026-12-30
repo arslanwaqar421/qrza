@@ -14,6 +14,8 @@ export type NotificationRef = {
   workspace_id?: unknown;
   entity_type?: unknown;
   entity_id?: unknown;
+  /** How many payments it is about: here in a push, in `data` in the inbox. */
+  count?: unknown;
   data?: unknown;
 };
 
@@ -25,10 +27,11 @@ export function targetFor(ref: NotificationRef | null | undefined): Href {
   if (!isUuid(workspaceId)) return INBOX;
   // A recurring expense that failed names its group and template in `data`.
   const data = typeof ref?.data === "object" && ref.data !== null ? ref.data : {};
-  const { group_id: groupId, recurring_expense_id: recurringId } = data as {
-    group_id?: unknown;
-    recurring_expense_id?: unknown;
-  };
+  const {
+    group_id: groupId,
+    recurring_expense_id: recurringId,
+    count = ref?.count,
+  } = data as { group_id?: unknown; recurring_expense_id?: unknown; count?: unknown };
   if (isUuid(groupId) && isUuid(recurringId)) {
     return {
       pathname: "/workspaces/[workspaceId]/groups/[groupId]/recurring",
@@ -37,6 +40,16 @@ export function targetFor(ref: NotificationRef | null | undefined): Href {
   }
   const entityId = ref?.entity_id;
   if (isUuid(entityId)) {
+    if (ref?.entity_type === "group") {
+      return {
+        pathname: "/workspaces/[workspaceId]/groups/[groupId]",
+        params: { workspaceId, groupId: entityId },
+      };
+    }
+    // Several payments made together are answered on Settle up; one has its own screen.
+    if (ref?.entity_type === "settlement" && Number(count) > 1) {
+      return { pathname: "/workspaces/[workspaceId]/settle", params: { workspaceId } };
+    }
     if (ref?.entity_type === "settlement") {
       return {
         pathname: "/workspaces/[workspaceId]/payments/[settlementId]",

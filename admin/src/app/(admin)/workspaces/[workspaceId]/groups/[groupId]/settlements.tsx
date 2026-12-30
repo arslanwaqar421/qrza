@@ -8,7 +8,7 @@ import { Loading } from "@/components/loading";
 import { ShowMore } from "@/components/show-more";
 import { localDate } from "@/lib/client/dates";
 import { dialogs } from "@/lib/client/dialogs";
-import { useCanRecordExpense, useGroup } from "@/lib/client/group";
+import { useCanSettle, useGroup } from "@/lib/client/group";
 import { SETTLEMENT_METHOD_LABEL, SETTLEMENT_STATUS_LABEL } from "@/lib/client/labels";
 import { useAccount } from "@/lib/client/session";
 import type { Settlement } from "@/lib/client/types";
@@ -38,7 +38,7 @@ export function Settlements({ onChanged }: { onChanged: () => void }) {
   const { group, oversight, readQuery } = useGroup();
   const account = useAccount();
   const waiting = useWaiting();
-  const canWrite = useCanRecordExpense();
+  const canSettle = useCanSettle();
   const query = `?group_id=${group.id}&limit=${LIMIT}${readQuery ? `&${readQuery.slice(1)}` : ""}`;
   const path = `/workspaces/${workspace.id}/settlements`;
   const list = useCursorList<Settlement>(`${path}${query}`);
@@ -111,7 +111,7 @@ export function Settlements({ onChanged }: { onChanged: () => void }) {
       {items.length > 0 && (
         <ul className="list">
           {items.map((s) => {
-            const pending = canWrite && s.status === "pending";
+            const pending = canSettle && s.status === "pending";
             const recipient = pending && s.recipient.id === account.id;
             const recorder = pending && s.recorded_by === account.id;
             return (

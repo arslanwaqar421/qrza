@@ -22,7 +22,7 @@ const NAMES: Record<string, string> = {
   settlement_pending: "Payment to confirm",
   settlement_confirmed: "Payment confirmed",
   settlement_rejected: "Payment rejected",
-  invitation: "Invitation",
+  invitation: "Added to a group",
   role_changed: "Role changed",
   ownership_transfer: "Ownership transfer",
   security: "Security alert",

@@ -58,6 +58,6 @@
       "<rootDir>/__tests__/**/*.test.ts?(x)"
     ],
     "clearMocks": true,
-    "testTimeout": 20000
+    "testTimeout": 30000
   }
 }

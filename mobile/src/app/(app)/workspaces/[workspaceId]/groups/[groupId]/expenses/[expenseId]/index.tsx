@@ -130,13 +130,12 @@ export default function ExpenseScreen() {
     expense?.status === "active" &&
     expense.created_by.id === myId;
 
-  // Either person on a debt may record a payment against it, but not a Viewer,
-  // and not once the workspace or group is archived. The server still decides.
+  // Either person on a debt may record a payment against it, but not once the
+  // workspace or group is archived. The server still decides.
   const payable =
     !!data &&
     data.workspace.status === "active" &&
     data.group.status === "active" &&
-    data.workspace.role !== "viewer" &&
     expense?.status === "active";
 
   const names = new Map<string, string>();
