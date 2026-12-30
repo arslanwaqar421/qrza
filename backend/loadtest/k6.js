@@ -26,8 +26,14 @@ const BASE_URL = `${__ENV.BASE_URL || 'http://api:8000'}/api/v1`;
 // Access tokens live 15 minutes; refresh well before.
 const REFRESH_AFTER_MS = 12 * 60 * 1000;
 
-const manifest = new SharedArray('manifest', () => [JSON.parse(open(__ENV.MANIFEST))]);
-const data = () => manifest[0];
+// Reading a SharedArray element copies it into the VU, so each workspace is its
+// own element: one holding the whole manifest runs k6 out of memory.
+const manifest = () => JSON.parse(open(__ENV.MANIFEST));
+const workspaces = new SharedArray('workspaces', () => manifest().workspaces);
+const credentials = new SharedArray('credentials', () => {
+  const { password, category_id } = manifest();
+  return [{ password, category_id }];
+});
 
 const READS = ['dashboard', 'home', 'expense_list'];
 const WRITES = ['expense_create', 'settlement_record', 'settlement_confirm'];
@@ -111,6 +117,8 @@ function send(op, method, path, body, session, expected, headers = {}) {
   const response = http.request(method, `${BASE_URL}${path}`, body && JSON.stringify(body), {
     headers: all,
     tags,
+    // Nothing reads what the GETs answer, so k6 need not hold it.
+    responseType: method === 'GET' ? 'none' : 'text',
   });
   duration.add(response.timings.duration, tags);
   requests.add(1, tags);
@@ -123,12 +131,12 @@ function send(op, method, path, body, session, expected, headers = {}) {
   if (!ok && exec.vu.iterationInScenario < 3) {
     console.warn(`${op}: ${response.status} ${String(response.body).slice(0, 300)}`);
   }
-  return ok ? response.json() : null;
+  return ok && method !== 'GET' ? response.json() : null;
 }
 
 function signIn(email, ipNumber) {
   const session = { ip: address(ipNumber) };
-  const body = send('sign_in', 'POST', '/auth/login', { email, password: data().password }, session, 200);
+  const body = send('sign_in', 'POST', '/auth/login', { email, password: credentials[0].password }, session, 200);
   if (!body) return null;
   return { ...session, access: body.access_token, refresh: body.refresh_token, since: Date.now() };
 }
@@ -147,7 +155,6 @@ function fresh(session) {
 // The last 14 members of each workspace (7 pairs) are left to the settle scenario.
 function me() {
   const n = exec.vu.idInTest - 1;
-  const workspaces = data().workspaces;
   const workspace = workspaces[n % workspaces.length];
   const index = Math.floor(n / workspaces.length) % (workspace.members.length - 2 * workspace.settlements.length);
   return { workspace, user: workspace.members[index], n };
@@ -219,7 +226,7 @@ export function create() {
     'expense_create', 'POST', `/workspaces/${workspace.id}/groups/${group.id}/expenses`,
     {
       title: `Load test ${n}`,
-      category_id: data().category_id,
+      category_id: credentials[0].category_id,
       expense_date: new Date().toISOString().slice(0, 10),
       amount: { amount, currency: 'PKR' },
       payers: [{ user_id: user.id, amount }],
@@ -232,7 +239,6 @@ export function create() {
 let pair = null; // the settle VU's debtor and creditor sessions
 
 export function settle() {
-  const workspaces = data().workspaces;
   // Alternates policies: even workspaces complete at once, odd ones wait. VUs
   // that share a workspace take different pairs, so no two sign in as one user.
   const n = exec.vu.idInTest - 1;
