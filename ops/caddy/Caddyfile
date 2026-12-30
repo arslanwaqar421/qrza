@@ -1,0 +1,77 @@
+# The only public door of the production stack (compose.prod.yml, SAD 8.3).
+# Certificates come from Let's Encrypt and renew themselves; plain http is
+# redirected to https. The values in braces come from the container's environment.
+
+# Nothing logged may carry a secret: presigned URLs keep their signature in the
+# query string, and redirects and Referer headers repeat it.
+(no_secrets) {
+	format filter {
+		wrap json
+		request>uri regexp \?.*$ ""
+		request>headers>Cookie delete
+		request>headers>Authorization delete
+		request>headers>Referer delete
+		request>headers>X-Oauth-Binding delete
+		resp_headers>Set-Cookie delete
+		resp_headers>Location delete
+	}
+}
+
+(site) {
+	log {
+		import no_secrets
+	}
+	tls {
+		protocols tls1.2 tls1.3
+	}
+	header >Strict-Transport-Security "max-age=63072000"
+}
+
+{
+	http_port {$QRZA_HTTP_PORT:80}
+	https_port {$QRZA_HTTPS_PORT:443}
+	# Empty, or one global option such as `email you@example.com` (Let's
+	# Encrypt's notices) or `local_certs` (Caddy's own CA, for a trial run).
+	{$QRZA_CADDY_GLOBAL_OPTION}
+	# Error logs name the request too.
+	log default {
+		import no_secrets
+	}
+}
+
+{$QRZA_API_DOMAIN} {
+	import site
+
+	# Readiness says which dependency is down: for the internal network only.
+	# The metrics port is never proxied.
+	@ready path /health/ready /health/ready/*
+	handle @ready {
+		respond 404
+	}
+	handle {
+		reverse_proxy api:8000
+	}
+}
+
+{$QRZA_ADMIN_DOMAIN} {
+	import site
+	reverse_proxy admin:3000
+}
+
+# Presigned uploads and downloads only: nothing else of RustFS, and no console.
+# The Host header goes through unchanged, which the signatures depend on.
+{$QRZA_FILES_DOMAIN} {
+	import site
+	header >X-Content-Type-Options nosniff
+
+	@bucket {
+		method GET HEAD POST
+		path /{$QRZA_S3_BUCKET} /{$QRZA_S3_BUCKET}/*
+	}
+	handle @bucket {
+		reverse_proxy rustfs:9000
+	}
+	handle {
+		respond 404
+	}
+}

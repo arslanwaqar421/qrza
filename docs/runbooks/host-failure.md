@@ -14,9 +14,10 @@ losing at most the last 5 minutes of writes (SAD 10.2).
 
 ## Steps
 
-1. Install Docker Engine with the compose plugin, `ufw` (80 and 443 only, plus SSH
-   from the local network) and `fail2ban`, as on the old host (SAD 8.3).
-2. Check out the repository at the deployed tag, for example in `/srv/qrza`.
+1. Prepare the machine as in [Deploy](deploy.md): Docker Engine with the compose
+   plugin, `ufw` (80 and 443 only, plus SSH from the local network) and `fail2ban`.
+2. Check out the repository at the deployed commit (`QRZA_RELEASE` in `.env`), for
+   example in `/srv/qrza`.
 3. Put the secrets back as root-only files: the app's `.env`,
    `/etc/qrza/pgbackrest.env` and `/etc/qrza/bucket-backup.env` (mode 0600, owner root).
 4. Mount the backup disk or the off-site drive. From the off-site drive, copy the
@@ -49,7 +50,8 @@ losing at most the last 5 minutes of writes (SAD 10.2).
    ```sh
    install -m 0600 /etc/qrza/bucket-backup.env /etc/qrza/bucket-restore.env
    # edit RCLONE_CONFIG_LIVE_ACCESS_KEY_ID and RCLONE_CONFIG_LIVE_SECRET_ACCESS_KEY
-   $QRZA_COMPOSE up -d rustfs
+   $QRZA_COMPOSE up -d --wait rustfs
+   ops/rustfs/create-app-user.sh   # the new, empty RustFS does not have the app's user
    restore="env QRZA_BUCKET_BACKUP_ENV=/etc/qrza/bucket-restore.env $QRZA_COMPOSE run --rm --no-deps -T bucket-backup"
    $restore mkdir bucket:
    $restore copy mirror:current bucket:
@@ -58,8 +60,9 @@ losing at most the last 5 minutes of writes (SAD 10.2).
    ```
    `copy`, never `sync`: nothing in the bucket is deleted. With the off-site drive,
    files added since its last copy are missing.
-10. Start everything else: `$QRZA_COMPOSE up -d`. Check `/api/v1/health`, sign in
-   on the admin dashboard, and open a recent expense.
+10. Start everything else: `$QRZA_COMPOSE build`, then `$QRZA_COMPOSE up -d`. Check
+    `https://<api name>/health`, sign in on the admin dashboard, and open a recent
+    expense.
 11. Point public access at the new machine (DuckDNS record, or Tailscale Funnel on
     the new host), and install `ops/backup/qrza-backup.cron` again.
 12. Redis starts empty; read [Redis loss](redis-loss.md) for what that means.

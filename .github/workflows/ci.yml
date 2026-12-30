@@ -30,6 +30,7 @@ jobs:
       backend: ${{ steps.filter.outputs.backend }}
       admin: ${{ steps.filter.outputs.admin }}
       mobile: ${{ steps.filter.outputs.mobile }}
+      production: ${{ steps.filter.outputs.production }}
     steps:
       - id: filter
         env:
@@ -37,7 +38,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          all() { for app in backend admin mobile; do echo "$app=true" >> "$GITHUB_OUTPUT"; done; exit 0; }
+          all() { for app in backend admin mobile production; do echo "$app=true" >> "$GITHUB_OUTPUT"; done; exit 0; }
           # Pushes to main run everything: the safety net for anything the
           # PR filter missed, or PRs that pass alone but break together.
           [ "$EVENT" = pull_request ] || all
@@ -50,8 +51,31 @@ jobs:
             echo "backend=$(has '^(backend/|docker-compose[^/]*\.ya?ml$|\.env\.example$)')"
             echo "admin=$(has '^admin/')"
             echo "mobile=$(has '^mobile/')"
+            echo "production=$(has '^(compose\.prod\.yml$|ops/)')"
           } >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
+
+  production:
+    name: Production config (compose, Caddy)
+    needs: changes
+    if: needs.changes.outputs.production == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      # This repository uses SHA-256 object IDs, which actions/checkout cannot
+      # fetch, so the commit is checked out with plain git.
+      - name: Check out (SHA-256 repository)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          git -c http.extraheader="AUTHORIZATION: basic ${auth}" \
+            fetch -q --depth=1 --no-tags origin "+${REF}:refs/remotes/origin/ci"
+          git checkout -q --detach FETCH_HEAD
+          git log --oneline -1
+      - run: ops/ci/check-prod-config.sh
 
   backend:
     name: Backend (lint, types, tests)
