@@ -37,6 +37,7 @@ from qrza.modules.auth.domain.model import SignedIn
 from qrza.modules.auth.repo.identities import GOOGLE
 from qrza.modules.auth.service import accounts
 from qrza.modules.auth.service.google import GoogleAccount, GoogleSignIn
+from qrza.modules.auth.service.sign_in_mail import SignInMail
 
 NONCE_TTL = timedelta(minutes=10)
 STATE_TTL = timedelta(minutes=10)
@@ -111,12 +112,15 @@ async def sign_in_with_id_token(
     id_token: str,
     nonce: str,
     client: accounts.ClientInfo,
+    mail: SignInMail,
 ) -> tuple[SignedIn, bool]:
     """Use up the nonce, verify the app's ID token against it, then sign in."""
     if await take_nonce(redis, nonce) is None:
         raise InvalidIdTokenError
     account = await google.verify(id_token, audiences=google.client_ids, nonce=nonce)
-    return await accounts.sign_in_with_provider(sessions, keys, _provider_account(account), client)
+    return await accounts.sign_in_with_provider(
+        sessions, keys, _provider_account(account), client, mail
+    )
 
 
 def _binding_hash(binding: str) -> str:
@@ -173,6 +177,7 @@ async def finish_web_sign_in(
     state: str,
     binding: str | None,
     client: accounts.ClientInfo,
+    mail: SignInMail,
 ) -> tuple[SignedIn, bool]:
     """Use up the state, check the browser binding against it, exchange the code
     with its verifier, check the ID token's nonce, then sign in."""
@@ -180,7 +185,9 @@ async def finish_web_sign_in(
     account = await google.account_from_code(
         code, verifier=values["verifier"], nonce=values["nonce"]
     )
-    return await accounts.sign_in_with_provider(sessions, keys, _provider_account(account), client)
+    return await accounts.sign_in_with_provider(
+        sessions, keys, _provider_account(account), client, mail
+    )
 
 
 async def start_web_link(redis: Redis, google: GoogleSignIn, user_id: uuid.UUID) -> tuple[str, str]:

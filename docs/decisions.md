@@ -352,3 +352,25 @@ Recky asked for these after a check of the app against the plan (#279, #280, #28
   `invitation` category, which nothing used; the apps call it "Added to a group". Joining
   by accepting an invitation, creating a group or being handed one sends nothing.
 - What a guest may do stays as decided on 2026-12-25; #282 asks whether to open it up.
+
+## 2026-12-30: Welcome mail and notice of an unfamiliar sign-in
+
+- A welcome is mailed once an address is verified. A sign-in to an existing account
+  (password, Google, reactivating, cancelling a deletion) mails the verified address
+  unless it is recognised. Both are plain text with no QRZA link, email only, and
+  cannot be turned off.
+- Recognised means an earlier session of the same user, used in the last 90 days,
+  matches on both the device (same browser and system, whatever the version; an
+  agent naming neither must be identical) and the location (same IP address, or same
+  known city and country). Live, expired, `logout` and `deactivated` sessions count;
+  `password_change`, `logout_all`, `reuse_detected`, `admin` and `device_removed`
+  ones do not. Only sessions created before the new one count, so sign-ins made at
+  the same time cannot vouch for each other. A session already ended by logging out
+  keeps counting after a later password change or logout-all.
+- Signing out another device now stores `revoked_reason` `device_removed`, so it is
+  not familiar through that session. An older session of the same device that ended
+  by logging out still counts.
+- Nothing else new is stored: the comparison reads what sessions already keep, and
+  cities are looked up when it runs.
+- Limits: the same kind of device in the same city is not noticed, and travelling can
+  cause an extra notice.

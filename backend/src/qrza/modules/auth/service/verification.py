@@ -18,7 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from qrza.core.db import TenantContext, tenant_session
 from qrza.core.logging import get_logger
 from qrza.core.mail import AppLinks, EmailMessage, Mailer
-from qrza.modules.auth.domain.emails import password_reset_email, verification_email
+from qrza.modules.auth.domain.emails import (
+    password_reset_email,
+    verification_email,
+    welcome_email,
+)
 from qrza.modules.auth.domain.errors import InvalidSingleUseTokenError
 from qrza.modules.auth.repo import accounts as accounts_repo
 from qrza.modules.auth.repo import sessions as sessions_repo
@@ -91,17 +95,22 @@ def _hash(token: str) -> bytes:
     return token_hash
 
 
-async def verify_email(sessions: Sessions, token: str) -> None:
-    """Redeem a verification token and mark its user's email verified."""
+async def verify_email(sessions: Sessions, mailer: Mailer, token: str) -> None:
+    """Redeem a verification token and mark its user's email verified, then welcome
+    the address if it was not verified before."""
     token_hash = _hash(token)
     user_id = await _owner(sessions, token_hash, tokens_repo.EMAIL_VERIFICATION)
     async with tenant_session(sessions, _context(user_id)) as session:
         if not await tokens_repo.redeem(session, token_hash, tokens_repo.EMAIL_VERIFICATION):
             raise InvalidSingleUseTokenError
         profile = await accounts_repo.own_profile(session)
+        welcome_to = None
         if profile is not None and profile.email_verified_at is None:
             await accounts_repo.mark_email_verified(session)
+            welcome_to = profile.email
     log.info("email_verified", user_id=str(user_id))
+    if welcome_to is not None:
+        await deliver(mailer, welcome_email(welcome_to), "welcome")
 
 
 async def request_password_reset(

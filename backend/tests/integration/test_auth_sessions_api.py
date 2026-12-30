@@ -14,7 +14,7 @@ from qrza.core.config import Settings
 from qrza.main import create_app
 from tests.mmdb import place, write_mmdb
 
-from .test_auth_api import Api, execute, new_email, random_ip
+from .test_auth_api import Api, execute, new_email, random_ip, scalar
 
 pytestmark = pytest.mark.integration
 
@@ -201,6 +201,24 @@ async def test_deleting_the_current_session_works_like_logout(api: Api) -> None:
     assert (await api.me(laptop["access_token"])).status_code == 401
     assert (await api.refresh(laptop["refresh_token"])).status_code == 401
     assert (await api.me(phone["access_token"])).status_code == 200
+
+
+async def test_a_removed_device_is_stored_apart_from_a_logout(api: Api, seed: AsyncEngine) -> None:
+    phone, laptop = await two_devices(api)
+    items = await listed(api, laptop["access_token"])
+    ids = {item["current"]: item["id"] for item in items}
+
+    assert (await delete(api, laptop["access_token"], ids[False])).status_code == 204
+    assert (await delete(api, laptop["access_token"], ids[True])).status_code == 204
+
+    for session_id, reason in ((ids[False], "device_removed"), (ids[True], "logout")):
+        stored = await scalar(
+            seed,
+            "SELECT revoked_reason FROM qrza.auth_sessions WHERE id = :id AND user_id = :u",
+            id=session_id,
+            u=phone["user"]["id"],
+        )
+        assert stored == reason
 
 
 async def test_unknown_foreign_revoked_and_expired_ids_all_get_the_same_404(
