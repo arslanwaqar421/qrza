@@ -99,6 +99,21 @@ const workspacePath = (workspaceId: string) => `/workspaces/${segment(workspaceI
 const expensePath = (workspaceId: string, expenseId: string) =>
   `${workspacePath(workspaceId)}/expenses/${segment(expenseId)}`;
 
+/** The API's limit on the search text, in characters. */
+export const SEARCH_MAX = 120;
+
+/** What narrows a group's expense list; an unset or empty one isn't sent. */
+export type ExpenseFilters = {
+  /** Text in the title or notes. */
+  q?: string;
+  /** A user id. */
+  paid_by?: string;
+  category_id?: string;
+  /** Expense dates, YYYY-MM-DD, both included. */
+  from?: string;
+  to?: string;
+};
+
 /**
  * One page of a group's expenses, newest expense date first: the first page,
  * or the one after `cursor` (a page's `next_cursor`). `limit` is kept between
@@ -110,14 +125,16 @@ export function listGroupExpenses(
   signal?: AbortSignal,
   cursor: string | null = null,
   limit = EXPENSE_PAGE_LIMIT,
+  filters: ExpenseFilters = {},
 ): Promise<CursorPage<ExpenseSummary>> {
   const size = Number.isFinite(limit)
     ? Math.min(EXPENSE_PAGE_MAX, Math.max(1, Math.floor(limit)))
     : EXPENSE_PAGE_LIMIT;
+  const set = Object.fromEntries(Object.entries(filters).filter(([, value]) => value));
   return session.authorized<CursorPage<ExpenseSummary>>(
     `${workspacePath(workspaceId)}/groups/${segment(groupId)}/expenses`,
     {
-      query: cursor ? { limit: size, cursor } : { limit: size },
+      query: { ...set, ...(cursor ? { limit: size, cursor } : { limit: size }) },
       signal,
     },
   );

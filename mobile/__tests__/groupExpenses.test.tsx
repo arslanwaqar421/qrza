@@ -7,6 +7,7 @@ import type { Expense, ExpenseSummary, Revision } from "../src/api/expenses";
 import type { Group } from "../src/api/groups";
 import type { RequestOptions } from "../src/api/http";
 import type { Role, Workspace } from "../src/api/workspaces";
+import { formatDay, localToday } from "../src/data/dates";
 
 type Handler = (path: string, options: RequestOptions) => unknown;
 
@@ -382,6 +383,213 @@ describe("a group's expenses", () => {
     await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
     await fireEvent.press(await screen.findByRole("button", { name: /Dinner/ }));
     await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/expenses/e1"));
+  });
+});
+
+const LIST = "/workspaces/w1/groups/g1/expenses";
+
+/** The queries the group's list was asked with, oldest first. */
+const listQueries = () =>
+  mockSession.authorized.mock.calls
+    .filter((call) => call[0] === LIST && !call[1]?.method)
+    .map((call) => call[1]?.query);
+
+/** A list that answers each search with its own rows, and the pickers' lists. */
+const searchable: Handler = (path, options) => {
+  if (path === "/workspaces/w1/categories") {
+    return {
+      data: [{ id: "c1", name: "Food", icon: "food", color: "#000000", system: true }],
+      next_cursor: null,
+    };
+  }
+  if (path !== LIST || options.method) return undefined;
+  const { limit: _limit, cursor, ...filters } = options.query ?? {};
+  if (filters.q === "nothing") return { data: [], next_cursor: null };
+  if (Object.keys(filters).length === 0) {
+    return { data: [summary("e1", { title: "Dinner" })], next_cursor: null };
+  }
+  return cursor
+    ? { data: [summary("e3", { title: "Fuel" })], next_cursor: null }
+    : { data: [summary("e2", { title: "Jeep" })], next_cursor: "n1" };
+};
+
+async function openGroup(setup: Setup = { extra: searchable }) {
+  serve(setup);
+  await renderRouter("src/app", { initialUrl: "/workspaces/w1/groups/g1" });
+}
+
+async function search(text: string) {
+  const field = await screen.findByLabelText("Search expenses");
+  await fireEvent.changeText(field, text);
+  await fireEvent(field, "submitEditing");
+}
+
+const press = async (name: string | RegExp, role: "button" | "radio" = "button") =>
+  fireEvent.press(await screen.findByRole(role, { name }));
+
+describe("searching and filtering a group's expenses", () => {
+  it("searches on the search key, trimmed, and not before", async () => {
+    await openGroup();
+    const field = await screen.findByLabelText("Search expenses");
+    expect(field.props.maxLength).toBe(120);
+    expect(await screen.findByText("Dinner")).toBeTruthy();
+    await fireEvent.changeText(field, "  jeep ");
+    expect(listQueries()).toHaveLength(1);
+    await fireEvent(field, "submitEditing");
+    expect(await screen.findByText("Jeep")).toBeTruthy();
+    expect(screen.queryByText("Dinner")).toBeNull();
+    expect(listQueries().at(-1)).toEqual({ limit: 50, q: "jeep" });
+    await search("   ");
+    expect(await screen.findByText("Dinner")).toBeTruthy();
+    expect(listQueries().at(-1)).toEqual({ limit: 50 });
+  });
+
+  it("filters by who paid, category and dates, together with the search", async () => {
+    await openGroup();
+    await search("jeep");
+    await press("Filter");
+    await press("Paid by, Anyone");
+    await press("Sana", "radio");
+    await press("Category, Any");
+    await press("Food", "radio");
+    const today = localToday();
+    await press("From, Any date");
+    await press(formatDay(today));
+    await press("To, Any date");
+    await press(formatDay(today));
+    // Nothing is asked for until the sheet is confirmed.
+    expect(listQueries().at(-1)).toEqual({ limit: 50, q: "jeep" });
+    await press("Show expenses");
+    await waitFor(() =>
+      expect(listQueries().at(-1)).toEqual({
+        limit: 50,
+        q: "jeep",
+        paid_by: "u3",
+        category_id: "c1",
+        from: today,
+        to: today,
+      }),
+    );
+    expect(screen.getByRole("button", { name: "Filter, 4 on" })).toBeTruthy();
+    expect(screen.getByText("Filter (4)")).toBeTruthy();
+
+    await press("Load more");
+    expect(await screen.findByText("Fuel")).toBeTruthy();
+    expect(listQueries().at(-1)).toMatchObject({ cursor: "n1", q: "jeep", paid_by: "u3" });
+
+    // Coming back reloads the same list, both pages at once.
+    await press(/Jeep/);
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/expenses/e2"));
+    mockSession.authorized.mockClear();
+    await act(async () => router.back());
+    await waitFor(() => expect(listQueries()).toHaveLength(1));
+    expect(listQueries()[0]).toMatchObject({ q: "jeep", paid_by: "u3", to: today });
+    expect(screen.getByLabelText("Search expenses").props.value).toBe("jeep");
+
+    await press("Clear search and filters");
+    expect(await screen.findByText("Dinner")).toBeTruthy();
+    expect(listQueries().at(-1)).toEqual({ limit: 50 });
+    expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
+    expect(screen.getByLabelText("Search expenses").props.value).toBe("");
+  });
+
+  it("asks for the pages already loaded when coming back to a search", async () => {
+    const page = Array.from({ length: 50 }, (_, i) => summary(`t${i}`, { title: `Tea ${i}` }));
+    await openGroup({
+      extra: (path, options) => {
+        if (path !== LIST) return undefined;
+        return options.query?.cursor
+          ? { data: [summary("e9", { title: "Last" })], next_cursor: null }
+          : { data: page, next_cursor: "n1" };
+      },
+    });
+    await search("tea");
+    await press("Load more");
+    expect(await screen.findByText("Last")).toBeTruthy();
+    await press(/Tea 0,/);
+    await waitFor(() => expect(screen).toHavePathname("/workspaces/w1/groups/g1/expenses/t0"));
+    mockSession.authorized.mockClear();
+    await act(async () => router.back());
+    await waitFor(() => expect(listQueries()).toEqual([{ limit: 51, q: "tea" }]));
+  });
+
+  it("cancels a Load more and drops the old rows when the search changes", async () => {
+    let signal: AbortSignal | undefined;
+    await openGroup({
+      extra: (path, options) => {
+        if (path !== LIST) return undefined;
+        if (options.query?.cursor) {
+          signal = options.signal;
+          return new Promise(() => {});
+        }
+        if (options.query?.q) return new Promise(() => {});
+        return { data: [summary("e1", { title: "Dinner" })], next_cursor: "n1" };
+      },
+    });
+    const loadMore = await screen.findByRole("button", { name: "Load more" });
+    await act(async () => {
+      void fireEvent.press(loadMore);
+    });
+    await waitFor(() => expect(signal).toBeDefined());
+    await search("jeep");
+    expect(signal?.aborted).toBe(true);
+    expect(screen.queryByText("Dinner")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(screen.getByLabelText("Search expenses")).toBeTruthy();
+    expect(screen.getByLabelText("Loading")).toBeTruthy();
+  });
+
+  it("won't confirm a start date after the end date, and says why", async () => {
+    await openGroup();
+    await press("Filter");
+    await press("From, Any date");
+    await press(formatDay(localToday()));
+    await press("To, Any date");
+    await press("Previous month");
+    const before = new Date();
+    before.setDate(0);
+    await press(formatDay(localToday(before)));
+    expect(screen.getByText("The start date is after the end date.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show expenses" })).toBeDisabled();
+    await press(/^To, /);
+    await press("Any date");
+    expect(screen.queryByText("The start date is after the end date.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Show expenses" })).toBeEnabled();
+  });
+
+  it("says when nothing matches, and keeps the search shown", async () => {
+    await openGroup();
+    await search("nothing");
+    expect(await screen.findByText("No expenses match.")).toBeTruthy();
+    expect(screen.getByLabelText("Search expenses")).toBeTruthy();
+  });
+
+  it("hides the search when the group has no expenses", async () => {
+    await openGroup({});
+    expect(await screen.findByText("No expenses yet. Tap + to add the first one.")).toBeTruthy();
+    expect(screen.queryByLabelText("Search expenses")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Filter" })).toBeNull();
+  });
+
+  it("keeps the other filters working when a picker's list fails", async () => {
+    await openGroup({
+      role: "viewer",
+      extra: (path, options) => {
+        if (path === "/workspaces/w1/categories") {
+          throw new ApiError(503, "service_unavailable", "server words");
+        }
+        return searchable(path, options);
+      },
+    });
+    await press("Filter");
+    await press("Category, Any");
+    expect(await screen.findByText("QRZA is busy right now. Try again shortly.")).toBeTruthy();
+    await press("Done");
+    await press("Paid by, Anyone");
+    await press("Sana", "radio");
+    await press("Show expenses");
+    expect(await screen.findByText("Jeep")).toBeTruthy();
+    expect(listQueries().at(-1)).toEqual({ limit: 50, paid_by: "u3" });
   });
 });
 

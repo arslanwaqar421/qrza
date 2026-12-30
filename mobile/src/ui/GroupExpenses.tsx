@@ -1,13 +1,15 @@
 import { useRouter } from "expo-router";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Text, View } from "react-native";
 
 import { AbortedError, messageFor } from "../api/errors";
 import {
   EXPENSE_PAGE_LIMIT,
   EXPENSE_PAGE_MAX,
+  type ExpenseFilters,
   type ExpenseSummary,
   listGroupExpenses,
+  SEARCH_MAX,
 } from "../api/expenses";
 import type { CursorPage } from "../api/paging";
 import { dayHeading, localToday } from "../data/dates";
@@ -15,10 +17,13 @@ import { groupByDay, myPart, whoPaid } from "../data/expenseText";
 import { useQuery } from "../data/useQuery";
 import { useScreenFocus } from "../data/useScreenFocus";
 import { Button } from "./Button";
+import { ExpenseFilterSheet } from "./ExpenseFilterSheet";
 import { categoryIcon } from "./Icon";
 import { Loadable } from "./Loadable";
 import { MoneyRow, Tile } from "./MoneyRow";
 import { Notice } from "./Notice";
+import { TextButton } from "./TextButton";
+import { TextField } from "./TextField";
 import { makeStyles, space } from "./theme";
 
 /** Items of later pages, kept with the first page they follow. */
@@ -28,35 +33,129 @@ type MorePages = {
   next: string | null;
 };
 
-/**
- * The group's expenses, newest first, a page at a time. They load on their own,
- * so a failure here keeps the rest of the group shown.
- */
-export function GroupExpenses({
-  workspaceId,
-  groupId,
-  myId,
-  canAdd,
-}: {
+type Props = {
   workspaceId: string;
   groupId: string;
   myId: string | null;
   /** Whether the empty list says how to add the first one. */
   canAdd: boolean;
+};
+
+/** One identity per search and set of filters. */
+const searchKey = ({ q, paid_by, category_id, from, to }: ExpenseFilters) =>
+  JSON.stringify([q, paid_by, category_id, from, to]);
+
+/**
+ * The group's expenses with their search and filters, which last while the
+ * screen is open. Each search has its own list, so the rows, later pages and
+ * requests of one never carry into the next.
+ */
+export function GroupExpenses(props: Props) {
+  const { workspaceId, groupId, myId } = props;
+  const styles = useStyles();
+  const [filters, setFilters] = useState<ExpenseFilters>({});
+  const [text, setText] = useState("");
+  const [filtering, setFiltering] = useState(false);
+  // Known to have no expenses at all, so there is nothing to search.
+  const [none, setNone] = useState(false);
+
+  const { q, ...picked } = filters;
+  const count = Object.values(picked).filter(Boolean).length;
+  const searching = !!q || count > 0;
+
+  function apply(next: ExpenseFilters) {
+    setFilters((current) => (searchKey(current) === searchKey(next) ? current : next));
+  }
+
+  function search() {
+    const trimmed = text.trim();
+    setText(trimmed);
+    apply({ ...filters, q: trimmed || undefined });
+  }
+
+  return (
+    <>
+      {none && !searching ? null : (
+        <View style={styles.search}>
+          <TextField
+            label="Search expenses"
+            value={text}
+            onChangeText={setText}
+            onSubmitEditing={search}
+            returnKeyType="search"
+            maxLength={SEARCH_MAX}
+            autoCorrect={false}
+          />
+          <View style={styles.actions}>
+            <TextButton
+              title={count > 0 ? `Filter (${count})` : "Filter"}
+              accessibilityLabel={count > 0 ? `Filter, ${count} on` : "Filter"}
+              onPress={() => setFiltering(true)}
+            />
+            {searching || text ? (
+              <TextButton
+                title="Clear"
+                accessibilityLabel="Clear search and filters"
+                onPress={() => {
+                  setText("");
+                  apply({});
+                }}
+              />
+            ) : null}
+          </View>
+        </View>
+      )}
+      <ExpenseList
+        key={`${workspaceId}/${groupId}/${searchKey(filters)}`}
+        {...props}
+        filters={filters}
+        searching={searching}
+        onNone={setNone}
+      />
+      {filtering ? (
+        <ExpenseFilterSheet
+          workspaceId={workspaceId}
+          groupId={groupId}
+          myId={myId}
+          applied={filters}
+          onApply={(next) => {
+            setFiltering(false);
+            apply(next);
+          }}
+          onClose={() => setFiltering(false)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * One search's expenses, newest first, a page at a time. They load on their own,
+ * so a failure here keeps the rest of the group shown.
+ */
+function ExpenseList({
+  workspaceId,
+  groupId,
+  myId,
+  canAdd,
+  filters,
+  searching,
+  onNone,
+}: Props & {
+  filters: ExpenseFilters;
+  searching: boolean;
+  onNone: (none: boolean) => void;
 }) {
   const styles = useStyles();
   const router = useRouter();
   // How many rows "Load more" has brought in, so coming back to the screen
   // reloads them in one request (up to the API's largest page) instead of
   // dropping them.
-  const loaded = useRef({ key: "", count: EXPENSE_PAGE_LIMIT });
-  const key = `${workspaceId}/${groupId}`;
+  const loaded = useRef(EXPENSE_PAGE_LIMIT);
   const load = useCallback(
-    (signal: AbortSignal) => {
-      const limit = loaded.current.key === key ? loaded.current.count : EXPENSE_PAGE_LIMIT;
-      return listGroupExpenses(workspaceId, groupId, signal, null, limit);
-    },
-    [workspaceId, groupId, key],
+    (signal: AbortSignal) =>
+      listGroupExpenses(workspaceId, groupId, signal, null, loaded.current, filters),
+    [workspaceId, groupId, filters],
   );
   const query = useQuery(load);
   const [more, setMore] = useState<MorePages | null>(null);
@@ -77,6 +176,9 @@ export function GroupExpenses({
   );
 
   const first = query.data;
+  useEffect(() => {
+    if (first && !searching) onNone(first.data.length === 0);
+  }, [first, searching, onNone]);
   // Pages loaded after an earlier first page are dropped when it reloads.
   const extra = first && more?.first === first ? more : null;
   const next = extra ? extra.next : (first?.next_cursor ?? null);
@@ -98,15 +200,19 @@ export function GroupExpenses({
     setLoadingMore(true);
     setMoreError(null);
     try {
-      const page = await listGroupExpenses(workspaceId, groupId, controller.signal, cursor);
+      const page = await listGroupExpenses(
+        workspaceId,
+        groupId,
+        controller.signal,
+        cursor,
+        EXPENSE_PAGE_LIMIT,
+        filters,
+      );
       if (controller.signal.aborted) return;
-      loaded.current = {
-        key,
-        count: Math.min(
-          EXPENSE_PAGE_MAX,
-          Math.max(EXPENSE_PAGE_LIMIT, items.length + page.data.length),
-        ),
-      };
+      loaded.current = Math.min(
+        EXPENSE_PAGE_MAX,
+        Math.max(EXPENSE_PAGE_LIMIT, items.length + page.data.length),
+      );
       setMore({ first, items: [...(extra?.items ?? []), ...page.data], next: page.next_cursor });
     } catch (error) {
       if (controller.signal.aborted || error instanceof AbortedError) return;
@@ -130,7 +236,11 @@ export function GroupExpenses({
     >
       {first && items.length === 0 ? (
         <Text style={styles.muted}>
-          {canAdd ? "No expenses yet. Tap + to add the first one." : "No expenses yet."}
+          {searching
+            ? "No expenses match."
+            : canAdd
+              ? "No expenses yet. Tap + to add the first one."
+              : "No expenses yet."}
         </Text>
       ) : null}
       {groupByDay(items).map(({ day, items: expenses }) => (
@@ -164,6 +274,8 @@ export function GroupExpenses({
 }
 
 const useStyles = makeStyles((colors) => ({
+  search: { gap: space.xs },
+  actions: { flexDirection: "row", gap: space.lg },
   muted: { fontSize: 15, color: colors.muted },
   day: { fontSize: 14, fontWeight: "600", color: colors.muted, marginTop: space.xs },
 }));
