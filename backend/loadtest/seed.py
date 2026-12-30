@@ -216,38 +216,43 @@ def _settlement_expense(debtor: uuid.UUID, creditor: uuid.UUID) -> ExpenseDraft:
 
 
 async def _seed_expenses(sessions: Any, admin: Any, workspaces: list[dict[str, Any]]) -> None:
-    rng = random.Random(288)  # noqa: S311 - repeatable test data
+    # Workspaces in parallel, each one's expenses in turn: the ledger locks a
+    # group while it posts, so posting into one workspace at once only queues.
     limit = asyncio.Semaphore(POSTING_CONCURRENCY)
+    done = 0
 
-    async def post(ws: uuid.UUID, group: uuid.UUID, payer: uuid.UUID, draft: ExpenseDraft) -> None:
+    async def fill(index: int, workspace: dict[str, Any]) -> None:
+        nonlocal done
         async with limit:
-            await _post(sessions, ws, group, payer, draft)
+            await _fill_workspace(sessions, admin, workspace, random.Random(index))  # noqa: S311
+        done += 1
+        if done % 10 == 0:
+            print(f"expenses posted for {done} of {len(workspaces)} workspaces", flush=True)
 
-    for index, workspace in enumerate(workspaces):
-        jobs = []
-        for n in range(EXPENSES - SETTLEMENT_PAIRS):
-            # Half in the 50-person group, the rest spread over the small ones.
-            group = workspace["groups"][0 if n % 2 == 0 else 1 + (n // 2) % SMALL_GROUPS]
-            payer, draft = _expense(rng, group, n)
-            jobs.append(post(workspace["id"], group["id"], payer, draft))
-        await asyncio.gather(*jobs)
+    await asyncio.gather(*(fill(i, w) for i, w in enumerate(workspaces)))
 
-        big = workspace["groups"][0]["id"]
-        workspace["settlements"] = []
-        # The last members of the workspace, in pairs, one pair per settling user.
-        ids = [m["id"] for m in workspace["members"][-2 * SETTLEMENT_PAIRS :]]
-        for debtor, creditor in zip(ids[::2], ids[1::2], strict=True):
-            draft = _settlement_expense(debtor, creditor)
-            expense = await _post(sessions, workspace["id"], big, creditor, draft)
-            async with admin.begin() as session:
-                debt = await session.scalar(
-                    text("SELECT id FROM qrza.debts WHERE expense_id = :e"), {"e": expense}
-                )
-            workspace["settlements"].append(
-                {"debt_id": debt, "debtor": debtor, "creditor": creditor}
+
+async def _fill_workspace(
+    sessions: Any, admin: Any, workspace: dict[str, Any], rng: random.Random
+) -> None:
+    for n in range(EXPENSES - SETTLEMENT_PAIRS):
+        # Half in the 50-person group, the rest spread over the small ones.
+        group = workspace["groups"][0 if n % 2 == 0 else 1 + (n // 2) % SMALL_GROUPS]
+        payer, draft = _expense(rng, group, n)
+        await _post(sessions, workspace["id"], group["id"], payer, draft)
+
+    big = workspace["groups"][0]["id"]
+    workspace["settlements"] = []
+    # The last members of the workspace, in pairs, one pair per settling user.
+    ids = [m["id"] for m in workspace["members"][-2 * SETTLEMENT_PAIRS :]]
+    for debtor, creditor in zip(ids[::2], ids[1::2], strict=True):
+        draft = _settlement_expense(debtor, creditor)
+        expense = await _post(sessions, workspace["id"], big, creditor, draft)
+        async with admin.begin() as session:
+            debt = await session.scalar(
+                text("SELECT id FROM qrza.debts WHERE expense_id = :e"), {"e": expense}
             )
-        if (index + 1) % 10 == 0:
-            print(f"expenses posted for {index + 1} of {len(workspaces)} workspaces", flush=True)
+        workspace["settlements"].append({"debt_id": debt, "debtor": debtor, "creditor": creditor})
 
 
 async def seed(settings: Settings, manifest: Path, count: int) -> None:

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build an isolated stack, seed it, load it with k6, check the ledger, remove it.
 #
-#   backend/loadtest/run.sh          # the full profile: about 15 minutes
+#   backend/loadtest/run.sh          # the full profile: most of it is seeding
 #   backend/loadtest/run.sh smoke    # a few users for under a minute
 #
 # KEEP=1 leaves the stack up afterwards. USERS, RATE, RAMP, DURATION and
