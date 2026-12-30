@@ -99,26 +99,21 @@ describe("the payment form", () => {
     expect(newPaymentForm(BigInt(0), "PKR").amount).toBe("");
   });
 
-  it("builds the request body, note cleaned or null", () => {
-    expect(checkPayment(form({ amount: "200.5", note: " Sent\r\nthanks " }), "d1", "PKR", payable))
+  it("reads the form's values, note cleaned or null", () => {
+    expect(checkPayment(form({ amount: "200.5", note: " Sent\r\nthanks " }), "PKR", payable))
       .toEqual({
         ok: true,
-        body: {
-          debt_id: "d1",
-          amount: { amount: "200.50", currency: "PKR" },
-          method: "cash",
-          note: "Sent\nthanks",
-        },
+        values: { units: BigInt(20050), method: "cash", note: "Sent\nthanks" },
       });
-    const plain = checkPayment(form(), "d1", "PKR", payable);
-    expect(plain.ok && plain.body.note).toBeNull();
+    const plain = checkPayment(form(), "PKR", payable);
+    expect(plain.ok && plain.values.note).toBeNull();
   });
 
   it("reads Urdu and Arabic digits and decimal marks", () => {
-    const urdu = checkPayment(form({ amount: "۲۵۰٫۵۰" }), "d1", "PKR", payable);
-    expect(urdu.ok && urdu.body.amount.amount).toBe("250.50");
-    const arabic = checkPayment(form({ amount: "١٢٣,٤" }), "d1", "PKR", payable);
-    expect(arabic.ok && arabic.body.amount.amount).toBe("123.40");
+    const urdu = checkPayment(form({ amount: "۲۵۰٫۵۰" }), "PKR", payable);
+    expect(urdu.ok && urdu.values.units).toBe(BigInt(25050));
+    const arabic = checkPayment(form({ amount: "١٢٣,٤" }), "PKR", payable);
+    expect(arabic.ok && arabic.values.units).toBe(BigInt(12340));
   });
 
   it.each([
@@ -130,21 +125,20 @@ describe("the payment form", () => {
     ["1,000", "Write the amount without commas or spaces."],
     ["500.01", "That's more than the PKR 500.00 left to pay."],
   ])("refuses the amount %p", (amount, message) => {
-    const checked = checkPayment(form({ amount }), "d1", "PKR", payable);
+    const checked = checkPayment(form({ amount }), "PKR", payable);
     expect(checked.ok).toBe(false);
     expect(!checked.ok && checked.errors.amount).toBe(message);
   });
 
   it("allows exactly what is left, and keeps to the currency's decimals", () => {
-    expect(checkPayment(form({ amount: "500" }), "d1", "PKR", payable).ok).toBe(true);
-    const yen = checkPayment(form({ amount: "10.5" }), "d1", "JPY", BigInt(100));
+    expect(checkPayment(form({ amount: "500" }), "PKR", payable).ok).toBe(true);
+    const yen = checkPayment(form({ amount: "10.5" }), "JPY", BigInt(100));
     expect(!yen.ok && yen.errors.amount).toBe("JPY amounts have no decimals.");
   });
 
   it("asks for a method and a valid note", () => {
     const checked = checkPayment(
       form({ method: "", note: `bad\u202Etext` }),
-      "d1",
       "PKR",
       payable,
     );
@@ -153,7 +147,7 @@ describe("the payment form", () => {
     expect(checked.errors.method).toBe("Pick how it was paid.");
     expect(checked.errors.note).toBe("Remove hidden or control characters.");
     expect(checked.first).toBe("Pick how it was paid.");
-    const long = checkPayment(form({ note: "a".repeat(501) }), "d1", "PKR", payable);
+    const long = checkPayment(form({ note: "a".repeat(501) }), "PKR", payable);
     expect(!long.ok && long.errors.note).toBe("Use at most 500 characters.");
   });
 
@@ -211,7 +205,7 @@ describe("nets with people", () => {
 });
 
 describe("who can record a payment", () => {
-  const active = { status: "active", role: "member" };
+  const active = { status: "active" };
   const open = debt("d1", "u1", "u2", "500.00");
 
   it("lets either person on an open debt record one", () => {
@@ -229,9 +223,6 @@ describe("who can record a payment", () => {
     );
     expect(whyCantPay({ ...active, status: "archived" }, open, "u1", BigInt(1))).toBe(
       "This workspace is archived, so payments can't be recorded.",
-    );
-    expect(whyCantPay({ ...active, role: "viewer" }, open, "u1", BigInt(1))).toBe(
-      "Viewers can see debts but can't record payments.",
     );
     expect(whyCantPay(active, { ...open, status: "settled" }, "u1", BigInt(1))).toBe(
       "This debt is already settled or closed.",

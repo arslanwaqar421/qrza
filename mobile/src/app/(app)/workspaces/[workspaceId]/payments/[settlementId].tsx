@@ -73,11 +73,10 @@ export default function PaymentScreen() {
     ? `${nameOf(payment.payer)} paid ${payment.recipient.id === myId ? "you" : nameOf(payment.recipient)}`
     : "";
   // Answering needs a pending payment the person receives or recorded, in an
-  // active workspace and group, and a role other than Viewer.
+  // active workspace and group.
   const canAnswer =
     !!query.data &&
     query.data.workspace.status === "active" &&
-    query.data.workspace.role !== "viewer" &&
     (query.data.group === null || query.data.group.status === "active");
   const waitingOnMe =
     canAnswer &&

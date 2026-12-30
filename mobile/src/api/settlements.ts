@@ -84,6 +84,13 @@ export type NewSettlement = {
   note: string | null;
 };
 
+/** One payment between two people over several debts, all owed the same way round. */
+export type NewTogether = {
+  items: { debt_id: string; amount: Money }[];
+  method: SettlementMethod;
+  note: string | null;
+};
+
 export type SettlementFilters = {
   role?: "payer" | "recipient";
   status?: SettlementStatus;
@@ -141,6 +148,39 @@ export function recordSettlement(
     method: "POST",
     body,
     idempotencyKey,
+  });
+}
+
+/** Record one payment over several debts, all or nothing; the key works as above. */
+export async function recordTogether(
+  workspaceId: string,
+  body: NewTogether,
+  idempotencyKey: string,
+): Promise<Settlement[]> {
+  const { data } = await session.authorized<{ data: Settlement[] }>(
+    `${settlementsOf(workspaceId)}/batch`,
+    { method: "POST", body, idempotencyKey },
+  );
+  return data;
+}
+
+/** Answer payments made together, all or none of them. One alone goes to its own endpoint. */
+export async function answerSettlements(
+  workspaceId: string,
+  settlementIds: string[],
+  answer: "confirm" | "reject" | "cancel",
+  note: string | null = null,
+): Promise<void> {
+  if (settlementIds.length === 1) {
+    const [id] = settlementIds;
+    if (answer === "confirm") await confirmSettlement(workspaceId, id);
+    else if (answer === "reject") await rejectSettlement(workspaceId, id, note);
+    else await cancelSettlement(workspaceId, id);
+    return;
+  }
+  await session.authorized(`${settlementsOf(workspaceId)}/batch/${answer}`, {
+    method: "POST",
+    body: { settlement_ids: settlementIds, ...(note ? { note } : {}) },
   });
 }
 

@@ -114,11 +114,10 @@ describe("profile", () => {
     expect(screen.getByText(/Not verified\. It's only shown on your profile/)).toBeTruthy();
     expect(screen.getByText("ayesha@example.com (verified)")).toBeTruthy();
     await fireEvent.changeText(name, "  Ayesha K ");
-    await fireEvent.press(screen.getByRole("radio", { name: "اردو (Urdu)" }));
     await fireEvent.press(screen.getByRole("button", { name: "Save profile" }));
     expect(await screen.findByText("Saved.")).toBeTruthy();
     expect(calls("PATCH", "/me")[0][1]).toMatchObject({
-      body: { display_name: "Ayesha K", locale: "ur" },
+      body: { display_name: "Ayesha K" },
     });
     expect(mockSession.acceptProfile).toHaveBeenCalledWith(
       expect.objectContaining({ display_name: "Ayesha K" }),
@@ -128,6 +127,30 @@ describe("profile", () => {
     await fireEvent.press(screen.getByRole("button", { name: "Save profile" }));
     await waitFor(() => expect(calls("PATCH", "/me")).toHaveLength(2));
     expect(calls("PATCH", "/me")[1][1]).toMatchObject({ body: { display_name: "Ayesha" } });
+  });
+
+  it("offers no language choice and never sends a stored ur locale", async () => {
+    const urdu: Profile = { ...profile, locale: "ur" };
+    mockApi.handler = (path, options) => {
+      if (path === "/me" && !options.method) return urdu;
+      if (path === "/me" && options.method === "PATCH") {
+        return { ...urdu, ...(options.body as object), updated_at: "2026-12-19T00:00:00Z" };
+      }
+      throw new Error(`unexpected ${options.method ?? "GET"} ${path}`);
+    };
+    await renderRouter("src/app", { initialUrl: "/profile" });
+    const name = await screen.findByLabelText("Display name");
+    expect(screen.queryByText("Language")).toBeNull();
+    expect(screen.queryByRole("radio")).toBeNull();
+    await fireEvent.press(screen.getByRole("button", { name: "Save profile" }));
+    expect(await screen.findByText("Saved.")).toBeTruthy();
+    expect(calls("PATCH", "/me")).toHaveLength(0);
+    await fireEvent.changeText(name, "Ayesha K");
+    await fireEvent.press(screen.getByRole("button", { name: "Save profile" }));
+    await waitFor(() => expect(calls("PATCH", "/me")).toHaveLength(1));
+    expect((calls("PATCH", "/me")[0][1] as RequestOptions).body).toEqual({
+      display_name: "Ayesha K",
+    });
   });
 
   it("refuses a phone number without its country code, and removes an emptied one", async () => {

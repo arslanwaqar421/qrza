@@ -6,7 +6,8 @@ import { createContext, useContext, useEffect, useRef, type ReactNode } from "re
 import { api } from "./api";
 import { dialogs } from "./dialogs";
 import { formatAmount } from "./money";
-import type { Settlement } from "./types";
+import { type Together, together } from "./together";
+import type { Money, Settlement } from "./types";
 import { useCursorList, type CursorList } from "./use-cursor-list";
 import { useWorkspace } from "./workspace";
 
@@ -41,18 +42,18 @@ export function useWaiting(): CursorList<Settlement> | null {
   return useContext(WaitingContext);
 }
 
-/** How many wait, as the menu shows it: nothing at zero, "+" when there are more than one page. */
+/** How many wait, those made together as one, as the menu shows it: nothing at zero, "+" when there are more than one page. */
 export function waitingText(list: CursorList<Settlement> | null): string | null {
   if (!list || list.items.length === 0) return null;
-  return `${list.items.length}${list.next === null ? "" : "+"}`;
+  return `${together(list.items).length}${list.next === null ? "" : "+"}`;
 }
 
-export function settlementText(settlement: Settlement): string {
+export function settlementText(settlement: { amount: Money }): string {
   return `${settlement.amount.currency} ${formatAmount(settlement.amount.amount)?.text ?? "?"}`;
 }
 
 /** Asks whether to say a payment never came, and why. Null when they chose not to. */
-export function askWhyRejected(settlement: Settlement): Promise<string | null> {
+export function askWhyRejected(settlement: Pick<Settlement, "payer" | "amount">): Promise<string | null> {
   const payer = settlement.payer.display_name ?? "the person who paid";
   return dialogs.prompt({
     title: "Payment not received?",
@@ -73,5 +74,22 @@ export function answerSettlement(
   return api<Settlement>(`/workspaces/${workspaceId}/settlements/${settlement.id}/${action}`, {
     method: "POST",
     body: note ? { note } : undefined,
+  });
+}
+
+/** Confirms or rejects payments made together, all of them or none. */
+export async function answerTogether(
+  workspaceId: string,
+  payment: Together,
+  action: "confirm" | "reject",
+  note = "",
+): Promise<void> {
+  if (payment.items.length === 1) {
+    await answerSettlement(workspaceId, payment.items[0], action, note);
+    return;
+  }
+  await api(`/workspaces/${workspaceId}/settlements/batch/${action}`, {
+    method: "POST",
+    body: { settlement_ids: payment.items.map((item) => item.id), ...(note ? { note } : {}) },
   });
 }

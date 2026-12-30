@@ -136,11 +136,11 @@ describe("group payments", () => {
     expect(onChanged).not.toHaveBeenCalled();
   });
 
-  it("offers no actions to a Viewer, through oversight, or on an answered payment", async () => {
+  it("offers a Viewer the same actions, but none through oversight or on an answered payment", async () => {
     stubFetch({ [LIST]: page([settlement()]) });
     render(wrap(<Settlements onChanged={vi.fn()} />, workspace({ role: "viewer" })));
-    await screen.findByText(/Sana paid you/);
-    expect(screen.queryByRole("button", { name: /^(Confirm|Reject|Cancel)$/ })).toBeNull();
+    expect(await screen.findByRole("button", { name: "Confirm" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeTruthy();
     cleanup();
 
     stubFetch({ [`${LIST}&oversight=true`]: page([settlement()]) });

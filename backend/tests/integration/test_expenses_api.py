@@ -672,3 +672,112 @@ async def test_a_deactivated_person_cannot_be_newly_put_on_an_expense(
         headers={**team.member.headers, "If-Match": '"1"'},
     )
     assert codes(refused) == [(409, "user_deactivated")]
+
+
+# ---------------------------------------------------------------- filters and search
+
+
+async def matching(api: Api, path: str, who: Person, **params: Any) -> set[str]:
+    listed = await api.ok("GET", path, who, **params)
+    return {e["title"] for e in listed["data"]}
+
+
+def ago(days: int) -> str:
+    return (datetime.now(UTC).date() - timedelta(days=days)).isoformat()
+
+
+async def test_the_group_list_filters_and_combines_them(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    made = await api.ok("POST", f"{team.path}/categories", team.owner, {"name": "Boat hire"})
+    rent = made["id"]
+    for title, payer, sharing, days, category in (
+        ("Old", team.owner, team.owner, 3, str(FOOD)),
+        ("Mid", team.member, team.other, 2, rent),
+        ("New", team.member, team.member, 1, str(FOOD)),
+    ):
+        json = body(payer, sharing, title=title, category_id=category)
+        json["expense_date"] = ago(days)
+        assert (await post(api, team, group, payer, json)).status_code == 201
+    path = f"{team.path}/groups/{group}/expenses"
+    who = team.owner
+
+    assert await matching(api, path, who) == {"Old", "Mid", "New"}
+    assert await matching(api, path, who, category_id=rent) == {"Mid"}
+    assert await matching(api, path, who, paid_by=str(team.member.id)) == {"Mid", "New"}
+    assert await matching(api, path, who, involving_me="true") == {"Old"}
+    assert await matching(api, path, team.other, involving_me="true") == {"Mid"}
+    assert await matching(api, path, who, **{"from": ago(2)}) == {"Mid", "New"}
+    assert await matching(api, path, who, to=ago(2)) == {"Old", "Mid"}
+    assert await matching(api, path, who, **{"from": ago(2)}, to=ago(2)) == {"Mid"}
+    assert await matching(api, path, who, **{"from": ago(1)}, to=ago(3)) == set()
+    assert await matching(api, path, who, status="active") == {"Old", "Mid", "New"}
+    assert await matching(api, path, who, status="reversed") == set()
+    assert await matching(
+        api, path, who, paid_by=str(team.member.id), category_id=str(FOOD), q="ne"
+    ) == {"New"}
+    assert await matching(api, path, who, paid_by=str(team.owner.id), category_id=rent) == set()
+
+    # Paging with a filter returns every match once.
+    first = await api.ok("GET", path, who, paid_by=str(team.member.id), limit=1)
+    second = await api.ok(
+        "GET", path, who, paid_by=str(team.member.id), limit=1, cursor=first["next_cursor"]
+    )
+    assert [e["title"] for e in first["data"] + second["data"]] == ["New", "Mid"]
+    assert second["next_cursor"] is None
+
+
+async def test_both_lists_search_titles_and_descriptions(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    for title, description in (
+        ("Dinner at Kolachi", None),
+        ("Fuel", "Drive to HUNZA"),
+        ("100% juice", None),
+        ("1000 rupees", None),
+        ("snake_case", None),
+        ("snakeXcase", None),
+        ("back\\slash", None),
+    ):
+        json = body(team.owner, team.owner, title=title, description=description)
+        assert (await post(api, team, group, team.owner, json)).status_code == 201
+
+    for path in (f"{team.path}/groups/{group}/expenses", f"{team.path}/expenses"):
+        for q, found in (
+            ("  kolACHI ", {"Dinner at Kolachi"}),
+            ("hunza", {"Fuel"}),
+            ("0%", {"100% juice"}),
+            ("e_c", {"snake_case"}),
+            ("\\", {"back\\slash"}),
+            ("' OR 1=1 --", set()),
+            ("x" * 120, set()),
+        ):
+            assert await matching(api, path, team.owner, q=q) == found, q
+        for bad in ("", "   ", "x" * 121, "a\x00b"):
+            response = await api.call("GET", path, team.owner, q=bad)
+            assert response.status_code == 422, repr(bad)
+
+    # A group the caller is not in gives up nothing to a search or a filter.
+    workspace = f"{team.path}/expenses"
+    assert await matching(api, workspace, team.admin, q="fuel") == set()
+    assert await matching(api, workspace, team.admin, paid_by=str(team.owner.id)) == set()
+    hidden = await api.call("GET", f"{team.path}/groups/{group}/expenses", team.admin, q="fuel")
+    assert hidden.status_code == 404
+    overseen = await matching(
+        api, f"{team.path}/groups/{group}/expenses", team.admin, q="fuel", oversight="true"
+    )
+    assert overseen == {"Fuel"}
+
+
+async def test_a_reversed_expense_is_found_by_what_it_was(api: Api, team: Team) -> None:
+    group = await trip(api, team)
+    json = body(team.owner, team.owner, title="Hotel", description="Two nights")
+    expense_id = (await post(api, team, group, team.owner, json)).json()["id"]
+    reversed_ = await api.http.post(
+        f"/api/v1{team.path}/expenses/{expense_id}/reverse",
+        json={"reason": "Duplicate"},
+        headers={**team.owner.headers, "If-Match": '"1"'},
+    )
+    assert reversed_.status_code == 200, reversed_.text
+    path = f"{team.path}/groups/{group}/expenses"
+    assert await matching(api, path, team.owner, q="hotel") == {"Hotel"}
+    assert await matching(api, path, team.owner, q="nights", status="reversed") == {"Hotel"}
+    assert await matching(api, path, team.owner, q="nights", status="active") == set()
