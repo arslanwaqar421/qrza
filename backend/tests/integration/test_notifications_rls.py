@@ -225,7 +225,7 @@ async def test_a_change_outside_the_workspace_in_context_is_not_notified(
         assert [r.user_id for r in changed] == [setup.member]
     assert len(await run(app_sessions, SEE, user=setup.member, who=setup.member)) == before
 
-    # Settlements and ownership transfers check the context before the producer
+    # Settlements, ownership transfers and groups check the context before the producer
     # runs, so their producers are tried on stand-in tables, then rolled back.
     async with seed.connect() as conn:
         await conn.begin()
@@ -234,11 +234,15 @@ async def test_a_change_outside_the_workspace_in_context_is_not_notified(
             " payer_user_id uuid, recipient_user_id uuid, amount numeric, currency text,"
             " status text)",
             "CREATE TRIGGER notify AFTER INSERT ON pg_temp.settlements"
-            " FOR EACH ROW EXECUTE FUNCTION app.notify_settlement()",
+            " REFERENCING NEW TABLE AS changed FOR EACH STATEMENT"
+            " EXECUTE FUNCTION app.notify_settlement()",
             "CREATE TEMP TABLE transfers (id uuid, workspace_id uuid, from_user_id uuid,"
             " to_user_id uuid, status text)",
             "CREATE TRIGGER notify AFTER INSERT ON pg_temp.transfers"
             " FOR EACH ROW EXECUTE FUNCTION app.notify_ownership_transfer()",
+            "CREATE TEMP TABLE added (workspace_id uuid, group_id uuid, user_id uuid)",
+            "CREATE TRIGGER notify AFTER INSERT ON pg_temp.added"
+            " FOR EACH ROW EXECUTE FUNCTION app.notify_group_added()",
         ):
             await conn.execute(text(sql))
         pay = text(
@@ -248,13 +252,15 @@ async def test_a_change_outside_the_workspace_in_context_is_not_notified(
         offer = text(
             "INSERT INTO pg_temp.transfers VALUES (gen_random_uuid(), :ws, :owner, :to, 'pending')"
         )
+        add = text("INSERT INTO pg_temp.added VALUES (:ws, gen_random_uuid(), :to)")
         start = await conn.scalar(text(COUNT))
         for context in ("", str(setup.other_ws), str(setup.ws)):
             await conn.execute(text(CONTEXT), {"user": str(setup.member), "ws": context})
             await conn.execute(pay, {"ws": setup.ws, "payer": setup.member, "to": setup.owner})
             await conn.execute(text(CONTEXT), {"user": str(setup.owner), "ws": context})
             await conn.execute(offer, {"ws": setup.ws, "owner": setup.owner, "to": setup.member})
+            await conn.execute(add, {"ws": setup.ws, "to": setup.member})
             added = await conn.scalar(text(COUNT)) - start
-            # Only the workspace in context produces both notifications.
-            assert added == (2 if context == str(setup.ws) else 0), context
+            # Only the workspace in context produces the notifications.
+            assert added == (3 if context == str(setup.ws) else 0), context
         await conn.rollback()

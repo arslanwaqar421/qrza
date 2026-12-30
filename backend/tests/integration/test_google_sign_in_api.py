@@ -24,6 +24,8 @@ from qrza.main import create_app
 from qrza.modules.auth.service.google import GoogleSignIn, GoogleWebClient
 from tests.google import CLIENT_ID, WEB_CLIENT_ID, FakeGoogleKeys
 
+from .test_email_password_api import CapturingMailer
+
 pytestmark = pytest.mark.integration
 
 PASSWORD = "correct horse battery"  # noqa: S105 - a test password
@@ -134,6 +136,24 @@ async def test_a_first_sign_in_creates_a_verified_account(api: Api, seed: AsyncE
     again = await api.sign_in(sub=subject, email=email)
     assert again.status_code == 200
     assert again.json()["user"]["id"] == user["id"]
+
+
+async def test_creation_is_welcomed_and_a_new_device_later_is_told(api: Api) -> None:
+    mailer = CapturingMailer()
+    api.app.state.mailer = mailer
+    subject, email = new_subject(), new_email()
+
+    assert (await api.sign_in(sub=subject, email=email)).status_code == 201
+    assert [m.subject for m in mailer.to(email)] == ["Welcome to QRZA"]
+
+    assert (await api.sign_in(sub=subject, email=email)).status_code == 200
+    assert len(mailer.to(email)) == 1
+
+    api.http.headers["User-Agent"] = "okhttp/4.12.0"
+    assert (await api.sign_in(sub=subject, email=email)).status_code == 200
+    notice = mailer.to(email)[-1]
+    assert notice.subject == "New sign-in to your QRZA account"
+    assert "Device: QRZA app on Android" in notice.body
 
 
 async def test_the_account_is_found_by_subject_whatever_the_email_says(api: Api) -> None:

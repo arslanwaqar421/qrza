@@ -23,7 +23,7 @@ const CATEGORY_LABEL: Record<string, string> = {
   settlement_pending: "Payment waiting for confirmation",
   settlement_confirmed: "Payment confirmed",
   settlement_rejected: "Payment rejected",
-  invitation: "Invitations",
+  invitation: "Added to a group",
   role_changed: "Role changes",
   ownership_transfer: "Ownership transfers",
   security: "Security",

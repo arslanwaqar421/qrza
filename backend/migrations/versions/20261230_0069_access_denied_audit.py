@@ -1,7 +1,7 @@
 """Let the app record a refused action (#286).
 
-Revision ID: 0067
-Revises: 0066
+Revision ID: 0069
+Revises: 0068
 Create Date: 2026-12-30
 
 A refusal rolls the request's transaction back, so the app writes
@@ -14,8 +14,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0067"
-down_revision: str | Sequence[str] | None = "0066"
+revision: str = "0069"
+down_revision: str | Sequence[str] | None = "0068"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

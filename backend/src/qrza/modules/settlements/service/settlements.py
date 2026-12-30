@@ -5,12 +5,12 @@ The database owns the ledger rules: the payer and recipient come from the debt,
 the amount may not exceed what is still owed less pending payments, the status
 follows the workspace policy (completed at once when the recipient records it),
 only the recipient confirms or rejects and only the recorder cancels. This layer
-adds the role check, the Idempotency-Key replay, early refusals with specific
+adds the party check, the Idempotency-Key replay, early refusals with specific
 codes, and turns the remaining database refusals into SettlementError.
 """
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 
 from sqlalchemy.exc import DBAPIError
@@ -135,10 +135,22 @@ async def _replay(session: AsyncSession, settlement_id: uuid.UUID, new: NewSettl
     return Recorded(_settlement(row), replayed=True)
 
 
+async def _payable(scope: WorkspaceScope, debt_id: uuid.UUID, amount: Money) -> repo.DebtRow:
+    """The debt, once the caller may record ``amount`` against it."""
+    debt = await repo.debt(scope.session, debt_id)
+    if debt is None:
+        raise DebtNotFoundError()
+    if scope.user_id not in (debt.debtor_user_id, debt.creditor_user_id):
+        raise SettlementForbiddenError("only the two people on a debt record payments against it")
+    if amount.currency != debt.currency:
+        raise InvalidSettlementError("the currency must be the debt's currency")
+    return debt
+
+
 async def record(scope: WorkspaceScope, new: NewSettlement, key: str) -> Recorded:
     """Record a payment against one debt, or replay the caller's earlier one with
-    the same key and body. Only the debtor or the creditor of the debt records it;
-    Viewers cannot."""
+    the same key and body. Only the debtor or the creditor of the debt records it,
+    whatever their role: a Viewer can owe money too."""
     session = scope.session
     # A retry still in flight waits here for the first request to commit, then
     # replays it instead of failing the amount check under the debt's lock.
@@ -146,24 +158,14 @@ async def record(scope: WorkspaceScope, new: NewSettlement, key: str) -> Recorde
     earlier = await repo.by_key(session, key)
     if earlier is not None:
         return await _replay(session, earlier, new)
-    if scope.role == "viewer":
-        raise SettlementForbiddenError()
-    debt = await repo.debt(session, new.debt_id)
-    if debt is None:
-        raise DebtNotFoundError()
-    if scope.user_id not in (debt.debtor_user_id, debt.creditor_user_id):
-        raise SettlementForbiddenError("only the two people on a debt record payments against it")
-    if new.amount.currency != debt.currency:
-        raise InvalidSettlementError("the currency must be the debt's currency")
+    debt = await _payable(scope, new.debt_id, new.amount)
     try:
         async with session.begin_nested():
-            settlement_id = await repo.insert(
+            [settlement_id] = await repo.insert(
                 session,
-                debt=debt,
-                amount=new.amount.to_decimal(),
+                [repo.NewRow(debt, new.amount.to_decimal(), key)],
                 method=new.method,
                 note=new.note,
-                key=key,
             )
     except DBAPIError as error:
         mapped = _translate(error, moving=False)
@@ -179,6 +181,66 @@ async def record(scope: WorkspaceScope, new: NewSettlement, key: str) -> Recorde
     if row is None:
         raise SettlementNotFoundError()
     return Recorded(_settlement(row), replayed=False)
+
+
+@dataclass(frozen=True, slots=True)
+class NewBatch:
+    """One payment between two people, spread over their debts: (debt, amount)."""
+
+    items: Sequence[tuple[uuid.UUID, Money]]
+    method: str
+    note: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedBatch:
+    settlements: list[Settlement]
+    replayed: bool
+
+
+async def record_batch(scope: WorkspaceScope, new: NewBatch, key: str) -> RecordedBatch:
+    """Record what one person paid another over several debts, all or nothing, or
+    replay the caller's earlier batch with the same key and body. Every debt is owed
+    by the same person to the same person; each gets a settlement of its own."""
+    session = scope.session
+    amounts = dict(new.items)
+    if len(amounts) != len(new.items):
+        raise InvalidSettlementError("each debt can be listed once")
+    await repo.lock_key(session, key)
+    earlier = await repo.by_batch_key(session, key)
+    if earlier:
+        rows = await repo.get_many(session, earlier)
+        same = {r.debt_id: r.amount for r in rows} == {
+            debt_id: amount.to_decimal() for debt_id, amount in new.items
+        } and all(
+            (r.currency, r.method, r.note) == (amounts[r.debt_id].currency, new.method, new.note)
+            for r in rows
+        )
+        if not same:
+            raise IdempotencyKeyReusedError()
+        return RecordedBatch([_settlement(r) for r in rows], replayed=True)
+    debts = [await _payable(scope, debt_id, amount) for debt_id, amount in new.items]
+    if len({(d.debtor_user_id, d.creditor_user_id) for d in debts}) != 1:
+        raise InvalidSettlementError("the debts must all be owed by one person to one person")
+    try:
+        async with session.begin_nested():
+            await repo.lock_debts(session, list(amounts))
+            ids = await repo.insert(
+                session,
+                [
+                    repo.NewRow(d, amounts[d.id].to_decimal(), repo.batch_key(key, d.id))
+                    for d in debts
+                ],
+                method=new.method,
+                note=new.note,
+            )
+    except DBAPIError as error:
+        mapped = _translate(error, moving=False)
+        if mapped is not None:
+            raise mapped from error
+        raise
+    rows = await repo.get_many(session, ids)
+    return RecordedBatch([_settlement(r) for r in rows], replayed=False)
 
 
 async def get_settlement(
@@ -216,25 +278,34 @@ async def list_settlements(
     return [_settlement(r) for r in page], following
 
 
-async def _move(
-    scope: WorkspaceScope, settlement_id: uuid.UUID, to_status: str, note: str | None
-) -> Settlement:
-    if scope.role == "viewer":
-        raise SettlementForbiddenError("you cannot change payments here")
+async def move(
+    scope: WorkspaceScope,
+    settlement_ids: Sequence[uuid.UUID],
+    to_status: str,
+    note: str | None = None,
+) -> list[Settlement]:
+    """Answer pending payments, all or none of them: the recipient confirms
+    ("completed", the debts go down) or rejects ("rejected", they stay as they were),
+    whoever recorded them withdraws them ("cancelled")."""
     session = scope.session
-    row = await repo.get(session, settlement_id)
-    if row is None:
+    ids = sorted(set(settlement_ids))
+    # The rows, then the debts, each in id order; then read them as they are now.
+    await repo.lock_rows(session, ids)
+    rows = await repo.get_many(session, ids)
+    if len(rows) != len(ids):
         raise SettlementNotFoundError()
-    if to_status == "cancelled":
-        if scope.user_id != row.recorded_by:
-            raise NotRecorderError()
-    elif scope.user_id != row.recipient_user_id:
-        raise NotRecipientError()
-    if row.status != "pending":
-        raise NotPendingError()
+    for row in rows:
+        if to_status == "cancelled":
+            if scope.user_id != row.recorded_by:
+                raise NotRecorderError()
+        elif scope.user_id != row.recipient_user_id:
+            raise NotRecipientError()
+        if row.status != "pending":
+            raise NotPendingError()
     try:
         async with session.begin_nested():
-            moved = await repo.move(session, settlement_id, to_status, note)
+            await repo.lock_debts(session, [r.debt_id for r in rows])
+            moved = await repo.move(session, ids, to_status, note)
     except DBAPIError as error:
         mapped = _translate(error, moving=True)
         if (
@@ -248,24 +319,6 @@ async def _move(
         if mapped is not None:
             raise mapped from error
         raise
-    if not moved:
+    if moved != len(ids):
         raise SettlementNotFoundError()
-    after = await repo.get(session, settlement_id)
-    if after is None:
-        raise SettlementNotFoundError()
-    return _settlement(after)
-
-
-async def confirm(scope: WorkspaceScope, settlement_id: uuid.UUID) -> Settlement:
-    """The recipient confirms a pending payment; the debt goes down."""
-    return await _move(scope, settlement_id, "completed", None)
-
-
-async def reject(scope: WorkspaceScope, settlement_id: uuid.UUID, note: str | None) -> Settlement:
-    """The recipient says the money did not arrive; the debt stays as it was."""
-    return await _move(scope, settlement_id, "rejected", note)
-
-
-async def cancel(scope: WorkspaceScope, settlement_id: uuid.UUID) -> Settlement:
-    """The person who recorded a pending payment withdraws it."""
-    return await _move(scope, settlement_id, "cancelled", None)
+    return [_settlement(r) for r in await repo.get_many(session, ids)]

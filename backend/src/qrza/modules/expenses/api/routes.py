@@ -10,7 +10,13 @@ else gets the same 404 as for a workspace that does not exist):
   returning the expense as it stands now; the same key with another group or
   body is 409 idempotency_key_reused.
 - ``GET /expenses`` and ``GET /groups/{group_id}/expenses`` list what the caller
-  can see, newest expense date first. ``GET /expenses/{id}`` gives the current
+  can see, newest expense date first. Both filter by ``category_id``,
+  ``paid_by``, ``involving_me``, ``from`` and ``to`` (expense dates, inclusive)
+  and ``status``, and search with ``q``: any part of the title or description,
+  in any case, with ``%`` and ``_`` taken literally (1 to 120 characters,
+  cleaned of control characters; a reversed expense is found by what it was).
+  Filters combine with AND; ``GET /expenses`` also filters by ``group_id``.
+  ``GET /expenses/{id}`` gives the current
   revision with payers, splits, live debts, the caller's share and net.
   ``GET /expenses/{id}/history`` gives every revision. The detail lists the
   files attached to it (attached and detached through the attachments module).
@@ -38,12 +44,14 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
+from pydantic import AfterValidator
 from redis.asyncio import Redis
 
 from qrza.core.errors import ApiError
 from qrza.core.money import Money, MoneyError
 from qrza.core.paging import CURSOR_PAGE_DEFAULT, PageCursor, PageLimit
 from qrza.core.rate_limit import RateRule, enforce
+from qrza.core.text import clean_text
 from qrza.modules.attachments.public import attachment_response
 from qrza.modules.expenses.api.schemas import (
     CategoryRef,
@@ -113,6 +121,32 @@ _KEY_RULE = "Idempotency-Key must be 16 to 128 letters, digits, - or _"
 _ETAG = re.compile(r'^"([1-9][0-9]{0,8})"$')
 # Expense reads are personal (my_share, my_net) and private to the group.
 _NO_STORE = "private, no-store"
+
+SEARCH_MAX = 120
+
+
+def _search_text(value: str | None) -> str | None:
+    """Stripped, with no control characters (which Postgres would refuse), not blank."""
+    cleaned = clean_text(value)
+    if cleaned == "":
+        raise ValueError("must not be blank")
+    return cleaned if isinstance(cleaned, str) else None
+
+
+# The filters both expense lists take.
+Search = Annotated[
+    str | None,
+    Query(
+        alias="q",
+        min_length=1,
+        max_length=SEARCH_MAX,
+        description="Part of a title or description",
+    ),
+    AfterValidator(_search_text),
+]
+DateFrom = Annotated[date | None, Query(alias="from")]
+DateTo = Annotated[date | None, Query(alias="to")]
+StatusFilter = Annotated[Literal["active", "reversed"] | None, Query(alias="status")]
 
 # HTTP status and stable code for each expense refusal.
 _STATUS: dict[type[ExpenseError], tuple[int, str]] = {
@@ -394,9 +428,10 @@ async def list_expenses(
     category_id: uuid.UUID | None = None,
     paid_by: uuid.UUID | None = None,
     involving_me: bool = False,
-    date_from: Annotated[date | None, Query(alias="from")] = None,
-    date_to: Annotated[date | None, Query(alias="to")] = None,
-    expense_status: Annotated[Literal["active", "reversed"] | None, Query(alias="status")] = None,
+    date_from: DateFrom = None,
+    date_to: DateTo = None,
+    expense_status: StatusFilter = None,
+    search: Search = None,
 ) -> ExpenseListResponse:
     filters = ExpenseFilter(
         group_id=group_id,
@@ -406,6 +441,7 @@ async def list_expenses(
         date_from=date_from,
         date_to=date_to,
         status=expense_status,
+        q=search,
     )
     try:
         found, following = await expenses.list_expenses(
@@ -426,10 +462,27 @@ async def list_group_expenses(
     limit: PageLimit = CURSOR_PAGE_DEFAULT,
     cursor: PageCursor = None,
     oversight: Oversight = False,
+    category_id: uuid.UUID | None = None,
+    paid_by: uuid.UUID | None = None,
+    involving_me: bool = False,
+    date_from: DateFrom = None,
+    date_to: DateTo = None,
+    expense_status: StatusFilter = None,
+    search: Search = None,
 ) -> ExpenseListResponse:
+    filters = ExpenseFilter(
+        group_id=group_id,
+        category_id=category_id,
+        paid_by=paid_by,
+        involving_me=involving_me,
+        date_from=date_from,
+        date_to=date_to,
+        status=expense_status,
+        q=search,
+    )
     try:
         found, following = await expenses.list_expenses(
-            scope, ExpenseFilter(group_id=group_id), limit, cursor, oversight=oversight
+            scope, filters, limit, cursor, oversight=oversight
         )
     except (ExpenseError, GroupsError) as error:
         raise api_error(error) from None

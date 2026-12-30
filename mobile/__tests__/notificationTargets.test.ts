@@ -21,6 +21,23 @@ describe("targetFor", () => {
     }
   });
 
+  it("opens the group someone was added to", () => {
+    expect(targetFor({ workspace_id: W, entity_type: "group", entity_id: E })).toEqual({
+      pathname: "/workspaces/[workspaceId]/groups/[groupId]",
+      params: { workspaceId: W, groupId: E },
+    });
+  });
+
+  it("opens Settle up for payments made together, from the inbox and from a push", () => {
+    const ref = { workspace_id: W, entity_type: "settlement", entity_id: E };
+    const settle = { pathname: "/workspaces/[workspaceId]/settle", params: { workspaceId: W } };
+    expect(targetFor({ ...ref, data: { count: 2 } })).toEqual(settle);
+    expect(targetFor({ ...ref, count: "2" })).toEqual(settle);
+    for (const one of [{ ...ref, data: { count: 1 } }, { ...ref, count: "x" }]) {
+      expect(targetFor(one)).toMatchObject({ params: { settlementId: E } });
+    }
+  });
+
   it("goes to the inbox for anything without a usable workspace id", () => {
     expect(targetFor(null)).toBe(INBOX);
     expect(targetFor({})).toBe(INBOX);

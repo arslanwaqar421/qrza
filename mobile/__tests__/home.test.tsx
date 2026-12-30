@@ -195,12 +195,37 @@ describe("home", () => {
   });
 
   it("shows two waiting payments, and the rest when asked", async () => {
-    const waiting = ["s1", "s2", "s3", "s4"].map((settlement_id) => ({ ...zara, settlement_id }));
+    const waiting = ["s1", "s2", "s3", "s4"].map((settlement_id, day) => ({
+      ...zara,
+      settlement_id,
+      created_at: `2026-12-2${day}T00:00:00Z`,
+    }));
     serve({ ...full, waiting });
     await open("/");
     expect(await screen.findAllByText("Zara Shah paid you PKR 500")).toHaveLength(2);
     await fireEvent.press(button("Show 2 more payments"));
     expect(screen.getAllByText("Zara Shah paid you PKR 500")).toHaveLength(4);
+  });
+
+  it("shows a payment made for several bills once, and confirms all of it", async () => {
+    const waiting = [
+      zara,
+      { ...zara, settlement_id: "s2", amount: { amount: "250.50", currency: "PKR" } },
+    ];
+    const sent: unknown[] = [];
+    serve({ ...full, waiting }, (path, options) => {
+      if (path === "/workspaces/w3/settlements/batch/confirm") {
+        sent.push(options.body);
+        return { data: [] };
+      }
+      return undefined;
+    });
+    await open("/");
+    expect(await screen.findByText("Zara Shah paid you PKR 750.50")).toBeOnTheScreen();
+    expect(screen.getByText("for 2 bills in Office lunch. Did you get it?")).toBeOnTheScreen();
+    await fireEvent.press(button("Confirm PKR 750.50 from Zara Shah"));
+    expect(await screen.findByText("Payment confirmed")).toBeOnTheScreen();
+    expect(sent).toEqual([{ settlement_ids: ["s1", "s2"] }]);
   });
 
   it("starts someone new with one clear step", async () => {

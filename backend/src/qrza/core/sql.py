@@ -1,4 +1,4 @@
-"""Helpers for plain SQL: splitting migrations, and naming people in queries."""
+"""Helpers for plain SQL: splitting migrations, naming people and searching text."""
 
 import re
 
@@ -39,3 +39,10 @@ def display_name_sql(user: str, user_id: str, group_id: str) -> str:
         f"coalesce({user}.display_name, (SELECT gp.display_name"  # noqa: S608
         f" FROM app.group_profiles({group_id}) gp WHERE gp.user_id = {user_id}))"
     )
+
+
+def contains_pattern(search: str) -> str:
+    """A LIKE pattern for ``search`` anywhere in the text, its wildcards taken
+    literally. Use it with ``ESCAPE '\\'``."""
+    escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"

@@ -135,6 +135,10 @@ async def test_register_mails_a_link_that_verifies_the_email(api: MailApi) -> No
     assert response.status_code == 204
     assert await verified_at(api, registered["access_token"]) is not None
     assert_token_invalid(await api.verify(token))
+    # One welcome, only for the verification that happened.
+    welcome = api.mailer.sent[1:]
+    assert [(m.to, m.subject) for m in welcome] == [(email, "Welcome to QRZA")]
+    assert "Ayesha" not in welcome[0].body
 
 
 async def test_an_expired_verification_token_is_refused(api: MailApi, seed: AsyncEngine) -> None:
@@ -170,7 +174,8 @@ async def test_resend_replaces_the_earlier_link(api: MailApi) -> None:
 
     # Already verified: still 202, and no mail.
     assert (await api.resend(registered["access_token"])).status_code == 202
-    assert len(api.mailer.to(email)) == 2
+    # The two links and the welcome.
+    assert len(api.mailer.to(email)) == 3
 
 
 async def test_resend_needs_a_signed_in_user(api: MailApi) -> None:

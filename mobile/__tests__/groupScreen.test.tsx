@@ -211,7 +211,7 @@ describe("the top of a group", () => {
     expect(screen).toHaveSearchParams({ workspaceId: "w1", groupId: "g1" });
   });
 
-  it("offers to pay someone owed, with every debt when there are several", async () => {
+  it("offers to pay someone owed, all their debts at once when there are several", async () => {
     serve({
       net: "-900.00",
       debts: [debt("u1", "u3", "400.00", "d1"), debt("u1", "u3", "500.00", "d2")],
@@ -220,8 +220,8 @@ describe("the top of a group", () => {
     expect(await screen.findByText("You owe")).toBeOnTheScreen();
     await fireEvent.press(await screen.findByLabelText("You owe Ayesha Khan PKR 900"));
     await fireEvent.press(button("Pay Ayesha Khan"));
-    expect(screen).toHavePathname("/workspaces/w1/settle");
-    expect(await screen.findByRole("button", { name: /^Ayesha Khan/, expanded: true })).toBeOnTheScreen();
+    expect(screen).toHavePathname("/workspaces/w1/settle/person/u3");
+    expect(await screen.findByText("You pay Ayesha Khan")).toBeOnTheScreen();
   });
 
   it("keeps the rest of a long list one tap away", async () => {

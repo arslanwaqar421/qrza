@@ -146,6 +146,9 @@ async def test_payments_waiting_for_me_come_newest_first_until_answered(
     }
     assert waiting[1]["amount"] == {"amount": "100.00", "currency": "PKR"}
     assert (waiting[1]["group_name"], waiting[1]["workspace_id"]) == ("Trip", team.ws)
+    # A Viewer is asked too: they confirm what they are paid like anyone else.
+    await api.ok("PATCH", f"{team.path}/members/{me.id}", team.owner, {"role": "viewer"})
+    assert len((await home(api, me))["waiting"]) == 2
     # Only the person being paid is asked.
     assert (await home(api, other))["waiting"] == []
 

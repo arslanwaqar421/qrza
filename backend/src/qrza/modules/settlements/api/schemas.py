@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from qrza.core.text import clean_multiline
 from qrza.modules.attachments.public import AttachmentResponse
-from qrza.modules.settlements.domain.model import NOTE_MAX
+from qrza.modules.settlements.domain.model import BATCH_MAX, NOTE_MAX
 
 _AMOUNT = r"^[0-9]{1,16}(\.[0-9]{1,2})?$"
 _CURRENCY = r"^[A-Z]{3}$"
@@ -37,6 +37,30 @@ class RecordSettlementRequest(_Body):
     amount: MoneyBody
     method: MethodName
     note: StrictStr | None = Field(default=None, max_length=NOTE_MAX)
+
+    _note = field_validator("note", mode="before")(clean_multiline)
+
+
+class BatchItem(_Body):
+    debt_id: uuid.UUID
+    amount: MoneyBody
+
+
+class RecordBatchRequest(_Body):
+    """What one person paid another, spread over the debts between them."""
+
+    items: list[BatchItem] = Field(min_length=1, max_length=BATCH_MAX)
+    method: MethodName
+    note: StrictStr | None = Field(default=None, max_length=NOTE_MAX)
+
+    _note = field_validator("note", mode="before")(clean_multiline)
+
+
+class AnswerBatchRequest(_Body):
+    settlement_ids: list[uuid.UUID] = Field(min_length=1, max_length=BATCH_MAX)
+    note: StrictStr | None = Field(
+        default=None, max_length=NOTE_MAX, description="Why, when rejecting"
+    )
 
     _note = field_validator("note", mode="before")(clean_multiline)
 
@@ -74,6 +98,10 @@ class SettlementResponse(BaseModel):
     completed_at: datetime | None
     responded_at: datetime | None
     response_note: str | None
+
+
+class SettlementBatchResponse(BaseModel):
+    data: list[SettlementResponse]
 
 
 class StatusChangeResponse(BaseModel):

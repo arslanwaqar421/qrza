@@ -109,3 +109,4 @@ class ExpenseFilter:
     date_from: date | None = None
     date_to: date | None = None
     status: str | None = None
+    q: str | None = None  # any part of the title or description, in any case
