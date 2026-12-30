@@ -4,6 +4,7 @@ Recovery procedures for the self-hosted production machine (SAD 10.2).
 
 | Runbook | When |
 |---|---|
+| [Deploy](deploy.md) | Setting up the machine, first start, updating to a release, rolling back |
 | [Backups](backups.md) | Setting up backups, the weekly off-site copy, the monthly restore drill |
 | [Host failure](host-failure.md) | The machine or its main disk is gone: restore on a spare machine |
 | [Point-in-time restore](point-in-time-restore.md) | Bad data was written: put the database back to a moment before it |

@@ -17,7 +17,7 @@ targeted fix when the damage is small and well understood.
 3. Stop everything that writes, then take a full backup of the current state so
    this step can be undone:
    ```sh
-   $QRZA_COMPOSE stop api worker beat admin
+   $QRZA_COMPOSE stop api worker file-worker report-worker beat admin
    ops/backup/pgbackrest.sh backup --type=full
    $QRZA_COMPOSE stop postgres
    ```

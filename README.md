@@ -98,8 +98,8 @@ defaults to `local`. Staging and production also need, among others:
   unchecked). A check that dies
   while decoding leaves a Redis mark, so the redelivered task quarantines the
   file instead of decoding it again.
-  Deploy follow-up: run the `files` queue on a worker of its own, with a memory
-  limit, so a hostile image never shares a process with mail or delivery.
+  In production the `files` queue has a worker of its own (`file-worker`), with a
+  memory limit, so a hostile image never shares a process with mail or delivery.
   The `report-worker` writes report exports under `exports/`.
   Profile pictures, workspace logos and group pictures are kept under
   `pictures/` as one small WEBP each, and served by `GET /api/v1/pictures/{id}`
@@ -305,7 +305,10 @@ Settled decisions are in [docs/decisions.md](docs/decisions.md). The System
 Architecture, Database Design and API Specification documents are the source for
 module layout, tables and endpoints.
 
-## Not built yet
+## Production
 
-Next come the tenancy tables and Row-Level Security policies, then the domain
-endpoints. Caddy and the production Compose file come with deployment.
+`compose.prod.yml`, with Caddy (`ops/caddy/Caddyfile`) in front and the backup
+overlay `ops/compose.backup.yml`, runs QRZA on one machine. Settings are in
+`ops/env.production.example`;
+[docs/runbooks/deploy.md](docs/runbooks/deploy.md) covers setup, updates and
+rollback.

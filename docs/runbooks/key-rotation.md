@@ -3,7 +3,8 @@
 All keys are environment variables in the root-only `.env` on the host (or the
 pgBackRest env file), copied to the password manager. Never put a key in git, a
 ticket or chat. After each change, restart what reads it
-(`$QRZA_COMPOSE up -d api worker beat`) and update the password-manager copy.
+(`$QRZA_COMPOSE up -d api worker file-worker report-worker beat`) and update the
+password-manager copy.
 
 ## JWT signing keys (every 90 days, SAD 9)
 
@@ -37,8 +38,8 @@ stay readable throughout.
 1. **Add the new key.** Make it with `openssl rand -base64 32` and append it to the
    ring as `,<id>:<key>` under the next id. Keep the old key.
 2. **Make it current.** Set `QRZA_PAYMENT_ACCOUNT_KEY_ID` to the new id and restart
-   `api`, `worker` and `beat` together. New accounts now use it. Do not go on until
-   all three run with the new settings: an API without the new key cannot read the
+   `api`, `worker`, `file-worker`, `report-worker` and `beat` together. New accounts
+   now use it. Do not go on until all of them run with the new settings: an API without the new key cannot read the
    accounts step 3 moves.
 3. **Move the existing accounts:**
    ```sh
@@ -54,8 +55,8 @@ stay readable throughout.
    key 1: 0 accounts - old, no longer used: can be removed
    key 2: 1840 accounts - current
    ```
-5. **Remove the old key** from `QRZA_PAYMENT_ACCOUNT_KEYS` and restart the three
-   again. Run `payment-keys` once more: it fails if an account still needs a key that
+5. **Remove the old key** from `QRZA_PAYMENT_ACCOUNT_KEYS` and restart the same
+   services again. Run `payment-keys` once more: it fails if an account still needs a key that
    is not in the ring.
 6. **Keep the old key in the password manager** until every database backup from
    before step 4 has expired, off-site copies included. A restored older backup needs

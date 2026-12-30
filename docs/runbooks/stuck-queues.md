@@ -4,11 +4,12 @@ Background work is not moving: mails or pushes do not arrive, uploads stay
 "checking", exports never finish, or recurring expenses are late.
 
 Queues (`qrza.worker`): `critical` (mail), `notifications` (push and email
-delivery), `files` (upload checks), `scheduled` (recurring expenses) on the main
-worker, and `reports` (exports) on its own worker.
+delivery) and `scheduled` (recurring expenses) on the main worker, `files` (upload
+checks) on `file-worker` and `reports` (exports) on `report-worker`.
 
 1. Are the workers and Beat running?
-   `$QRZA_COMPOSE ps worker beat` and `$QRZA_COMPOSE logs --tail=200 worker beat`.
+   `$QRZA_COMPOSE ps worker file-worker report-worker beat` and
+   `$QRZA_COMPOSE logs --tail=200 worker file-worker report-worker beat`.
    A worker that exits at start may be refusing an unsafe database role (its log
    says so); fix `QRZA_DATABASE_URL` rather than the check.
 2. What are the workers doing?
@@ -26,8 +27,8 @@ worker, and `reports` (exports) on its own worker.
    - A dependency is down: SMTP relay, Expo Push, ClamAV or RustFS. Tasks retry
      with backoff; fix the dependency and they drain.
    - One task hangs a worker process: restart the worker
-     (`$QRZA_COMPOSE restart worker`). Tasks are acknowledged late, so the ones it
-     was running go back on the queue.
+     (`$QRZA_COMPOSE restart worker`, or `file-worker` or `report-worker`). Tasks are
+     acknowledged late, so the ones it was running go back on the queue.
    - Beat is down: recurring expenses stop being generated; restart `beat`.
    - The `reports` worker is down or slow: only exports wait; mail and push are
      unaffected by design.

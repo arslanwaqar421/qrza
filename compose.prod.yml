@@ -1,0 +1,379 @@
+# Production stack (SAD sections 8.1 to 8.3), self-hosted on one machine.
+# docs/runbooks/deploy.md says how to set it up, update it and roll it back.
+#
+#   docker compose -f compose.prod.yml -f ops/compose.backup.yml up -d
+#
+# Settings come from .env beside this file (ops/env.production.example), kept
+# root-only on the host. Each service is given only what it reads; a missing
+# required value stops `docker compose` with its name. Staging is this file
+# under another project name with its own env file.
+#
+# Only Caddy publishes ports. The networks:
+#   default   internal: PostgreSQL, PgBouncer, Redis, RustFS and the backend
+#   frontend  internal: Caddy, the API and the admin (fixed proxy addresses)
+#   storage   internal: Caddy and RustFS
+#   egress    outbound internet for the API, the workers and ClamAV
+#   public    Caddy's published ports, and Let's Encrypt
+
+name: qrza-prod
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-hardened: &hardened
+  restart: unless-stopped
+  logging: *logging
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  tmpfs:
+    - /tmp
+
+x-backend: &backend
+  <<: *hardened
+  image: qrza-backend:${QRZA_RELEASE:?set QRZA_RELEASE to the release being deployed}
+  # Built by the migrate service (`docker compose build`), never pulled: a registry
+  # image of the same name is not ours.
+  pull_policy: never
+  # The API and workers; those with other networks say so.
+  networks:
+    - default
+    - egress
+
+# What every backend process needs: the settings check is the same for all of them.
+# A name with no value is passed on only when .env sets it.
+x-backend-env: &backend-env
+  QRZA_ENVIRONMENT: ${QRZA_ENVIRONMENT:-production}
+  QRZA_LOG_JSON: "true"
+  QRZA_LOG_LEVEL: ${QRZA_LOG_LEVEL:-INFO}
+  QRZA_RELEASE: ${QRZA_RELEASE:?set QRZA_RELEASE to the release being deployed}
+  QRZA_SENTRY_DSN:
+  # qrza_app through PgBouncer, so row-level security applies (SAD 4.3).
+  QRZA_DATABASE_URL: postgresql+asyncpg://qrza_app:${QRZA_DATABASE_APP_PASSWORD:?set QRZA_DATABASE_APP_PASSWORD}@pgbouncer:6432/${POSTGRES_DB:-qrza}
+  QRZA_REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/0
+  QRZA_S3_ENDPOINT_URL: http://rustfs:9000
+  # Presigned URLs go through Caddy, on the files host.
+  QRZA_S3_PUBLIC_URL: https://${QRZA_FILES_DOMAIN:?set QRZA_FILES_DOMAIN}${QRZA_HTTPS_PORT:+:${QRZA_HTTPS_PORT:-}}
+  # The app's own RustFS user, limited to its bucket (never the root keys).
+  QRZA_S3_ACCESS_KEY: ${QRZA_S3_ACCESS_KEY:?set QRZA_S3_ACCESS_KEY}
+  QRZA_S3_SECRET_KEY: ${QRZA_S3_SECRET_KEY:?set QRZA_S3_SECRET_KEY}
+  QRZA_S3_BUCKET: ${QRZA_S3_BUCKET:?set QRZA_S3_BUCKET}
+  QRZA_JWT_PRIVATE_KEY: ${QRZA_JWT_PRIVATE_KEY:?set QRZA_JWT_PRIVATE_KEY}
+  QRZA_JWT_PUBLIC_KEY: ${QRZA_JWT_PUBLIC_KEY:?set QRZA_JWT_PUBLIC_KEY}
+  QRZA_PAYMENT_ACCOUNT_KEYS: ${QRZA_PAYMENT_ACCOUNT_KEYS:?set QRZA_PAYMENT_ACCOUNT_KEYS}
+  QRZA_PAYMENT_ACCOUNT_KEY_ID:
+  QRZA_PAYMENT_ACCOUNT_INDEX_KEY: ${QRZA_PAYMENT_ACCOUNT_INDEX_KEY:?set QRZA_PAYMENT_ACCOUNT_INDEX_KEY}
+  QRZA_CLAMAV_HOST: clamav
+  QRZA_SMTP_HOST: ${QRZA_SMTP_HOST:?set QRZA_SMTP_HOST}
+  QRZA_SMTP_PORT:
+  QRZA_SMTP_SECURITY:
+  QRZA_SMTP_FROM: ${QRZA_SMTP_FROM:?set QRZA_SMTP_FROM}
+  QRZA_APP_BASE_URL: https://${QRZA_ADMIN_DOMAIN:?set QRZA_ADMIN_DOMAIN}${QRZA_HTTPS_PORT:+:${QRZA_HTTPS_PORT:-}}
+
+x-worker-env: &worker-env
+  <<: *backend-env
+  QRZA_SMTP_USERNAME:
+  QRZA_SMTP_PASSWORD:
+  QRZA_PUSH_ENABLED:
+  QRZA_EXPO_PUSH_URL:
+  QRZA_EXPO_ACCESS_TOKEN:
+  QRZA_IP_CITY_DB:
+
+x-after-migrate: &after-migrate
+  migrate:
+    condition: service_completed_successfully
+  pgbouncer:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
+    # Caddy listens on the published ports inside too, so the admin reaches the
+    # files host (an alias below) on the same URL as everyone else.
+    ports:
+      - "${QRZA_HTTP_PORT:-80}:${QRZA_HTTP_PORT:-80}"
+      - "${QRZA_HTTPS_PORT:-443}:${QRZA_HTTPS_PORT:-443}"
+    environment:
+      QRZA_API_DOMAIN: ${QRZA_API_DOMAIN:?set QRZA_API_DOMAIN}
+      QRZA_ADMIN_DOMAIN: ${QRZA_ADMIN_DOMAIN:?set QRZA_ADMIN_DOMAIN}
+      QRZA_FILES_DOMAIN: ${QRZA_FILES_DOMAIN:?set QRZA_FILES_DOMAIN}
+      QRZA_S3_BUCKET: ${QRZA_S3_BUCKET:?set QRZA_S3_BUCKET}
+      QRZA_HTTP_PORT: ${QRZA_HTTP_PORT:-80}
+      QRZA_HTTPS_PORT: ${QRZA_HTTPS_PORT:-443}
+      QRZA_CADDY_GLOBAL_OPTION: ${QRZA_CADDY_GLOBAL_OPTION:-}
+    volumes:
+      - ./ops/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates and the ACME account: losing them means asking again.
+      - caddy-data:/data
+      - caddy-config:/config
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:2019/config/ || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    networks:
+      public:
+      frontend:
+        ipv4_address: ${QRZA_CADDY_IP:-172.30.250.10}
+        aliases:
+          - ${QRZA_FILES_DOMAIN:?set QRZA_FILES_DOMAIN}
+      storage:
+    depends_on:
+      - api
+      - admin
+      - rustfs
+
+  api:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      # Only Caddy and the admin may say who the client is.
+      QRZA_TRUSTED_PROXY_IPS: ${QRZA_CADDY_IP:-172.30.250.10},${QRZA_ADMIN_IP:-172.30.250.11}
+      QRZA_CORS_ORIGINS: https://${QRZA_ADMIN_DOMAIN:?set QRZA_ADMIN_DOMAIN}${QRZA_HTTPS_PORT:+:${QRZA_HTTPS_PORT:-}}
+      QRZA_CLIENT_MINIMUM_VERSIONS:
+      QRZA_GOOGLE_CLIENT_IDS:
+      QRZA_GOOGLE_WEB_CLIENT_ID:
+      QRZA_GOOGLE_WEB_CLIENT_SECRET:
+      QRZA_GOOGLE_WEB_REDIRECT_URI:
+      QRZA_IP_CITY_DB:
+      GUNICORN_WORKERS:
+    volumes:
+      - ip-city-data:/var/lib/qrza:ro
+    networks:
+      - default
+      - frontend
+      - egress
+    depends_on: *after-migrate
+
+  # Mail, push, the outbox and the scheduled jobs.
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "qrza.worker", "worker", "-Q", "critical,notifications,scheduled", "--loglevel", "INFO", "--concurrency", "2"]
+    environment: *worker-env
+    volumes:
+      - ip-city-data:/var/lib/qrza
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A qrza.worker inspect ping -d celery@$$HOSTNAME --timeout 5 || exit 1"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+    networks:
+      - default
+      - egress
+    depends_on: *after-migrate
+
+  # Uploaded files are decoded here and nowhere else, so a hostile image cannot
+  # take memory from, or share a process with, mail and delivery.
+  file-worker:
+    <<: *backend
+    command: ["celery", "-A", "qrza.worker", "worker", "-Q", "files", "-n", "files@%h", "--loglevel", "INFO", "--concurrency", "1"]
+    environment: *backend-env
+    mem_limit: ${QRZA_FILE_WORKER_MEMORY:-768m}
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A qrza.worker inspect ping -d files@$$HOSTNAME --timeout 5 || exit 1"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+    depends_on:
+      <<: *after-migrate
+      clamav:
+        condition: service_healthy
+
+  report-worker:
+    <<: *backend
+    command: ["celery", "-A", "qrza.worker", "worker", "-Q", "reports", "-n", "reports@%h", "--loglevel", "INFO", "--concurrency", "1"]
+    environment: *backend-env
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A qrza.worker inspect ping -d reports@$$HOSTNAME --timeout 5 || exit 1"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+    depends_on: *after-migrate
+
+  # Exactly one: a second beat would run every schedule twice.
+  beat:
+    <<: *backend
+    command: ["celery", "-A", "qrza.worker", "beat", "--loglevel", "INFO", "--schedule", "/tmp/celerybeat-schedule"]
+    environment: *backend-env
+    healthcheck:
+      disable: true
+    depends_on: *after-migrate
+
+  # Runs once per deploy. The only service with the superuser and migrator URLs.
+  migrate:
+    <<: *backend
+    build:
+      context: ./backend
+    restart: "no"
+    # QRZA_SKIP_MIGRATIONS is for a rollback: the previous image does not know the
+    # newer release's revisions, and its schema already serves it (expand, then
+    # contract).
+    command: ["sh", "-c", "python -m qrza.cli bootstrap-db && { [ -n \"$$QRZA_SKIP_MIGRATIONS\" ] || alembic upgrade head; } && python -m qrza.cli bootstrap-storage"]
+    environment:
+      <<: *backend-env
+      QRZA_SKIP_MIGRATIONS: ${QRZA_SKIP_MIGRATIONS:-}
+      QRZA_DATABASE_ADMIN_URL: postgresql+asyncpg://${POSTGRES_USER:-qrza}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-qrza}
+      QRZA_MIGRATOR_DATABASE_URL: postgresql+asyncpg://qrza_migrator:${QRZA_DATABASE_MIGRATOR_PASSWORD:?set QRZA_DATABASE_MIGRATOR_PASSWORD}@postgres:5432/${POSTGRES_DB:-qrza}
+      QRZA_DATABASE_APP_PASSWORD: ${QRZA_DATABASE_APP_PASSWORD:?set QRZA_DATABASE_APP_PASSWORD}
+      QRZA_DATABASE_MIGRATOR_PASSWORD: ${QRZA_DATABASE_MIGRATOR_PASSWORD:?set QRZA_DATABASE_MIGRATOR_PASSWORD}
+      QRZA_DATABASE_READONLY_PASSWORD: ${QRZA_DATABASE_READONLY_PASSWORD:?set QRZA_DATABASE_READONLY_PASSWORD}
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+
+  admin:
+    <<: *hardened
+    image: qrza-admin:${QRZA_RELEASE:?set QRZA_RELEASE to the release being deployed}
+    build:
+      context: ./admin
+    pull_policy: never
+    environment:
+      QRZA_API_URL: http://api:8000
+      QRZA_ADMIN_ORIGIN: https://${QRZA_ADMIN_DOMAIN:?set QRZA_ADMIN_DOMAIN}${QRZA_HTTPS_PORT:+:${QRZA_HTTPS_PORT:-}}
+      QRZA_ADMIN_FORWARD_CLIENT_IP: "true"
+      QRZA_ADMIN_GOOGLE_SIGN_IN:
+    tmpfs:
+      - /tmp
+      - /app/.next/cache:uid=10001,gid=10001
+    networks:
+      frontend:
+        ipv4_address: ${QRZA_ADMIN_IP:-172.30.250.11}
+    depends_on:
+      - api
+
+  postgres:
+    # ops/compose.backup.yml replaces this with the same version plus pgBackRest.
+    image: postgres:16.16-alpine
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-qrza}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-qrza}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+  pgbouncer:
+    # Transaction pooling: tenant context is transaction-local (SAD 4.2).
+    image: edoburu/pgbouncer:v1.24.1-p1
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: ${POSTGRES_DB:-qrza}
+      DB_USER: qrza_app
+      DB_PASSWORD: ${QRZA_DATABASE_APP_PASSWORD:?set QRZA_DATABASE_APP_PASSWORD}
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      MAX_PREPARED_STATEMENTS: "200"
+      DEFAULT_POOL_SIZE: "20"
+      MAX_CLIENT_CONN: "500"
+      LISTEN_PORT: "6432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  redis:
+    image: redis:7.4.12-alpine
+    restart: unless-stopped
+    logging: *logging
+    # Through the image's entrypoint, which drops from root to the redis user.
+    command: ["sh", "-c", "exec docker-entrypoint.sh redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+  rustfs:
+    # Pinned: RustFS is young, so upgrades are deliberate (SAD section 7.3).
+    image: rustfs/rustfs:1.0.7
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set RUSTFS_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?set RUSTFS_SECRET_KEY}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "false"
+    volumes:
+      - rustfs-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null http://127.0.0.1:9000/ || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+    networks:
+      - default
+      - storage
+
+  clamav:
+    # The first start downloads the signatures: healthy after a few minutes.
+    image: clamav/clamav:1.4.7
+    restart: unless-stopped
+    logging: *logging
+    volumes:
+      - clamav-data:/var/lib/clamav
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 6m
+    networks:
+      - default
+      - egress
+
+networks:
+  default:
+    internal: true
+  frontend:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${QRZA_FRONTEND_SUBNET:-172.30.250.0/24}
+          # Dynamic addresses (the API's) stay clear of the two fixed ones.
+          ip_range: ${QRZA_FRONTEND_IP_RANGE:-172.30.250.128/25}
+  storage:
+    internal: true
+  egress:
+  public:
+
+volumes:
+  postgres-data:
+  redis-data:
+  rustfs-data:
+  clamav-data:
+  ip-city-data:
+  caddy-data:
+  caddy-config:

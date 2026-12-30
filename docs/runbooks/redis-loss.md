@@ -11,8 +11,8 @@ So the fix is to bring Redis back, empty if need be, and restart what uses it.
 1. Try to start it as it was: `$QRZA_COMPOSE up -d redis`. It reloads its
    append-only file. If the file is corrupt, move it aside and start empty.
 2. Restart the users of Redis so they reconnect cleanly:
-   `$QRZA_COMPOSE restart api worker beat`.
-3. Check: `/api/v1/health` is OK and the worker logs show it consuming.
+   `$QRZA_COMPOSE restart api worker file-worker report-worker beat`.
+3. Check: `https://<api name>/health` is OK and the worker logs show them consuming.
 
 What an empty Redis means:
 
