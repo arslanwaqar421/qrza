@@ -45,6 +45,24 @@ describe("expenses API", () => {
     });
   });
 
+  it("sends the search and filters that are set, and only those", async () => {
+    mockAuthorized.mockResolvedValue({ data: [], next_cursor: null });
+    const filters = {
+      q: "jeep",
+      paid_by: "u1",
+      category_id: "c1",
+      from: "2026-12-01",
+      to: "2026-12-31",
+    };
+    await listGroupExpenses("w1", "g1", undefined, "n1", 50, filters);
+    expect(mockAuthorized).toHaveBeenLastCalledWith("/workspaces/w1/groups/g1/expenses", {
+      query: { ...filters, limit: 50, cursor: "n1" },
+      signal: undefined,
+    });
+    await listGroupExpenses("w1", "g1", undefined, null, 50, { q: "", paid_by: undefined });
+    expect(mockAuthorized.mock.lastCall?.[1].query).toStrictEqual({ limit: 50 });
+  });
+
   it("reads an expense and its history by encoded id", async () => {
     mockAuthorized.mockResolvedValueOnce({ id: "e#1" });
     await getExpense("w1", "e#1");
